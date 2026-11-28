@@ -1024,3 +1024,31 @@ def destroy(env):
     said = _stop_stack(env)
     left = _leftovers(env)
     return left + [f'while stopping: {x}' for x in said] if left else []
+
+
+def clear(project_dir, matrix=None):
+    """〈定義：續跑〉 續跑前的確認: remove the stack, volumes, network and build sandbox an earlier run left for
+    this project, and check that they are gone. Returns 'absent' when nothing was there and 'removed' when it
+    was removed; raises RuntimeError when Docker could not be asked or something is still there."""
+    project_dir = Path(project_dir).resolve()
+    try:
+        project_id = _project_config(project_dir)['project_id']
+    except (OSError, KeyError, tomllib.TOMLDecodeError) as e:
+        raise RuntimeError(f'the project id cannot be read: {type(e).__name__}') from e
+    env = Environment(project_dir, project_id, {}, cli='')
+    found = _leftovers(env)
+    if not found:
+        return 'absent'
+    if any(' not checked: ' in x for x in found):
+        raise RuntimeError('; '.join(found))
+    try:
+        env.cli = _trusted_tool('supabase-cli', load_matrix(matrix))
+        _run(['docker', 'rm', '-f', f'maz_build_{project_id}'], timeout=60)
+    except _Stop as stop:
+        raise RuntimeError(stop.blocked.reason) from stop
+    except _CommandFailed as e:
+        raise RuntimeError(str(e)) from e
+    left = destroy(env)
+    if left:
+        raise RuntimeError('; '.join(left))
+    return 'removed'

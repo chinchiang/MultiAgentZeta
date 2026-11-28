@@ -222,3 +222,9 @@ def prepare(project_dir):
     """e1.prepare, with the live handles behind Operations: the default `prepare` of scan.run()."""
     ready = e1.prepare(project_dir)
     return ready if isinstance(ready, e1.Blocked) else e1.Ready(ready.profile, Operations(ready.env))
+
+
+def clear(project_dir):
+    """〈定義：續跑〉 續跑前的確認: remove what an earlier run left of the project's environment. Returns 'absent'
+    or 'removed'; RuntimeError when something of it is still there."""
+    return e1.clear(project_dir)

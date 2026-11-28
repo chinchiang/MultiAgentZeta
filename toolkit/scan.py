@@ -7,9 +7,11 @@ and produce the versioned JSON report plus the Markdown generated from it.
 import argparse
 import hashlib
 import json
+import os
 import re
 import secrets
 import signal
+import socket
 import string
 import time
 from pathlib import Path
@@ -18,7 +20,7 @@ from datetime import datetime, timezone
 
 import toolkit
 from toolkit import (authorization, confirmation, control, coverage, e1, environment, extract, inventory, item_rule,
-                     observer, policy, report, review)
+                     journal as run_journal, observer, policy, report, review)
 
 SOURCE_ID = 'toolkit.scan'
 FINGERPRINT_VERSION = 'fp-authz-v1'
@@ -53,6 +55,21 @@ class _Records:
         self.n += 1
         return {'schema_version': '1', 'run_id': self.run_id, 'id': f'{prefix}-{self.n:04d}', 'created_at': _now(),
                 'source_id': SOURCE_ID, 'commit': self.commit, **fields}
+
+
+@dataclass
+class Resume:
+    """〈定義：續跑〉: what an earlier run left in its output directory, as its journal tells it. completed has the
+    last recorded result of each case that has one; dispatched names every case that was sent."""
+    run_id: str
+    inputs: dict
+    jobs: dict  # test_id -> {'job_id', 'input_digest'}
+    completed: dict  # test_id -> the journal entry of its result
+    dispatched: set
+    source: str  # 'report': the earlier run ended with a sealed report; 'journal': it left its journal only
+    journal_digest: str
+    report_digest: str | None = None
+    previous_environment: str = 'not_checked'  # 'absent' or 'removed' once the command line has looked
 
 
 @dataclass
@@ -130,6 +147,12 @@ class _RunState:
     started: float = 0.0  # clock() when the run began
     requests: int = 0  # actor requests and observer reads the run's cases made (執行限制 max_requests)
     self_validation: bool = False  # 〈定義：故障注入〉: only such a run takes tests with a fault
+    # 〈定義：續跑〉 (TK-RUN-003): what the results of this run depend on, each case as a job, and the jobs sent
+    inputs: dict = field(default_factory=dict)
+    jobs: dict = field(default_factory=dict)  # test_id -> {'job_id', 'input_digest'}
+    dispatched: set = field(default_factory=set)
+    resume: Resume | None = None
+    resume_refused: list = field(default_factory=list)
 
     def elapsed(self):
         return max(0.0, self.clock() - self.started)
@@ -363,16 +386,21 @@ def _side_effect(ex):
     return seen.get('before') != seen.get('after')
 
 
-def _record_finding(state, findings, test, ex):
+def _proven(ex):
+    """〈定義：問題狀態〉: whether a failed denial case shows a disclosure or a state change."""
+    return not ex['checks']['no_disclosure_or_change'] or _side_effect(ex)
+
+
+def _record_finding(state, findings, test, ex, proven):
     """The FindingRecord of a failed denial case. A run has one finding per fingerprint, fingerprint version and
     requirement version (〈定義：覆核紀錄〉 項目): a case that fails on a finding the run already has, such as the
     same attempt with the other API key format, adds its execution record to that finding.
 
     〈定義：問題狀態〉: a disclosure or a state change proves the requirement was violated (已確認, as far as the
     confirmation item allows); an answer outside the contract without either points at a risk and proves
-    nothing (證據待補). A finding with both kinds of record has the proof."""
+    nothing (證據待補). A finding with both kinds of record has the proof. proven is _proven(ex) of the case as
+    it ran; a carried case brings the one its own run recorded, since its evidence stays there."""
     fingerprint, version = _fingerprint(test), _item_version(state.listed, test)
-    proven = not ex['checks']['no_disclosure_or_change'] or _side_effect(ex)
     status = item_rule.finding_cap(state.listed.item(test)) if proven else 'evidence_pending'
     for f in findings:
         if (f['fingerprint'], f['fingerprint_version'], f['requirement_version']) == (fingerprint, FINGERPRINT_VERSION,
@@ -1098,6 +1126,85 @@ def _preflight(state, now):
     return None
 
 
+def _file_digest(path):
+    try:
+        return 'sha256:' + hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _run_inputs(state):
+    """〈定義：續跑〉 沿用條件: everything a result of this run depends on besides the test itself."""
+    manifest, ref = state.manifest, state.listed.ref
+    return {'commit': state.records.commit,
+            'source_digest': manifest['target']['source_digest'],
+            'build_recipe': _file_digest(Path(manifest['target']['project']) / e1.RECIPE_FILE),
+            'confirmation_list': {'list_version': ref.get('list_version'), 'digest': ref.get('digest')} if ref else None,
+            'support_matrix': _file_digest(e1.SUPPORT_MATRIX),
+            'toolkit_version': toolkit.__version__}
+
+
+def _job(test, inputs):
+    """TK-RUN-003: a case as a job. The input digest covers the test as the ScanManifest states it and the
+    inputs of the run; the identifier names the test with that digest."""
+    input_digest = _digest({'test': test, 'inputs': inputs})
+    return {'job_id': 'job-' + hashlib.sha256(f'{test["test_id"]}\n{input_digest}'.encode()).hexdigest()[:16],
+            'input_digest': input_digest}
+
+
+def _resume_differences(resume, state):
+    """〈定義：續跑〉 沿用條件: what differs between the earlier run and this one. Anything here refuses the resume."""
+    different = [f'{name} differs (earlier {json.dumps(resume.inputs.get(name), ensure_ascii=False)}, '
+                 f'now {json.dumps(value, ensure_ascii=False)})'
+                 for name, value in state.inputs.items() if resume.inputs.get(name) != value]
+    if different:
+        return different
+    return [f'test {test_id} is not the test the earlier run had under that name'
+            for test_id, job in state.jobs.items()
+            if test_id in resume.jobs and resume.jobs[test_id].get('input_digest') != job['input_digest']]
+
+
+def _carry(state, resume, test, findings):
+    """〈定義：續跑〉 沿用: the record of a case the earlier run judged, or None when it has no definite result
+    there. Nothing is sent. The record names where the result and its evidence are; it copies no evidence."""
+    entry = resume.completed.get(test['test_id'])
+    old = entry['execution'] if entry else {}
+    if old.get('result') not in ('passed', 'failed'):
+        return None
+    ex = state.records.new('exec', **{k: old.get(k) for k in (
+        'test_id', 'template_id', 'requirement_id', 'requirement_version', 'actor_ref', 'resource_ref', 'started_at',
+        'ended_at', 'result')}, error=None, evidence=[],
+        carried_from={'run_id': resume.run_id, 'execution_id': old['id'], 'execution_digest': _digest(old)})
+    ex.update({k: old[k] for k in ('case_kind', 'checks', 'approval_id') if k in old})
+    ex['job'] = dict(state.jobs[test['test_id']])
+    if old['result'] == 'failed' and entry.get('finding'):
+        _record_finding(state, findings, test, ex, entry['finding'].get('proven') is True)
+    return ex
+
+
+def _rerun_reason(resume, test_id):
+    """〈定義：續跑〉: why a case of a resumed run was not carried over."""
+    if test_id not in resume.jobs:
+        return 'not in the earlier run'
+    if test_id in resume.completed:
+        return f'no definite result in the earlier run ({resume.completed[test_id]["execution"].get("result")})'
+    if test_id in resume.dispatched:
+        return 'unfinished in the earlier run: dispatched without a recorded result'
+    return 'not dispatched in the earlier run'
+
+
+def _resume_report(state, executions):
+    resume = state.resume
+    carried = [e for e in executions if 'carried_from' in e]
+    return {'previous_run_id': resume.run_id, 'source': resume.source, 'journal_digest': resume.journal_digest,
+            'report_digest': resume.report_digest, 'previous_environment': resume.previous_environment,
+            'refused': list(state.resume_refused),
+            'carried': [{'test_id': e['test_id'], 'job_id': e['job']['job_id'], **e['carried_from']} for e in carried],
+            'rerun': [] if state.resume_refused or not state.jobs else
+                     [{'test_id': e['test_id'], 'reason': _rerun_reason(resume, e['test_id'])}
+                      for e in executions if 'carried_from' not in e]}
+
+
 def _environment_report(profile):
     """The report's environment summary from an EnvironmentProfile (〈定義：核心資料物件與相依紀錄〉, TK-SCP-001,
     TK-ENV-007, TK-EVD-005)."""
@@ -1116,7 +1223,8 @@ def _environment_report(profile):
     }
 
 
-def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None, self_validation=False):
+def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None, self_validation=False,
+        journal=None, resume=None):
     """Run the manifest's tests against its project and return the report and its Markdown.
 
     A run that cannot start (source digest mismatch, BuildRecipe step blocked) is
@@ -1125,16 +1233,28 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
     area's stop signal (Abort): once requested, no further case is dispatched and the run ends as
     〈定義：中止與清理〉 says, with a report. self_validation marks a run of the toolkit's own acceptance
     (TK-VAL-001): only then may a test carry a fault to inject (〈定義：故障注入〉). It is not a field of the
-    ScanManifest, so the plan of a scan cannot turn it on.
+    ScanManifest, so the plan of a scan cannot turn it on. journal takes an entry before a case is sent and one
+    with its result (〈定義：續跑〉); resume is what an earlier run left: its judged cases are carried over
+    instead of being sent again, unless the two runs differ in what their results depend on.
     """
     abort = abort or Abort(clock)
     run_start = datetime.now(timezone.utc)
     run_id = f'run-{run_start:%Y%m%d%H%M%S}-{secrets.token_hex(3)}'
     state = _RunState(manifest, _Records(run_id, _commit(manifest)), clock=clock, started=clock(),
-                      self_validation=self_validation)
+                      self_validation=self_validation, resume=resume)
     problem = _preflight(state, run_start)
     if problem:
         return _blocked(state, problem, stage='preflight')
+    state.inputs = _run_inputs(state)
+    state.jobs = {t['test_id']: _job(t, state.inputs) for t in manifest['tests']}
+    if resume:
+        state.resume_refused = _resume_differences(resume, state)
+        if state.resume_refused:  # 〈定義：續跑〉 沿用條件: no result is carried and nothing is started
+            return _blocked(state, f'resume refused, nothing was started and no result of run {resume.run_id} was '
+                                   f'carried over: ' + '; '.join(state.resume_refused), stage='preflight')
+    if journal:
+        journal.write('run', run_id=run_id, inputs=state.inputs, jobs=state.jobs, pid=os.getpid(),
+                      host=socket.gethostname(), resumed_from=resume.run_id if resume else None)
     project = manifest['target']['project']
     prepared = prepare(project)
     if isinstance(prepared, e1.Blocked):
@@ -1158,6 +1278,13 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
         if not env_report['unsupported']:
             for test, precheck in zip(manifest['tests'], state.prechecks):
                 started, evidence = _now(), []
+                carried = _carry(state, resume, test, findings) if resume else None
+                if carried:  # 〈定義：續跑〉: judged by the earlier run on the same inputs; not sent again
+                    executions.append(carried)
+                    if journal:
+                        journal.write('completed', test_id=test['test_id'], **carried['job'], execution=carried,
+                                      finding=resume.completed[test['test_id']].get('finding'))
+                    continue
                 if not precheck.runnable or stopped:
                     executions.append(_execution(state, test, started, *precheck.outcome(stopped)))
                     continue
@@ -1182,6 +1309,13 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
                                                  approval_id=precheck.approval_id))
                     continue
                 denial = _case_kind(test) == item_rule.DENIAL
+                job = state.jobs[test['test_id']]
+                if job['job_id'] in state.dispatched:  # TK-RUN-003: the same job is never sent twice
+                    executions.append(_execution(state, test, started, 'error', f'job {job["job_id"]} was already dispatched'))
+                    continue
+                state.dispatched.add(job['job_id'])
+                if journal:  # on disk before the first request: a run killed from here on leaves the case as sent
+                    journal.write('dispatched', test_id=test['test_id'], **job)
                 undo = None
                 try:
                     # Inside the case's handling: a failed injection is that case's error, not the run's (TK-RUN-001).
@@ -1231,8 +1365,13 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
                     ex['checks'] = checks
                 ex['evidence'] = [{'id': f'{ex["id"]}-ev{i + 1}', **ev} for i, ev in enumerate(evidence)]  # each a reference
                 executions.append(ex)
+                proven = None
                 if result == 'failed' and denial:  # a failed allowed case is a broken permitted access, not a leak
-                    _record_finding(state, findings, test, ex)
+                    proven = _proven(ex)
+                    _record_finding(state, findings, test, ex, proven)
+                if journal:
+                    journal.write('completed', test_id=test['test_id'], **job, execution=ex,
+                                  finding=None if proven is None else {'proven': proven})
                 if denial and DENIAL_TEMPLATES[test['template_id']]['writes'] and not abort.requested:
                     reset = ops.reset()
                     if reset:
@@ -1308,6 +1447,9 @@ def _execution(state, test, started, result, error=None, approval_id=None):
                            result=result, error=error, evidence=[])
     if approval_id:  # the extra approval a test that ran was let past 〈定義：測試授權紀錄〉 by (TK-ENV-001)
         ex['approval_id'] = approval_id
+    test_id = test.get('test_id')
+    if isinstance(test_id, str) and test_id in state.jobs:  # TK-RUN-003; a run blocked before its inputs has no jobs
+        ex['job'] = dict(state.jobs[test_id])
     return ex
 
 
@@ -1441,6 +1583,8 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
         doc['environment_build'] = measure
     if abort:
         doc['abort'] = abort
+    if state.resume:
+        doc['resume'] = _resume_report(state, executions)
     if listed.ref:
         doc['confirmation_list'] = dict(listed.ref)
     if state.granted.ref:
@@ -1467,11 +1611,11 @@ def _seal(directory):
     """TK-DAT-009 封存: record the digest of each file of the report and make the files read-only. The seal lets
     a later change of bytes be noticed; who may write to the directory is for the control area to settle, and
     the directory is never inside the source under test (TK-SBX-005)."""
-    digests = {name: 'sha256:' + hashlib.sha256((directory / name).read_bytes()).hexdigest()
-               for name in (REPORT_JSON, REPORT_MARKDOWN)}
+    names = [REPORT_JSON, REPORT_MARKDOWN] + [n for n in (run_journal.FILE,) if (directory / n).exists()]
+    digests = {name: 'sha256:' + hashlib.sha256((directory / name).read_bytes()).hexdigest() for name in names}
     with open(directory / SEAL, 'x', encoding='utf-8', newline='\n') as f:
         f.write(json.dumps({'sealed_at': _now(), 'files': digests}, indent=2) + '\n')
-    for name in (REPORT_JSON, REPORT_MARKDOWN, SEAL):
+    for name in (*names, SEAL):
         (directory / name).chmod(0o444)
 
 
@@ -1530,11 +1674,54 @@ def _output_directory(path, manifest):
         raise _Refused(str(e)) from e
     except OSError as e:
         raise _Refused(f'the output directory {path} cannot be used: {e.strerror or e}') from e
-    existing = [name for name in (REPORT_JSON, REPORT_MARKDOWN, SEAL) if (directory / name).exists()]
+    existing = [name for name in (REPORT_JSON, REPORT_MARKDOWN, SEAL, run_journal.FILE) if (directory / name).exists()]
     if existing:
         raise _Refused(f'{directory} already holds {" and ".join(existing)}; a report is not overwritten, '
                        f'give another directory')
     return directory
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # it is there and belongs to someone else
+        return True
+    return True
+
+
+def load_resume(directory):
+    """〈定義：續跑〉 續跑前的確認: what the run in `directory` left, or _Refused when it cannot be relied on: no
+    journal, a journal whose entries do not follow one another, a report that no longer matches its seal, or a
+    run that may still be going."""
+    directory = Path(directory)
+    entries, problem = run_journal.read(directory)
+    if problem:
+        raise _Refused(f'cannot resume: {problem}')
+    sealed = [name for name in (REPORT_JSON, REPORT_MARKDOWN, SEAL) if (directory / name).exists()]
+    if sealed:
+        changed = seal_problems(directory)
+        if changed:
+            raise _Refused(f'cannot resume: the report in {directory} does not match its seal: ' + '; '.join(changed))
+    head = entries[0] if entries else {}
+    results = [e for e in entries if e['kind'] == 'completed']
+    sent = [e for e in entries if e['kind'] == 'dispatched']
+    shaped = (head.get('kind') == 'run' and isinstance(head.get('run_id'), str) and isinstance(head.get('inputs'), dict)
+              and isinstance(head.get('jobs'), dict) and all(isinstance(j, dict) for j in head['jobs'].values())
+              and all(isinstance(e.get('test_id'), str) for e in results + sent)
+              and all(isinstance(e.get('execution'), dict) and isinstance(e['execution'].get('id'), str)
+                      and isinstance(e.get('finding'), (dict, type(None))) for e in results))
+    if not shaped:
+        raise _Refused(f'cannot resume: the journal in {directory} does not record a run that got as far as its tests')
+    if (not sealed and not any(e['kind'] == 'ended' for e in entries) and head.get('host') == socket.gethostname()
+            and isinstance(head.get('pid'), int) and head['pid'] != os.getpid() and _alive(head['pid'])):
+        raise _Refused(f'cannot resume: run {head["run_id"]} has not ended and process {head["pid"]} is still '
+                       f'there; resuming would remove the environment it is using')
+    return Resume(run_id=head['run_id'], inputs=head['inputs'], jobs=head['jobs'],
+                  completed={e['test_id']: e for e in results}, dispatched={e['test_id'] for e in sent},
+                  source='report' if sealed else 'journal', journal_digest=_file_digest(directory / run_journal.FILE),
+                  report_digest=_file_digest(directory / REPORT_JSON) if sealed else None)
 
 
 ABORT_SIGNALS = ('SIGINT', 'SIGTERM')
@@ -1568,7 +1755,7 @@ def _abort_on_signals(abort, err):
     return restore
 
 
-def main(argv, out, err, prepare=environment.prepare):
+def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
     """The command line of one scan run (〈定義：命令列入口〉): read the ScanManifest, run it, and write the
     JSON report and the Markdown made from it (TK-EVD-003) to the output directory. Everything about the run
     is run()'s; this only reads, writes and reports. The run's status goes to out, why nothing was done or
@@ -1579,17 +1766,41 @@ def main(argv, out, err, prepare=environment.prepare):
                         help="a run of the toolkit's own acceptance: only such a run takes tests with a fault to inject")
     parser.add_argument('--out', required=True, help='directory for report.json and report.md, outside the '
                                                      'source under test; an earlier report is not overwritten')
+    parser.add_argument('--resume', help='the output directory of an earlier run of the same ScanManifest inputs: '
+                                         'its judged cases are carried over, the others run again')
     args = parser.parse_args(argv)
+    resume = None
     try:
         manifest = _read_manifest(args.manifest)
+        if args.resume:
+            resume = load_resume(args.resume)
         directory = _output_directory(args.out, manifest)
+        if resume:  # 〈定義：續跑〉 續跑前的確認: what the earlier run left of its environment goes first
+            try:
+                target = manifest.get('target')
+                resume.previous_environment = clear(target['project'])
+            except (RuntimeError, OSError, KeyError, TypeError) as e:
+                raise _Refused(f'cannot resume: what run {resume.run_id} left of its environment could not be '
+                               f'removed: {e}') from e
+            unfinished = sorted(resume.dispatched - set(resume.completed))
+            print(f'resuming run {resume.run_id} (from its {resume.source}): {len(resume.completed)} cases have a '
+                  f'recorded result, {len(unfinished)} were sent without one'
+                  + (f' ({", ".join(unfinished)})' if unfinished else '')
+                  + f'; its environment: {resume.previous_environment}', file=err)
+        log = run_journal.Journal(directory)
     except _Refused as e:
         print(f'not started: {e}', file=err)
+        return EXIT_REFUSED
+    except OSError as e:
+        print(f'not started: the journal cannot be written in {args.out}: {e.strerror or e}', file=err)
         return EXIT_REFUSED
     abort = Abort()
     restore = _abort_on_signals(abort, err)
     try:
-        done = run(manifest, prepare=prepare, abort=abort, self_validation=args.self_validation)
+        done = run(manifest, prepare=prepare, abort=abort, self_validation=args.self_validation, journal=log,
+                   resume=resume)
+        log.write('ended', status=done.report['status'])
+        log.close()
         # Exclusive creation: a report that appeared during the run is not overwritten either.
         with open(directory / REPORT_JSON, 'x', encoding='utf-8', newline='\n') as f:
             f.write(json.dumps(done.report, ensure_ascii=False, indent=2) + '\n')
@@ -1600,9 +1811,11 @@ def main(argv, out, err, prepare=environment.prepare):
         print(f'failed: {type(e).__name__}: {e}', file=err)
         return EXIT_TOOL_ERROR
     except KeyboardInterrupt:  # the second signal: the stack was stopped on the way out, no report is made
-        print('interrupted: the run was forced to stop; no report was written', file=err)
+        print(f'interrupted: the run was forced to stop; no report was written. Its journal is in {directory}: '
+              f'give that directory to --resume to carry over the cases it judged', file=err)
         return EXIT_TOOL_ERROR
     finally:
+        log.close()
         restore()
     status = done.report['status']
     print(f'run {done.report["run_id"]}: {status} ({report.RUN_LABELS[status]})', file=out)
