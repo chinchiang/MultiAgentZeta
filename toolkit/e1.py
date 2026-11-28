@@ -93,6 +93,7 @@ class Environment:
     api_keys: dict = field(default_factory=dict)  # public API key format -> key
     usable: bool = True
     relays: list = field(default_factory=list)  # forward.Relay: the host's way into the internal network
+    session_lifetimes: dict = field(default_factory=dict)  # identity name -> seconds its session lives (TK-SEC-009)
     measure: dict = field(default_factory=lambda: new_measure())  # 〈定義：環境建置的量測〉, over prepare and resets
     isolation: dict = field(default_factory=dict)  # 〈定義：E1 隔離〉: what was checked after the last start
 
@@ -671,8 +672,8 @@ def _open_session(env, name, email):
                               {'apikey': env.anon_key}, {'refresh_token': tokens['refresh_token']})
     if status != 200 or 'access_token' not in (refreshed or {}):
         raise _Stop(Blocked('auth', f'{name}: token refresh failed (HTTP {status})'))
-    env.tokens[name] = {'access_token': refreshed['access_token'], 'refresh_token': refreshed['refresh_token'],
-                        'expires_in': refreshed.get('expires_in')}  # TK-SEC-009: the session's own lifetime, seconds
+    env.tokens[name] = {'access_token': refreshed['access_token'], 'refresh_token': refreshed['refresh_token']}
+    env.session_lifetimes[name] = refreshed.get('expires_in')  # TK-SEC-009: seconds; not a credential, so kept apart
 
 
 def relogin(env, name):
@@ -779,7 +780,7 @@ def _profile(env, tools, matrix, health):
         identities[name] = ({'path': ANON_PATH, 'login': 'none'} if 'email' not in ident
                             else {'path': USER_PATH, 'login': 'ok', 'account': ident['email'],
                                   # TK-SEC-009: the test credential is short-lived; it lives in memory only
-                                  'session_expires_in_seconds': (env.tokens.get(name) or {}).get('expires_in')})
+                                  'session_expires_in_seconds': env.session_lifetimes.get(name)})
     unsupported = []
     if version != cli_entry['version']:
         unsupported.append(f'supabase-cli {version} (matrix {cli_entry["version"]})')
