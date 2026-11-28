@@ -139,7 +139,9 @@ def prepare_with(world, api_keys=None, reset_fails=False, unsupported=(), known_
                'known_differences': list(known_differences),
                'isolation': {'outbound': 'blocked', 'method': 'internal-network',
                              'host_access': ['127.0.0.1:54321 -> kong:8000'], 'containers_checked': ['db', 'kong'],
+                             'resource_limits': {'cpus': 2, 'memory_mb': 2048, 'pids': 1024},
                              'limits': ['containers share the host kernel']},
+               'build_sandbox': None,
                'test_data': {'synthetic_statement': {'method': 'scripted', 'confirmed_by': 'tests',
                                                      'confirmed_at': '2026-11-04T00:00:00Z'},
                              'domain_exceptions': []}}

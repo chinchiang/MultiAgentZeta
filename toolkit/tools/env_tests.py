@@ -35,7 +35,7 @@ GMT8 = timezone(timedelta(hours=8))
 LOCK_FD_VARIABLE = 'MAZ_ENV_TESTS_LOCK_FD'  # how the starting process hands the held lock to the run
 NAME_PATTERN = re.compile(r'^[A-Za-z0-9._-]+$')
 # Docker resources of the sample projects (project_id maz-* in samples/*/supabase/config.toml, see e1.py).
-ORPHAN_PATTERN = re.compile(r'^(supabase_[a-z_]+_|maz_e1_)maz-[A-Za-z0-9-]+$')
+ORPHAN_PATTERN = re.compile(r'^(supabase_[a-z_]+_|maz_e1_|maz_build_)maz-[A-Za-z0-9-]+$')
 
 _HEADER = re.compile(r'^# env-tests name=(?P<name>\S+) head=(?P<head>\S+) args=(?P<args>\[.*\]) '
                      r'total=(?P<total>\d+) started=(?P<started>\S+)$', re.M)
