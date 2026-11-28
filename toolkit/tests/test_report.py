@@ -1906,22 +1906,69 @@ class EnvironmentInReport(unittest.TestCase):
     def test_isolation_is_required_whole_and_only_records_a_blocked_stack(self):
         """〈定義：E1 隔離〉 紀錄: every field, no other, and no way to report a stack that was not blocked."""
         self.assertEqual(report.validate(valid_report()), [])
-        for missing in ('outbound', 'method', 'host_access', 'containers_checked', 'limits'):
+        for missing in ('outbound', 'method', 'host_access', 'containers_checked', 'resource_limits', 'limits'):
             with self.subTest(missing=missing):
                 doc = valid_report()
                 del doc['environment']['isolation'][missing]
                 self.assertTrue(any('isolation' in p for p in report.validate(doc)))
         for field, value in (('outbound', 'open'), ('method', 'no-masquerade'), ('containers_checked', []), ('limits', []),
+                             ('resource_limits', {}), ('resource_limits', {'cpus': 0, 'memory_mb': 2048, 'pids': 1024}),
+                             ('resource_limits', {'cpus': 2, 'memory_mb': 2048, 'pids': 1024, 'disk_mb': 1}),
                              ('observer_password', 'secret')):
             with self.subTest(field=field):
                 doc = valid_report()
                 doc['environment']['isolation'][field] = value
                 self.assertTrue(any('isolation' in p for p in report.validate(doc)), field)
 
+    BUILD = {'image': 'public.ecr.aws/docker/library/busybox:1.37.0@sha256:' + 'a' * 64, 'user': '65534:65534',
+             'network': 'none', 'limits': {'cpus': 2, 'memory_mb': 2048, 'pids': 256, 'disk_mb': 1024, 'seconds': 600},
+             'not_covered': ['the sandbox is a container on the host kernel'],
+             'commands': [{'exit_code': 0, 'limit': None, 'seconds': 1.5}, {'exit_code': 0, 'limit': None, 'seconds': 0.2}]}
+
+    def with_build(self, **changes):
+        doc = valid_report()
+        doc['environment']['build_sandbox'] = {**copy.deepcopy(self.BUILD), **changes}
+        return repackaged(doc)
+
+    def test_the_build_sandbox_is_stated_as_absent_or_recorded_whole(self):
+        """〈定義：建置沙盒〉 紀錄: null when the recipe has no build command, else every field."""
+        self.assertIsNone(valid_report()['environment']['build_sandbox'])
+        self.assertEqual(report.validate(self.with_build()), [])
+        doc = valid_report()
+        del doc['environment']['build_sandbox']
+        self.assertTrue(any('build_sandbox' in p for p in report.validate(doc)))
+        for missing in self.BUILD:
+            with self.subTest(missing=missing):
+                doc = self.with_build()
+                del doc['environment']['build_sandbox'][missing]
+                self.assertTrue(report.validate(doc))
+
+    def test_a_report_cannot_record_a_build_that_failed_ran_into_a_limit_or_had_a_network(self):
+        # a build that did not complete blocks the environment: such a run has no environment summary at all
+        for changes in ({'network': 'bridge'}, {'commands': []}, {'not_covered': []},
+                        {'commands': [{'exit_code': 1, 'limit': None, 'seconds': 1}]},
+                        {'commands': [{'exit_code': 0, 'limit': 'pids', 'seconds': 1}]},
+                        {'commands': [{'exit_code': 0, 'limit': None, 'seconds': 1, 'output': 'text of the build'}]},
+                        {'image': 'busybox:latest'},
+                        {'limits': {'cpus': 2, 'memory_mb': 2048, 'pids': 256, 'disk_mb': 1024}}):
+            with self.subTest(changes=changes):
+                self.assertTrue(report.validate(self.with_build(**changes)))
+
+    def test_markdown_shows_the_build_sandbox_or_that_nothing_was_built(self):
+        self.assertIn('- **建置沙盒（TK-SBX-008）**：配方沒有建置命令，未執行任何建置', report.render_markdown(valid_report()))
+        md = report.render_markdown(self.with_build(not_covered=['shares the kernel <!-- hidden']))
+        self.assertIn('- **建置沙盒（TK-SBX-008）**：2 個建置命令在沙盒內完成；映像 '
+                      '`public.ecr.aws/docker/library/busybox:1.37.0@sha256:' + 'a' * 64 + '`，'
+                      '身分 `65534:65534`（非特權、無能力），無網路，來源唯讀', md)
+        self.assertIn('  - 資源限制（TK-SBX-003）：CPU 2 核、記憶體 2048 MB、程序數 256、磁碟 1024 MB、執行時間 600 秒', md)
+        self.assertIn('    - shares the kernel', md)
+        self.assertNotIn('<!--', re.sub(r'(`+).*?\1', '', md))
+
     def test_markdown_shows_the_isolation_and_what_it_does_not_cover(self):
         doc = valid_report()
         doc['environment']['isolation']['limits'] = ['shares the host kernel <!-- hidden']
         md = report.render_markdown(doc)
+        self.assertIn('- **每個容器的資源限制（TK-SBX-003）**：CPU 2 核、記憶體 2048 MB、程序數 1024', md)
         self.assertIn('- **對外連線（TK-SBX-004）**：已阻擋（內部網路：不與其他網路互通，不解析外部名稱，不發布連接埠）', md)
         self.assertIn('- **宿主機入口（TK-ENV-008，只在本機回送位址）**：`127.0.0.1:54321 -> kong:8000`、`127.0.0.1:54322 -> db:5432`', md)
         self.assertIn('`auth`、`db`、`kong`、`rest`', md)

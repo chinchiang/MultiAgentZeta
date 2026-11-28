@@ -632,8 +632,28 @@ def _isolation_lines(isolation):
             '- **宿主機入口（TK-ENV-008，只在本機回送位址）**：' + (_codes(isolation['host_access']) or '（無）'),
             '- **已檢查的容器（非特權、只接內部網路、未掛載宿主機控制通訊端與專案以外的路徑）**：'
             + _codes(isolation['containers_checked']),
+            '- **每個容器的資源限制（TK-SBX-003）**：' + _resource_limits(isolation['resource_limits']),
             '- **隔離未涵蓋的範圍**：',
             *[f'  - {_inline(x)}' for x in isolation['limits']]]
+
+
+RESOURCE_LIMIT_LABELS = {'cpus': 'CPU {} 核', 'memory_mb': '記憶體 {} MB', 'pids': '程序數 {}', 'disk_mb': '磁碟 {} MB',
+                         'seconds': '執行時間 {} 秒'}
+
+
+def _resource_limits(limits):
+    return '、'.join(label.format(limits[name]) for name, label in RESOURCE_LIMIT_LABELS.items() if name in limits)
+
+
+def _build_lines(build):
+    """〈定義：建置沙盒〉 (TK-SBX-008): where the build commands ran, with what the sandbox does not cover."""
+    if build is None:
+        return ['- **建置沙盒（TK-SBX-008）**：配方沒有建置命令，未執行任何建置']
+    return [f'- **建置沙盒（TK-SBX-008）**：{len(build["commands"])} 個建置命令在沙盒內完成；映像 {_code(build["image"])}，'
+            f'身分 {_code(build["user"])}（非特權、無能力），無網路，來源唯讀',
+            '  - 資源限制（TK-SBX-003）：' + _resource_limits(build['limits']),
+            '  - 沙盒未涵蓋的範圍：',
+            *[f'    - {_inline(x)}' for x in build['not_covered']]]
 
 
 CLEANUP_LABELS = {'destroyed': '已銷毀（查證後無殘留）', 'destroy_failed': '銷毀失敗（平台異常，環境不再使用）'}
@@ -719,7 +739,8 @@ def _environment_section(env):
         lines += [f'  - {_inline(d)}' for d in env['known_differences']]
     else:
         lines.append('- **環境差異**：（無宣告差異）')
-    return lines + _test_data_lines(env['test_data']) + _isolation_lines(env['isolation'])
+    return (lines + _test_data_lines(env['test_data']) + _build_lines(env['build_sandbox'])
+            + _isolation_lines(env['isolation']))
 
 
 def _limits_section(limits):

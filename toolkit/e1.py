@@ -26,7 +26,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from toolkit import forward, transport
+from toolkit import forward, sandbox, transport
 
 RECIPE_FILE = 'build-recipe.json'
 SUPPORT_MATRIX = Path(__file__).with_name('support-matrix.json')
@@ -96,6 +96,7 @@ class Environment:
     session_lifetimes: dict = field(default_factory=dict)  # identity name -> seconds its session lives (TK-SEC-009)
     measure: dict = field(default_factory=lambda: new_measure())  # 〈定義：環境建置的量測〉, over prepare and resets
     isolation: dict = field(default_factory=dict)  # 〈定義：E1 隔離〉: what was checked after the last start
+    build: dict | None = None  # 〈定義：建置沙盒〉: the record of the build commands; None when the recipe has none
 
     @property
     def network(self):
@@ -363,9 +364,53 @@ def _check_source(project_dir, recipe, matrix):
     missing = [f for f in sb['lockfiles'] if not (Path(project_dir) / f).is_file()]
     if missing:
         raise _Stop(Blocked('source_build', f'lockfiles not found: {missing}'))
-    if sb['build_commands']:
-        raise _Stop(Blocked('source_build', 'build commands need the sandbox (TK-SBX-008); not supported yet'))
     return tools
+
+
+def build_problem(recipe, matrix):
+    """〈定義：建置沙盒〉 配方的寫法: why the build commands of a recipe cannot be run as written, or None. The
+    commands are text for a shell; the image they run in is one the support matrix pins by digest; the limits
+    stay within what a build may have."""
+    sb = recipe['source_build']
+    commands = sb['build_commands']
+    if not isinstance(commands, list) or not all(isinstance(c, str) and c.strip() for c in commands):
+        return 'build_commands must be a list of commands, each a non-empty text'
+    if not commands:
+        return None
+    pinned = matrix.get('build_images', {}).get(sb.get('build_image')) if isinstance(sb.get('build_image'), str) else None
+    if not pinned or not pinned.get('image') or not str(pinned.get('digest', '')).startswith('sha256:'):
+        return ('build commands need build_image, the name of a build image the support matrix pins by digest; '
+                f'found {sb.get("build_image")!r}')
+    return sandbox.limits(sb['resources'])[1]
+
+
+def _build(project_dir, recipe, matrix):
+    """Run the recipe's build commands in the sandbox (TK-SBX-008). Returns the build record without the
+    commands' output, or None when the recipe has no build command."""
+    problem = build_problem(recipe, matrix)
+    if problem:
+        raise _Stop(Blocked('source_build', problem))
+    sb = recipe['source_build']
+    if not sb['build_commands']:
+        return None
+    pinned = matrix['build_images'][sb['build_image']]
+    record = sandbox.run(project_dir, f'maz_build_{_project_config(project_dir)["project_id"]}',
+                         f'{pinned["image"]}@{pinned["digest"]}', sb['build_commands'],
+                         sandbox.limits(sb['resources'])[0])
+    output = '\n'.join(f'[build command {i}] exit {c["exit_code"]}, limit {c["limit"]}\n{c["output"]}'
+                       for i, c in enumerate(record['commands'], 1))
+    if not record['removed']:
+        record['problem'] = (record['problem'] or 'the build ran') + '; the sandbox container could not be removed'
+    if record['problem']:
+        raise _Stop(Blocked('source_build', f'the build did not complete in the sandbox: {record["problem"]}',
+                            _tail(output)))
+    return {**{k: record[k] for k in ('image', 'user', 'network', 'limits', 'not_covered')},
+            'commands': [{k: c[k] for k in ('exit_code', 'limit', 'seconds')} for c in record['commands']]}
+
+
+def _source_build(project_dir, recipe, matrix):
+    tools = _check_source(project_dir, recipe, matrix)
+    return tools, _build(project_dir, recipe, matrix)
 
 
 # --- processes and HTTP ---------------------------------------------------------
@@ -431,6 +476,7 @@ def _start(env):
         raise _Stop(Blocked('service_init', 'the stack failed to start (migrations and seed are applied at start)',
                             _tail(r.stdout + r.stderr)))
     _read_status(env)
+    _limit_stack(env)
     env.isolation = _check_isolation(env)
     have = set(_psql(env, 'select extname from pg_extension;').split())
     missing = [e for e in si['extensions'] if e not in have]
@@ -444,9 +490,26 @@ LOOPBACK_OPTION = 'com.docker.network.bridge.host_binding_ipv4'
 RELAYED = (('api', 54321, 'kong', 8000), ('db', 54322, 'db', 5432))
 ISOLATION_LIMITS = (
     'containers share the host kernel: container isolation is not full isolation (TK-SBX-007)',
-    'no CPU, memory, process or disk limit is set on the stack containers (TK-SBX-003)',
+    'no disk limit is set on the stack containers: the CLI that starts them offers none (TK-SBX-003)',
     'the db container holds the database the observer role lives in (TK-IDN-005)',
 )
+
+
+# 〈定義：E1 隔離〉 資源限制 (TK-SBX-003): what each stack container may use. The CLI starts the containers
+# without limits, so they are set on the running containers and read back by the check after start.
+STACK_LIMITS = {'cpus': 2, 'memory_mb': 2048, 'pids': 1024}
+
+
+def _limit_stack(env):
+    names = [f'supabase_{s}_{env.project_id}' for s in sorted(_containers(env))]
+    if not names:
+        return  # nothing to limit: the isolation check that follows blocks a stack without containers
+    memory = f'{STACK_LIMITS["memory_mb"]}m'
+    r = _run(['docker', 'update', '--cpus', str(STACK_LIMITS['cpus']), '--memory', memory, '--memory-swap', memory,
+              '--pids-limit', str(STACK_LIMITS['pids']), *names], timeout=120)
+    if r.returncode:
+        raise _Stop(Blocked('service_init', 'the resource limits could not be set on the stack containers',
+                            _tail(r.stdout + r.stderr)))
 
 
 def _create_network(env):
@@ -497,13 +560,17 @@ def _inside(path, directory):
     return path == directory or directory in path.parents
 
 
-def isolation_problems(network, containers, env_network, project_dir, toolkit_dir):
+def isolation_problems(network, containers, env_network, project_dir, toolkit_dir, limits=None):
     """〈定義：E1 隔離〉 啟動後檢查: what makes a started stack unfit to be tested, from `docker network inspect`
     and `docker inspect` output. An empty list means every check held.
 
     The network is internal (TK-SBX-004); every container is unprivileged (TK-SBX-002), attached to that network
     only, publishes no port (TK-ENV-008), and mounts nothing from the host but files of the project under test:
-    not the Docker control socket (TK-SBX-001) and nothing of the control area (TK-SBX-005)."""
+    not the Docker control socket (TK-SBX-001) and nothing of the control area (TK-SBX-005). Every container
+    carries the CPU, memory and process limits of `limits` (STACK_LIMITS by default; TK-SBX-003)."""
+    limits = STACK_LIMITS if limits is None else limits
+    expected = {'NanoCpus': int(limits['cpus'] * 10**9), 'Memory': limits['memory_mb'] * 2**20,
+                'PidsLimit': limits['pids']}
     problems = []
     if not isinstance(network, dict) or network.get('Internal') is not True:
         problems.append(f'network {env_network} is not internal')
@@ -518,6 +585,9 @@ def isolation_problems(network, containers, env_network, project_dir, toolkit_di
         settings = c.get('NetworkSettings') if isinstance(c.get('NetworkSettings'), dict) else {}
         if host.get('Privileged') is not False:
             problems.append(f'{name}: runs privileged')
+        unlimited = sorted(k for k, v in expected.items() if host.get(k) != v)
+        if unlimited:
+            problems.append(f'{name}: resource limits not in force: {unlimited}')
         networks = sorted(settings.get('Networks') or {})
         if networks != [env_network]:
             problems.append(f'{name}: attached to {networks}, not to {env_network} only')
@@ -562,6 +632,7 @@ def _check_isolation(env):
             'host_access': [f'127.0.0.1:{r.port} -> {service}:{r.inner_port}'
                             for r, (_, _, service, _) in zip(env.relays, RELAYED)],
             'containers_checked': services,
+            'resource_limits': dict(STACK_LIMITS),
             'limits': list(ISOLATION_LIMITS)}
 
 
@@ -806,6 +877,7 @@ def _profile(env, tools, matrix, health):
         'observer': ({'role': env.observer['role'], 'select_on': env.observer['select_on'], 'bypassrls': True}
                      if env.observer else None),
         'isolation': env.isolation,
+        'build_sandbox': env.build,  # 〈定義：建置沙盒〉; None: the recipe has no build command
         # TK-SBX-011, TK-SBX-012: who says the data is synthetic, and the accounts a person let out of the
         # reserved domains.
         'test_data': {'synthetic_statement': {f: env.recipe['test_data']['synthetic_statement'][f] for f in STATEMENT_FIELDS},
@@ -835,12 +907,12 @@ def prepare(project_dir, matrix=None):
     matrix = load_matrix(matrix)
     env, measure = None, new_measure(recipe)
     try:
-        tools = _measured(measure['build'], _check_source, project_dir, recipe, matrix)
+        tools, build = _measured(measure['build'], _source_build, project_dir, recipe, matrix)
 
         measure['initialization']['attempts'] += 1
         _check_migrations(project_dir, recipe)
         env = Environment(project_dir, _project_config(project_dir)['project_id'], recipe, tools['supabase-cli'],
-                          measure=measure)
+                          measure=measure, build=build)
         _step('service_init', _start, env)
         measure['initialization']['successes'] += 1
         _measured(measure['test_data'], _step, 'test_data', _check_test_data, env)
@@ -889,6 +961,7 @@ def _reset(env, matrix):
     if found != expected:
         raise _Stop(Blocked('snapshot_reset', f'reset check failed: found {found}, expected {expected}; '
                                               'environment isolated'))
+    _limit_stack(env)  # a container the reset made anew has no limit yet
     env.isolation = _check_isolation(env)  # the reset restarts containers: what was checked is checked again
     env.tokens.clear()
     _create_observer(env)
@@ -928,7 +1001,8 @@ def _leftovers(env):
     What cannot be listed is reported as not checked: a stack that cannot be seen is not known to be gone."""
     suffix, found = '_' + env.project_id, []
     for kind, args, mine in (
-            ('container', ['ps', '-a', '--format', '{{.Names}}'], lambda n: n.startswith('supabase_') and n.endswith(suffix)),
+            ('container', ['ps', '-a', '--format', '{{.Names}}'],
+             lambda n: (n.startswith('supabase_') and n.endswith(suffix)) or n == 'maz_build' + suffix),
             ('volume', ['volume', 'ls', '--format', '{{.Name}}'], lambda n: n.startswith('supabase_') and n.endswith(suffix)),
             ('network', ['network', 'ls', '--format', '{{.Name}}'], lambda n: n == env.network)):
         try:

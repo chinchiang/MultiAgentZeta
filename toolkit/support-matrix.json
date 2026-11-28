@@ -20,5 +20,10 @@
              "digest": "sha256:1347d7552b88f17832912c06afbf7c43209af6eeeb60834b04aae12c9bd9d5cc"},
     "kong": {"image": "public.ecr.aws/supabase/kong:2.8.1",
              "digest": "sha256:1b53405d8680a09d6f44494b7990bf7da2ea43f84a258c59717d4539abf09f6d"}
+  },
+  "_build_images": "建置沙盒可用的映像（〈定義：建置沙盒〉）；配方以名稱指定，執行時以內容摘要拉取。摘要為多架構索引的摘要，2026-11-29 自映像登錄庫查得。",
+  "build_images": {
+    "busybox": {"image": "public.ecr.aws/docker/library/busybox:1.37.0",
+                "digest": "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"}
   }
 }

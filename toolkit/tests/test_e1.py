@@ -296,7 +296,26 @@ class PrepareVulnerableEnv(unittest.TestCase):
         self.assertEqual((isolation['outbound'], isolation['method']), ('blocked', 'internal-network'))
         self.assertEqual(isolation['host_access'], ['127.0.0.1:54321 -> kong:8000', '127.0.0.1:54322 -> db:5432'])
         self.assertEqual(isolation['containers_checked'], sorted(self.profile['services']))
+        self.assertEqual(isolation['resource_limits'], {'cpus': 2, 'memory_mb': 2048, 'pids': 1024})
         self.assertTrue(isolation['limits'])
+        self.assertFalse(any('CPU' in x or 'memory' in x for x in isolation['limits']))  # limited now; the disk is not
+        self.assertTrue(any('disk' in x for x in isolation['limits']))
+        self.assertIsNone(self.profile['build_sandbox'])  # the sample has no build command
+
+    def test_every_stack_container_runs_under_its_resource_limits(self):
+        # TK-SBX-003, read from Docker and from inside the container, where the kernel enforces it.
+        import subprocess
+        env = self.result.env
+        for service in self.profile['services']:
+            with self.subTest(service=service):
+                name = f'supabase_{service}_{env.project_id}'
+                host = json.loads(subprocess.run(['docker', 'inspect', '-f', '{{json .HostConfig}}', name],
+                                                 capture_output=True, text=True, timeout=60).stdout)
+                self.assertEqual((host['NanoCpus'], host['Memory'], host['PidsLimit']), (2 * 10**9, 2048 * 2**20, 1024))
+        inside = subprocess.run(['docker', 'exec', f'supabase_db_{env.project_id}', 'bash', '-c',
+                                 'cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max /sys/fs/cgroup/cpu.max'],
+                                capture_output=True, text=True, timeout=60).stdout.split('\n')
+        self.assertEqual(inside[:3], [str(2048 * 2**20), '1024', '200000 100000'])
 
     def test_no_container_is_privileged_or_mounts_the_host(self):
         # TK-SBX-001, TK-SBX-002, read from Docker itself.
@@ -380,10 +399,14 @@ def _probe(container):
             'dns': inside('getent hosts example.com && echo RESOLVED || echo UNRESOLVED')}
 
 
+# What `docker inspect` shows of a container that carries e1.STACK_LIMITS (TK-SBX-003).
+LIMITED = {'NanoCpus': 2 * 10**9, 'Memory': 2048 * 2**20, 'PidsLimit': 1024}
+
+
 def isolated_stack(project_id, network=None, **changes):
     """`docker network inspect` and `docker inspect` output of a stack that meets 〈定義：E1 隔離〉."""
     network = network or f'maz_e1_{project_id}'
-    container = {'Name': f'/supabase_db_{project_id}', 'HostConfig': {'Privileged': False},
+    container = {'Name': f'/supabase_db_{project_id}', 'HostConfig': {'Privileged': False, **LIMITED},
                  'NetworkSettings': {'Networks': {network: {'IPAddress': '172.18.0.2'}}, 'Ports': {'5432/tcp': None}},
                  'Mounts': [{'Type': 'volume', 'Source': '/var/lib/docker/volumes/db/_data', 'Destination': '/var/lib/postgresql/data'}]}
     container.update(changes)
@@ -415,7 +438,16 @@ class IsolationProblems(unittest.TestCase):
     def test_a_privileged_container_is_a_problem(self):
         for host in ({'Privileged': True}, {}, None):
             with self.subTest(host=host):
-                self.assertTrue(any('privileged' in p for p in self.problems(HostConfig=host)))
+                self.assertTrue(any('privileged' in p for p in self.problems(HostConfig=host and {**LIMITED, **host})))
+
+    def test_a_container_without_every_resource_limit_is_a_problem(self):
+        # TK-SBX-003: CPU, memory and process limits, each read back from Docker
+        for missing in LIMITED:
+            for value in (0, None, LIMITED[missing] * 2):
+                with self.subTest(missing=missing, value=value):
+                    found = self.problems(HostConfig={'Privileged': False, **LIMITED, missing: value})
+                    self.assertTrue(any('resource limits not in force' in p and missing in p for p in found), found)
+        self.assertEqual(e1.STACK_LIMITS, {'cpus': 2, 'memory_mb': 2048, 'pids': 1024})
 
     def test_a_container_on_another_network_is_a_problem(self):
         for networks in ({'maz_e1_p': {}, 'bridge': {}}, {'host': {}}, {}):
@@ -605,6 +637,7 @@ class ResetEnv(unittest.TestCase):
             self.assertEqual(after.profile['identities']['owner']['login'], 'ok')
             self.assertEqual(published_bindings(env.project_id), [])
             self.assertEqual(after.profile['isolation']['outbound'], 'blocked')  # checked again after the reset
+            self.assertEqual(after.profile['isolation']['resource_limits'], e1.STACK_LIMITS)  # and limited again
         finally:
             e1.destroy(env)
 
@@ -620,6 +653,59 @@ def leftovers(project_id):
         'volumes': [v for v in ls('volume', 'ls', '--format', '{{.Name}}') if v.endswith('_' + project_id)],
         'networks': [n for n in ls('network', 'ls', '--format', '{{.Name}}') if n.endswith('_' + project_id)],
     }
+
+
+@needs_env
+class BuildInTheSandboxEnv(unittest.TestCase):
+    """TK-SBX-008 through prepare(): the recipe's build commands run in the sandbox before any service starts."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def prepare(self, commands, resources=None):
+        def change(r):
+            r['source_build'].update(build_commands=commands, build_image='busybox')
+            if resources:
+                r['source_build']['resources'] = resources
+        self.src = failing_copy(self.tmp.name, recipe_change=change)
+        self.before = sorted(p.relative_to(self.src).as_posix() for p in self.src.rglob('*'))
+        return e1.prepare(self.src)
+
+    def test_a_build_that_completes_is_recorded_and_the_environment_is_prepared(self):
+        result = self.prepare(['test -f /src/supabase/config.toml', 'cp supabase/seed.sql built.sql && test -s built.sql'])
+        self.assertIsInstance(result, e1.Ready, result)
+        try:
+            build = result.profile['build_sandbox']
+            self.assertEqual([(c['exit_code'], c['limit']) for c in build['commands']], [(0, None), (0, None)])
+            self.assertEqual((build['network'], build['user']), ('none', '65534:65534'))
+            self.assertRegex(build['image'], r'busybox:[0-9.]+@sha256:[0-9a-f]{64}$')
+            self.assertEqual(build['limits'], {'cpus': 2, 'memory_mb': 2048, 'pids': 256, 'disk_mb': 1024, 'seconds': 600})
+            self.assertTrue(build['not_covered'])
+            self.assertNotIn('output', json.dumps(build))
+            self.assertEqual(result.env.measure['build'], {'attempts': 1, 'successes': 1})
+            # the build wrote into its own work area: nothing of it is in the source
+            after = sorted(p.relative_to(self.src).as_posix() for p in self.src.rglob('*')
+                           if not any(part.startswith('.') for part in p.relative_to(self.src).parts))
+            self.assertEqual(after, [x for x in self.before if not any(part.startswith('.') for part in Path(x).parts)])
+        finally:
+            self.assertEqual(e1.destroy(result.env), [])
+        self.assertEqual(leftovers('maz-failure-sample'), {'containers': [], 'volumes': [], 'networks': []})
+
+    def test_a_build_over_a_limit_blocks_source_build_and_no_service_is_started(self):
+        result = self.prepare(['echo before', 'tail /dev/zero'], {'build': {'memory_mb': 64, 'disk_mb': 8}})
+        self.assertEqual((type(result), result.step), (e1.Blocked, 'source_build'), result)
+        self.assertIn('build command 2 ran into the memory limit', result.reason)
+        self.assertIn('[build command 2]', result.detail)
+        self.assertEqual(result.measure['build'], {'attempts': 1, 'successes': 0})
+        self.assertEqual(result.measure['initialization'], {'attempts': 0, 'successes': 0})
+        self.assertEqual(leftovers('maz-failure-sample'), {'containers': [], 'volumes': [], 'networks': []})
+
+    def test_a_build_that_tries_to_reach_outside_fails_and_blocks_source_build(self):
+        result = self.prepare(['wget -q -T 5 -O /dev/null http://1.1.1.1/'])
+        self.assertEqual((type(result), result.step), (e1.Blocked, 'source_build'), result)
+        self.assertIn('build command 1 failed', result.reason)
+        self.assertEqual(leftovers('maz-failure-sample'), {'containers': [], 'volumes': [], 'networks': []})
 
 
 @needs_env
@@ -1004,9 +1090,12 @@ class TheBuildLeavesTheSecurityControlsAlone(unittest.TestCase):
         self.prepare()
         allowed = {('fake-supabase', 'start'), ('fake-supabase', 'status'), ('fake-supabase', '--version'),
                    ('docker', 'network'), ('docker', 'inspect'), ('docker', 'ps'), ('docker', 'image'),
-                   ('docker', 'version')}
+                   ('docker', 'version'), ('docker', 'update')}
         for cmd in self.commands:
             self.assertIn((Path(cmd[0]).name, cmd[1]), allowed, cmd)
+        # TK-SBX-003: the one thing changed on the containers is their resource limits, never a control
+        for cmd in (c for c in self.commands if c[:2] == ['docker', 'update']):
+            self.assertEqual({a for a in cmd if a.startswith('--')}, {'--cpus', '--memory', '--memory-swap', '--pids-limit'})
         self.assertEqual(self.after, self.before)  # config.toml, the migrations and the seed are byte for byte the same
         self.assertIn('supabase/config.toml', self.before)
 
@@ -1418,6 +1507,34 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
         self.assertIn('privileged', result.detail)
         self.assertTrue(self.stopped())
 
+    def test_the_stack_containers_get_their_resource_limits_before_the_isolation_is_checked(self):
+        self.start_with()
+        update = next(c for c in self.commands if c[:2] == ['docker', 'update'])
+        self.assertEqual(update[2:10], ['--cpus', '2', '--memory', '2048m', '--memory-swap', '2048m', '--pids-limit', '1024'])
+        self.assertEqual(update[10:], ['supabase_db_maz-failure-sample'])
+        inspect = next(i for i, c in enumerate(self.commands) if c[:3] == ['docker', 'network', 'inspect'])
+        self.assertLess(self.commands.index(update), inspect)
+
+    def test_limits_that_cannot_be_set_block_service_init_and_the_stack_is_stopped(self):
+        def answer(cmd):
+            if cmd[:2] == ['docker', 'update']:
+                return 1, '', 'Error response from daemon: Cannot update container'
+            if cmd[1:2] == ['status']:
+                return 0, '{"API_URL": "http://127.0.0.1:1", "ANON_KEY": "k"}', ''
+            return self.inspected(cmd) or (0, '', '')
+        self.run_commands(answer)
+        result = e1.prepare(failing_copy(self.tmp.name), matrix=self.matrix)
+        self.assertEqual((type(result), result.step), (e1.Blocked, 'service_init'))
+        self.assertIn('resource limits', result.reason)
+        self.assertIn('Cannot update container', result.detail)
+        self.assertTrue(self.stopped())
+
+    def test_a_started_stack_without_its_limits_in_force_blocks_service_init(self):
+        result = self.start_with(HostConfig={'Privileged': False, 'NanoCpus': 0, 'Memory': 0, 'PidsLimit': None})
+        self.assertEqual((type(result), result.step), (e1.Blocked, 'service_init'))
+        self.assertIn('resource limits not in force', result.detail)
+        self.assertTrue(self.stopped())
+
     def test_isolation_that_cannot_be_inspected_blocks_service_init(self):
         def answer(cmd):
             if cmd[1:2] == ['status']:
@@ -1473,7 +1590,7 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
                 return 1, '', 'failed to stop'
             if cmd[:2] == ['docker', 'ps']:
                 self.assertIn('-a', cmd)  # a stopped container is still there
-                return 0, 'supabase_db_maz-never-started\nsupabase_db_other\n', ''
+                return 0, 'supabase_db_maz-never-started\nsupabase_db_other\nmaz_build_maz-never-started\nmaz_build_other\n', ''
             if cmd[:3] == ['docker', 'volume', 'ls']:
                 return 0, 'supabase_db_maz-never-started\n', ''
             if cmd[:3] == ['docker', 'network', 'ls']:
@@ -1481,7 +1598,8 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
             return 0, '', ''
         self.run_commands(answer)
         left = e1.destroy(self.started_env())
-        self.assertEqual(left[:3], ['container supabase_db_maz-never-started', 'volume supabase_db_maz-never-started',
+        self.assertEqual(left[:4], ['container maz_build_maz-never-started',  # a build sandbox is part of the environment
+                                    'container supabase_db_maz-never-started', 'volume supabase_db_maz-never-started',
                                     'network maz_e1_maz-never-started'])
         self.assertTrue(any('while stopping: fake-supabase stop: exit 1' in x or 'stop: exit 1' in x for x in left), left)
 
@@ -1581,10 +1699,91 @@ class SourceBuildFastChecks(unittest.TestCase):
         self.assertEqual((type(res), res.step), (e1.Blocked, 'source_build'))
         self.assertIn("lockfiles not found: ['package-lock.json']", res.reason)
 
-    def test_non_empty_build_commands_are_blocked_until_sandbox_exists(self):
-        res = self.prepare_copy(lambda r: r['source_build'].update(build_commands=['npm run build']))
+    BUILD_IMAGES = {'busybox': {'image': 'registry.test/busybox:1', 'digest': 'sha256:' + 'b' * 64}}
+
+    def build_with(self, record=None, **source_build):
+        """prepare() of a recipe with build commands, the sandbox replaced: returns the result and the calls.
+        The recipe lists no migration, so a build that completes stops at service_init, before any container."""
+        from unittest import mock
+        from toolkit import sandbox
+        done = {'image': 'registry.test/busybox:1@sha256:' + 'b' * 64, 'user': '65534:65534', 'network': 'none',
+                'limits': dict(sandbox.DEFAULT), 'not_covered': ['x'], 'problem': None, 'removed': True,
+                'commands': [{'exit_code': 0, 'limit': None, 'seconds': 0.1, 'output': 'ok'}]}
+
+        def change(r):
+            r['source_build'].update({'build_commands': ['make'], 'build_image': 'busybox', **source_build})
+            r['service_init'].update(migrations=[])
+        with mock.patch.object(sandbox, 'run', return_value={**done, **(record or {})}) as run:
+            res = self.prepare_copy(change, matrix={**self.matrix, 'build_images': self.BUILD_IMAGES})
+        return res, run
+
+    def test_build_commands_run_in_the_sandbox_from_the_pinned_image_within_the_limits(self):
+        from toolkit import sandbox
+        res, run = self.build_with(build_commands=['npm ci --offline', 'npm run build'],
+                                   resources={'build': {'memory_mb': 1024, 'disk_mb': 512}})
+        self.assertEqual((type(res), res.step), (e1.Blocked, 'service_init'), res)  # the build completed
+        self.assertEqual(res.measure['build'], {'attempts': 1, 'successes': 1})
+        (project_dir, name, image, commands, limits), _ = run.call_args
+        self.assertEqual(name, 'maz_build_maz-failure-sample')
+        self.assertEqual(image, 'registry.test/busybox:1@sha256:' + 'b' * 64)
+        self.assertEqual(commands, ['npm ci --offline', 'npm run build'])
+        self.assertEqual(limits, {**sandbox.DEFAULT, 'memory_mb': 1024, 'disk_mb': 512})
+        self.assertEqual(Path(project_dir).name, 'sample')
+
+    def test_a_recipe_without_build_commands_starts_no_sandbox(self):
+        res, run = self.build_with(build_commands=[])
+        self.assertEqual((type(res), res.step), (e1.Blocked, 'service_init'))
+        run.assert_not_called()
+
+    def test_a_build_that_fails_or_runs_into_a_limit_blocks_source_build_with_its_output(self):
+        failed = {'problem': 'build command 1 ran into the memory limit',
+                  'commands': [{'exit_code': 137, 'limit': 'memory', 'seconds': 1.0, 'output': 'Killed'}]}
+        res, _ = self.build_with(failed)
         self.assertEqual((type(res), res.step), (e1.Blocked, 'source_build'))
-        self.assertIn('TK-SBX-008', res.reason)
+        self.assertIn('build command 1 ran into the memory limit', res.reason)
+        self.assertIn('Killed', res.detail)
+        self.assertIn('limit memory', res.detail)
+        self.assertEqual(res.measure['build'], {'attempts': 1, 'successes': 0})
+
+    def test_a_sandbox_that_could_not_be_removed_blocks_source_build(self):
+        res, _ = self.build_with({'removed': False})
+        self.assertEqual((type(res), res.step), (e1.Blocked, 'source_build'))
+        self.assertIn('could not be removed', res.reason)
+
+    def test_build_commands_need_an_image_the_support_matrix_pins_by_digest(self):
+        for image in (None, 'node', 'registry.test/busybox:1', 7, ''):
+            with self.subTest(image=image):
+                res, run = self.build_with(build_image=image)
+                self.assertEqual((type(res), res.step), (e1.Blocked, 'source_build'))
+                self.assertIn('build_image', res.reason)
+                run.assert_not_called()
+        res = self.prepare_copy(lambda r: r['source_build'].update(build_commands=['make'], build_image='busybox'),
+                                matrix={**self.matrix, 'build_images': {'busybox': {'image': 'registry.test/busybox:1'}}})
+        self.assertIn('build_image', res.reason)  # a name without a digest pins nothing
+
+    def test_build_commands_that_are_not_texts_are_blocked(self):
+        for commands in ('make', [['make']], [''], ['  '], [None], {'run': 'make'}):
+            with self.subTest(commands=commands):
+                res, run = self.build_with(build_commands=commands)
+                self.assertEqual((type(res), res.step), (e1.Blocked, 'source_build'))
+                self.assertIn('build_commands', res.reason)
+                run.assert_not_called()
+
+    def test_a_recipe_cannot_ask_for_more_than_a_build_may_have(self):
+        for build in ({'memory_mb': 10**6}, {'seconds': 10**6}, {'network': 'host'}, {'privileged': True}):
+            with self.subTest(build=build):
+                res, run = self.build_with(resources={'build': build})
+                self.assertEqual((type(res), res.step), (e1.Blocked, 'source_build'))
+                self.assertIn('resources.build', res.reason)
+                run.assert_not_called()
+
+    def test_the_support_matrix_pins_its_build_images_by_digest(self):
+        images = e1.load_matrix()['build_images']
+        self.assertTrue(images)
+        for name, pinned in images.items():
+            with self.subTest(name=name):
+                self.assertRegex(pinned['digest'], r'^sha256:[0-9a-f]{64}$')
+                self.assertTrue(pinned['image'])
 
     def test_valid_source_build_passes_and_advances_to_service_init(self):
         # Removing a migration from the recipe stops at service_init before creating any Docker network.

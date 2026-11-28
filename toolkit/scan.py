@@ -444,7 +444,8 @@ ABORT_NOT_COVERED = (
     'no separate test process exists in this version: the case in flight ends at its next request, it is not killed',
     'a lapsed policy, unexpected outbound connections and resource overuse other than time have no detector that '
     'could trigger an abort (authorization and confirmation are checked in preflight only; outbound connections '
-    'are blocked for the whole stack; resource limits are not set, TK-SBX-003)',
+    'are blocked for the whole stack; the kernel enforces the resource limits of the containers and the toolkit '
+    'does not watch them, TK-SBX-003)',
     'access tokens stay valid until they expire wherever the same signing secret is used: logging out ends the '
     'session and its refresh token, and the tokens are dropped from memory',
 )
@@ -1106,6 +1107,7 @@ def _environment_report(profile):
         'unsupported': list(profile.get('unsupported') or []),
         'known_differences': list(profile.get('known_differences') or []),
         'isolation': profile.get('isolation') or {},  # 〈定義：E1 隔離〉; an empty record does not validate
+        'build_sandbox': profile.get('build_sandbox'),  # 〈定義：建置沙盒〉; None: the recipe has no build command
         'test_data': profile.get('test_data') or {},  # TK-SBX-011, TK-SBX-012; likewise
         # TK-EVD-001: the version of the synthetic data and the content digest of each service image
         'seed_version': profile.get('seed_version') or '',
