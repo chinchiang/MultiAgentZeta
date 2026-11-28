@@ -1042,6 +1042,16 @@ class TheBuildLeavesTheSecurityControlsAlone(unittest.TestCase):
         self.assertIn('owner', result.reason)
         self.assertIn('not guessed', result.reason)
 
+    def test_the_tokens_hold_secrets_only_and_the_session_lifetime_is_kept_apart(self):
+        # TK-SEC-009, TK-IDN-005: everything in env.tokens is a credential, so it can be checked as one.
+        result = self.prepare()
+        self.assertEqual(sorted(result.env.tokens), ['other_tenant_user', 'owner', 'same_tenant_non_owner'])
+        for name, tokens in result.env.tokens.items():
+            self.assertEqual(sorted(tokens), ['access_token', 'refresh_token'], name)
+            self.assertTrue(all(isinstance(v, str) for v in tokens.values()), name)
+        self.assertEqual(sorted(result.env.session_lifetimes), sorted(result.env.tokens))
+        # That no token is in the profile is checked on the real stack, where tokens are not the words of this fake.
+
     def test_the_profile_says_which_production_authentication_risks_were_not_verified(self):
         result = self.prepare()
         text = ' '.join(result.profile['known_differences'])
