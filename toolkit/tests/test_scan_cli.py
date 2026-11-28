@@ -47,7 +47,7 @@ class CommandLine(unittest.TestCase):
         m, world = passing_read()
         code, out, err, _ = self.run_main(m, world)
         self.assertEqual((code, err), (0, ''))
-        self.assertEqual(self.written(), ['report.json', 'report.md', 'seal.json'])
+        self.assertEqual(self.written(), ['journal.jsonl', 'report.json', 'report.md', 'seal.json'])
         doc = json.loads((self.out / 'report.json').read_text(encoding='utf-8'))
         self.assertEqual(report.validate(doc), [])
         self.assertEqual((self.out / 'report.md').read_text(encoding='utf-8'), report.render_markdown(doc))  # TK-EVD-003
@@ -119,7 +119,7 @@ class CommandLine(unittest.TestCase):
             raise RuntimeError('the container tool broke')
         m, _ = passing_read()
         code, out, err, _ = self.run_main(m, prepare=prepare)
-        self.assertEqual((code, out, self.written()), (3, '', []))
+        self.assertEqual((code, out, self.written()), (3, '', ['journal.jsonl']))  # no report; the journal stays
         self.assertIn('the container tool broke', err)
 
     def signalling(self, world, sends):
@@ -171,7 +171,7 @@ class CommandLine(unittest.TestCase):
         code, out, err, _ = self.run_main(m, world, prepare=prepared)
         self.assertEqual(code, 3)
         self.assertIn('no report was written', err)
-        self.assertEqual(self.written(), [])
+        self.assertEqual(self.written(), ['journal.jsonl'])  # 〈定義：續跑〉: what is left to resume from
         self.assertEqual(lifecycle.calls, ['destroy'])
 
     def test_the_report_is_sealed_and_a_later_change_is_noticed(self):
@@ -183,10 +183,10 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn(str(self.out / 'seal.json'), out)
         self.assertEqual(scan.seal_problems(self.out), [])
-        for name in ('report.json', 'report.md', 'seal.json'):
+        for name in ('report.json', 'report.md', 'seal.json', 'journal.jsonl'):
             self.assertFalse(stat.S_IMODE(os.stat(self.out / name).st_mode) & 0o222, name)
         sealed = json.loads((self.out / 'seal.json').read_text(encoding='utf-8'))
-        self.assertEqual(sorted(sealed['files']), ['report.json', 'report.md'])
+        self.assertEqual(sorted(sealed['files']), ['journal.jsonl', 'report.json', 'report.md'])
         os.chmod(self.out / 'report.md', 0o644)
         (self.out / 'report.md').write_text('rewritten', encoding='utf-8')
         self.assertEqual(scan.seal_problems(self.out), ['report.md was changed after it was sealed'])

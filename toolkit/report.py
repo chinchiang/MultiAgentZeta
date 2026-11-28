@@ -70,7 +70,7 @@ def _cross_record_problems(doc):
                             f'execution_record_ids {ids} do not include one')
     return (problems + _limit_problems(doc) + _requirement_problems(doc) + _approval_problems(doc)
             + _review_problems(doc) + _environment_problems(doc) + _coverage_problems(doc) + _abort_problems(doc)
-            + _package_problems(doc))
+            + _resume_problems(doc) + _package_problems(doc))
 
 
 # TK-DAT-009: what every evidence reference carries besides the evidence itself.
@@ -113,6 +113,7 @@ def evidence_package(doc):
     env = doc.get('environment') if isinstance(doc.get('environment'), dict) else None
     execs = [e for e in _list(doc, 'execution_records') if isinstance(e, dict)]
     ran = [e for e in execs if e.get('evidence')]
+    carried = {e.get('id') for e in execs if e.get('carried_from')}  # 〈定義：續跑〉: their evidence is in another run
     evidence = [ev for e in ran for ev in e['evidence'] if isinstance(ev, dict)]
     findings = [f for f in _list(doc, 'findings') if isinstance(f, dict)]
     by_id = {e.get('id'): e for e in execs}
@@ -165,7 +166,10 @@ def evidence_package(doc):
         none('retries', 'no request is retried in this version'),
         held('cancellation', True, 'abort' if 'abort' in doc else 'no abort was requested; a cancelled case is named in execution_records[].result', ''),
         (held('reproduction_steps', all(any(by_id.get(i, {}).get('evidence') for i in f.get('execution_record_ids') or []) for f in findings),
-              "the requests of each finding's execution records, in order", 'a finding has no execution record with evidence')
+              "the requests of each finding's execution records, in order",
+              'the evidence of a carried finding is with the run it was carried from (resume), not in this report'
+              if any(set(f.get('execution_record_ids') or []) <= carried for f in findings)
+              else 'a finding has no execution record with evidence')
          if findings else none('reproduction_steps', 'the run has no finding')),
         ({'item': 'fix_and_regression', 'status': 'missing',
           'note': 'this version writes no fix suggestion; the failed test is the regression test to run again'}
@@ -191,6 +195,34 @@ def _package_problems(doc):
 
 ABORT_STEPS = ('dispatch_stopped', 'credentials_revoked', 'in_flight_ended', 'evidence_kept', 'in_flight_checked',
                'environment_isolated')  # TK-RUN-005
+
+
+def _resume_problems(doc):
+    """〈定義：續跑〉: a carried record is a definite result without evidence of its own, in a report that says it
+    resumed that run; the resume section lists exactly the carried records, and every other test as run again."""
+    if not isinstance(doc, dict):
+        return []
+    execs = [e for e in _list(doc, 'execution_records') if isinstance(e, dict)]
+    carried = [e for e in execs if isinstance(e.get('carried_from'), dict)]
+    resume = doc.get('resume') if isinstance(doc.get('resume'), dict) else None
+    problems = []
+    for e in carried:
+        if e.get('result') not in ('passed', 'failed') or e.get('evidence'):
+            problems.append(f'execution_records {e.get("id")}: a carried record is a definite result and holds no evidence')
+        if resume and e['carried_from'].get('run_id') != resume.get('previous_run_id'):
+            problems.append(f'execution_records {e.get("id")}: carried from a run the resume section does not name')
+    if carried and not resume:
+        problems.append('resume: a record is carried over but the report does not say which run it resumed')
+    if resume and isinstance(resume.get('carried'), list) and isinstance(resume.get('rerun'), list):
+        stated = [(c.get('test_id'), c.get('execution_id'), c.get('execution_digest')) for c in resume['carried'] if isinstance(c, dict)]
+        actual = [(e.get('test_id'), e['carried_from'].get('execution_id'), e['carried_from'].get('execution_digest')) for e in carried]
+        if stated != actual:
+            problems.append('resume: carried does not list the carried execution records')
+        if not resume.get('refused') and any(isinstance(e.get('job'), dict) for e in execs):
+            rerun = [r.get('test_id') for r in resume['rerun'] if isinstance(r, dict)]
+            if rerun != [e.get('test_id') for e in execs if not isinstance(e.get('carried_from'), dict)]:
+                problems.append('resume: rerun does not list the tests that were not carried over')
+    return problems
 
 
 def _abort_problems(doc):
@@ -692,6 +724,34 @@ def _build_measure_section(measure):
     return lines
 
 
+RESUME_SOURCE_LABELS = {'report': '已封存的報告與執行日誌', 'journal': '執行日誌（前次執行被強制中斷，沒有報告）'}
+PREVIOUS_ENVIRONMENT_LABELS = {'absent': '沒有殘留', 'removed': '有殘留，已移除並查證', 'not_checked': '未檢查'}
+
+
+def _resume_section(doc):
+    """〈定義：續跑〉 (TK-RUN-003): which run this one resumed, what was carried over from it and what ran again."""
+    resume = doc.get('resume')
+    if not resume:
+        return []
+    lines = ['', '## 續跑', '',
+             f'- **續跑的對象**：執行 {_code(resume["previous_run_id"])}，依據：{RESUME_SOURCE_LABELS[resume["source"]]}',
+             f'- **前次執行日誌的內容摘要**：{_code(resume["journal_digest"])}']
+    if resume['report_digest']:
+        lines.append(f'- **前次報告的內容摘要**：{_code(resume["report_digest"])}')
+    lines.append(f'- **前次執行的環境**：{PREVIOUS_ENVIRONMENT_LABELS[resume["previous_environment"]]}')
+    if resume['refused']:
+        lines.append('- **拒絕續跑**：兩次執行的下列項目不同，沒有沿用任何結果，也沒有啟動環境：')
+        lines += [f'  - {_inline(x)}' for x in resume['refused']]
+        return lines
+    lines.append(f'- **沿用的結果（{len(resume["carried"])} 個，本次沒有重新派送；證據留在前次執行，本報告不複製）**：'
+                 + ('' if resume['carried'] else '（無）'))
+    lines += [f'  - {_code(c["test_id"])}：前次紀錄 {_code(c["execution_id"])}（{_code(c["execution_digest"])}）'
+              for c in resume['carried']]
+    lines.append(f'- **本次重跑或重新檢查的案例（{len(resume["rerun"])} 個）**：' + ('' if resume['rerun'] else '（無）'))
+    lines += [f'  - {_code(r["test_id"])}：{_inline(r["reason"])}' for r in resume['rerun']]
+    return lines
+
+
 def _cleanup_section(doc):
     """〈定義：中止與清理〉: the abort, if there was one, with its steps and times (TK-RUN-004 to TK-RUN-006), and
     whether the environment is gone (TK-ENV-003)."""
@@ -952,6 +1012,7 @@ def render_markdown(doc):
     lines += _environment_section(doc.get('environment'))
     lines += _build_measure_section(doc.get('environment_build'))
     lines += _cleanup_section(doc)
+    lines += _resume_section(doc)
     lines += _limits_section(doc['limits'])
 
     if doc.get('authorization_matrix'):

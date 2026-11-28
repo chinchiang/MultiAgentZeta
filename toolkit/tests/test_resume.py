@@ -1,0 +1,553 @@
+"""Resuming a run (〈定義：續跑〉, TK-RUN-003), through scan.main() over a stack that answers from a script
+(tests/scripted.py): no Docker is needed. The journal is tested through toolkit.journal's interface."""
+import io
+import json
+import os
+import signal
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import toolkit
+from toolkit import e1, journal, report, scan
+from toolkit.tests import scripted
+from toolkit.tests.test_scripted_run import cases
+
+DENIED, LEAKED = (403, []), (200, [{'title': 'MARK-A-ALICE-PRIVATE', 'body': 'b'}])
+
+
+def three_reads():
+    """Three read attempts by the other tenant's user, under their own names."""
+    return cases(*(('READ-other-tenant', name, {}) for name in ('R1', 'R2', 'R3')))
+
+
+class Resuming(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.work = Path(self.dir.name)
+        self.cleared = []
+
+    def clear(self, project):
+        self.cleared.append(project)
+        return 'absent'
+
+    def main(self, manifest, out, world=None, resume=None, signals_at=None, clear=None, prepare=None):
+        """One run of the command line. signals_at = (n, times): the process gets SIGTERM `times` times just
+        before the n-th request of the run. Returns (exit status, standard error, the world, the lifecycle)."""
+        world = world or scripted.World(attempt=DENIED)
+        base, lifecycle = scripted.prepare_with(world)
+
+        def prepared(project_dir):
+            ready = base(project_dir)
+            if signals_at:
+                request, seen = ready.env.request, []
+
+                def then_signal(*args, **kwargs):
+                    seen.append(1)
+                    if len(seen) == signals_at[0]:
+                        for _ in range(signals_at[1]):
+                            os.kill(os.getpid(), signal.SIGTERM)
+                    return request(*args, **kwargs)
+                ready.env.request = then_signal
+            return ready
+        path = self.work / f'manifest-{out}.json'
+        path.write_text(json.dumps(manifest), encoding='utf-8')
+        argv = ['--manifest', str(path), '--out', str(self.work / out)]
+        if resume:
+            argv += ['--resume', str(self.work / resume)]
+        err = io.StringIO()
+        code = scan.main(argv, io.StringIO(), err, prepare=prepare or prepared, clear=clear or self.clear)
+        return code, err.getvalue(), world, lifecycle
+
+    def report(self, out):
+        doc = json.loads((self.work / out / 'report.json').read_text(encoding='utf-8'))
+        self.assertEqual(report.validate(doc), [])
+        return doc, {e['test_id']: e for e in doc['execution_records']}
+
+    def entries(self, out):
+        found, problem = journal.read(self.work / out)
+        self.assertIsNone(problem)
+        return found
+
+    def requests_of_one_case(self, manifest):
+        _, _, world, _ = self.main(manifest, 'measure')
+        return len(world.http_calls) // len(manifest['tests'])
+
+    # --- jobs and the journal -------------------------------------------------------------------------------
+
+    def test_every_case_is_a_job_with_an_identifier_and_an_input_digest(self):
+        m = three_reads()
+        self.assertEqual(self.main(m, 'a')[0], 0)
+        _, by_id = self.report('a')
+        jobs = [by_id[t]['job'] for t in ('R1', 'R2', 'R3')]
+        self.assertEqual(len({j['job_id'] for j in jobs}), 3)
+        self.assertEqual(len({j['input_digest'] for j in jobs}), 3)  # the test's own name is part of its input
+        for j in jobs:
+            self.assertRegex(j['job_id'], r'^job-[0-9a-f]{16}$')
+            self.assertRegex(j['input_digest'], r'^sha256:[0-9a-f]{64}$')
+        self.main(m, 'b')
+        _, again = self.report('b')
+        self.assertEqual([again[t]['job'] for t in ('R1', 'R2', 'R3')], jobs)  # the same inputs, the same jobs
+
+    def test_the_journal_records_each_case_before_it_is_sent_and_with_its_result(self):
+        m = three_reads()
+        self.main(m, 'a')
+        doc, by_id = self.report('a')
+        entries = self.entries('a')
+        self.assertEqual([e['kind'] for e in entries],
+                         ['run', 'dispatched', 'completed', 'dispatched', 'completed', 'dispatched', 'completed', 'ended'])
+        head = entries[0]
+        self.assertEqual(head['run_id'], doc['run_id'])
+        self.assertEqual(sorted(head['inputs']), ['build_recipe', 'commit', 'confirmation_list', 'source_digest',
+                                                  'support_matrix', 'toolkit_version'])
+        self.assertEqual(head['inputs']['toolkit_version'], toolkit.__version__)
+        self.assertEqual(head['inputs']['commit'], m['commit'])
+        self.assertEqual(head['inputs']['source_digest'], m['target']['source_digest'])
+        for value in head['inputs'].values():
+            self.assertTrue(value)
+        self.assertEqual([(e['test_id'], e['job_id']) for e in entries if e['kind'] == 'dispatched'],
+                         [(t, by_id[t]['job']['job_id']) for t in ('R1', 'R2', 'R3')])
+        self.assertEqual([e['execution'] for e in entries if e['kind'] == 'completed'],
+                         [by_id[t] for t in ('R1', 'R2', 'R3')])  # what the report holds, no more
+        self.assertEqual(entries[-1]['status'], 'completed')
+
+    def test_the_first_request_of_a_case_is_sent_after_its_entry_is_on_disk(self):
+        m = three_reads()
+        world = scripted.World(attempt=DENIED)
+        seen = []
+        http = scripted.Transport.http
+
+        def watching(transport, *args, **kwargs):
+            found, _ = journal.read(self.work / 'a')
+            seen.append(sum(e['kind'] == 'dispatched' for e in found))
+            return http(transport, *args, **kwargs)
+        with mock.patch.object(scripted.Transport, 'http', watching):
+            self.main(m, 'a', world)
+        self.assertTrue(seen)
+        self.assertGreaterEqual(min(seen), 1)
+
+    def test_the_journal_holds_no_credential(self):
+        self.main(three_reads(), 'a')
+        text = (self.work / 'a' / journal.FILE).read_text(encoding='utf-8')
+        for secret in ('token-owner', 'token-other_tenant_user', 'Bearer', 'observer-password'):
+            self.assertNotIn(secret, text)
+
+    # --- resuming after an abort that left a report ------------------------------------------------------
+
+    def test_a_judged_case_is_carried_over_and_not_sent_again(self):
+        m = three_reads()
+        per_case = self.requests_of_one_case(m)
+        code, _, _, _ = self.main(m, 'first', signals_at=(per_case + 1, 1))  # aborted at the start of R2
+        self.assertEqual(code, 0)
+        first, was = self.report('first')
+        self.assertEqual((first['status'], was['R1']['result'], was['R3']['result']), ('cancelled', 'passed', 'cancelled'))
+        self.assertEqual(was['R2']['result'], 'error')  # in flight when the abort came: its outcome is unknown
+
+        code, err, world, lifecycle = self.main(m, 'second', resume='first')
+        self.assertEqual(code, 0, err)
+        doc, by_id = self.report('second')
+        self.assertEqual(doc['status'], 'completed')
+        self.assertEqual([by_id[t]['result'] for t in ('R1', 'R2', 'R3')], ['passed'] * 3)
+        self.assertEqual(len(world.http_calls), 2 * per_case)  # R2 and R3 only
+        self.assertEqual(doc['limits']['requests'], 2 * 5)  # counted for the cases this run sent, observer reads included
+        carried = by_id['R1']
+        self.assertEqual(carried['carried_from'], {'run_id': first['run_id'], 'execution_id': was['R1']['id'],
+                                                   'execution_digest': scan._digest(was['R1'])})
+        self.assertEqual(carried['evidence'], [])  # 不複製: the evidence stays with the run that took it
+        self.assertEqual(carried['checks'], was['R1']['checks'])
+        self.assertEqual((carried['started_at'], carried['ended_at']), (was['R1']['started_at'], was['R1']['ended_at']))
+        self.assertEqual(carried['run_id'], doc['run_id'])
+        self.assertNotIn('carried_from', by_id['R2'])
+        self.assertTrue(by_id['R2']['evidence'])
+        self.assertEqual(lifecycle.calls, ['destroy'])  # a new environment, prepared from the seed and destroyed
+
+    def test_the_report_tells_carried_results_from_those_of_this_run(self):
+        m = three_reads()
+        per_case = self.requests_of_one_case(m)
+        self.main(m, 'first', signals_at=(per_case + 1, 1))
+        first, was = self.report('first')
+        self.main(m, 'second', resume='first')
+        doc, by_id = self.report('second')
+        resume = doc['resume']
+        self.assertEqual((resume['previous_run_id'], resume['source'], resume['refused']), (first['run_id'], 'report', []))
+        self.assertEqual(resume['report_digest'], scan._file_digest(self.work / 'first' / 'report.json'))
+        self.assertEqual(resume['journal_digest'], scan._file_digest(self.work / 'first' / journal.FILE))
+        self.assertEqual(resume['carried'], [{'test_id': 'R1', 'job_id': by_id['R1']['job']['job_id'],
+                                              **by_id['R1']['carried_from']}])
+        self.assertEqual(resume['rerun'], [
+            {'test_id': 'R2', 'reason': 'no definite result in the earlier run (error)'},
+            {'test_id': 'R3', 'reason': 'not dispatched in the earlier run'}])
+        md = (self.work / 'second' / 'report.md').read_text(encoding='utf-8')
+        self.assertIn('## 續跑', md)
+        self.assertIn(f'- **續跑的對象**：執行 `{first["run_id"]}`，依據：已封存的報告與執行日誌', md)
+        self.assertIn('- **沿用的結果（1 個，本次沒有重新派送；證據留在前次執行，本報告不複製）**：', md)
+        self.assertIn(f'  - `R1`：前次紀錄 `{was["R1"]["id"]}`', md)
+        self.assertIn('- **本次重跑或重新檢查的案例（2 個）**：', md)
+        self.assertIn('  - `R3`：not dispatched in the earlier run', md)
+        self.assertNotIn('resume', first)
+        self.assertNotIn('## 續跑', (self.work / 'first' / 'report.md').read_text(encoding='utf-8'))
+
+    def test_what_the_earlier_run_left_of_its_environment_is_looked_for_before_anything_starts(self):
+        m = three_reads()
+        self.main(m, 'first')
+        order = []
+
+        def clear(project):
+            order.append(('clear', project))
+            return 'removed'
+        base, _ = scripted.prepare_with(scripted.World(attempt=DENIED))
+
+        def prepare(project):
+            order.append(('prepare', project))
+            return base(project)
+        code, err, _, _ = self.main(m, 'second', resume='first', clear=clear, prepare=prepare)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([o[0] for o in order], ['clear', 'prepare'])
+        self.assertEqual(order[0][1], m['target']['project'])
+        doc, _ = self.report('second')
+        self.assertEqual(doc['resume']['previous_environment'], 'removed')
+        self.assertIn('- **前次執行的環境**：有殘留，已移除並查證', (self.work / 'second' / 'report.md').read_text(encoding='utf-8'))
+        self.assertIn('its environment: removed', err)
+
+    def test_a_run_whose_cases_were_all_judged_sends_nothing_when_resumed(self):
+        m = three_reads()
+        self.main(m, 'first')
+        code, _, world, _ = self.main(m, 'second', resume='first')
+        doc, by_id = self.report('second')
+        self.assertEqual((code, doc['status'], doc['limits']['requests']), (0, 'completed', 0))
+        self.assertEqual(world.http_calls, [])
+        self.assertEqual(len(doc['resume']['carried']), 3)
+        self.assertEqual(doc['resume']['rerun'], [])
+
+    def test_a_case_without_a_definite_result_runs_again(self):
+        m = three_reads()
+        self.main(m, 'first', scripted.World(attempt=DENIED, http_error=e1.transport.RequestFailed('connection reset')))
+        first, was = self.report('first')
+        self.assertEqual({e['result'] for e in was.values()}, {'error'})
+        per_case = self.requests_of_one_case(m)
+        _, _, world, _ = self.main(m, 'second', resume='first')
+        doc, by_id = self.report('second')
+        self.assertEqual([e['result'] for e in by_id.values()], ['passed'] * 3)
+        self.assertEqual(len(world.http_calls), 3 * per_case)
+        self.assertEqual(doc['resume']['carried'], [])
+        self.assertEqual({r['reason'] for r in doc['resume']['rerun']}, {'no definite result in the earlier run (error)'})
+
+    def test_a_failed_case_is_carried_with_its_finding_and_the_evidence_is_said_to_be_elsewhere(self):
+        m = three_reads()
+        self.main(m, 'first', scripted.World(attempt=LEAKED))
+        first, was = self.report('first')
+        self.assertEqual(len(first['findings']), 1)
+        _, _, world, _ = self.main(m, 'second', scripted.World(attempt=LEAKED), resume='first')
+        doc, by_id = self.report('second')
+        self.assertEqual(world.http_calls, [])
+        self.assertEqual([e['result'] for e in by_id.values()], ['failed'] * 3)
+        finding = doc['findings'][0]
+        self.assertEqual((finding['fingerprint'], finding['status']), (first['findings'][0]['fingerprint'], first['findings'][0]['status']))
+        self.assertEqual(finding['execution_record_ids'], [e['id'] for e in by_id.values()])
+        package = {i['item']: i for i in doc['evidence_package']}
+        self.assertEqual(package['reproduction_steps']['status'], 'missing')  # not counted as held on trust
+        self.assertIn('carried', package['reproduction_steps']['note'])
+        self.assertEqual(package['requests_and_responses']['status'], 'missing')  # this run made no request
+
+    def test_a_test_the_earlier_run_did_not_have_is_run(self):
+        m = three_reads()
+        self.main(m, 'first')
+        more = json.loads(json.dumps(m))
+        more['tests'].append(dict(m['tests'][0], test_id='R4'))
+        per_case = self.requests_of_one_case(m)
+        code, err, world, _ = self.main(more, 'second', resume='first')
+        self.assertEqual(code, 0, err)
+        doc, by_id = self.report('second')
+        self.assertEqual(len(world.http_calls), per_case)
+        self.assertEqual(doc['resume']['rerun'], [{'test_id': 'R4', 'reason': 'not in the earlier run'}])
+        self.assertEqual(by_id['R4']['result'], 'passed')
+
+    def test_a_resumed_run_can_be_resumed_and_names_the_run_before_it(self):
+        m = three_reads()
+        per_case = self.requests_of_one_case(m)
+        self.main(m, 'first', signals_at=(per_case + 1, 1))
+        self.main(m, 'second', resume='first', signals_at=(per_case + 1, 1))  # R1 carried, R2 judged, R3 in flight
+        second, was = self.report('second')
+        self.assertEqual([was[t]['result'] for t in ('R1', 'R2', 'R3')], ['passed', 'passed', 'error'])
+        _, _, world, _ = self.main(m, 'third', resume='second')
+        doc, by_id = self.report('third')
+        self.assertEqual(doc['status'], 'completed')
+        self.assertEqual(len(world.http_calls), per_case)
+        self.assertEqual({by_id[t]['carried_from']['run_id'] for t in ('R1', 'R2')}, {second['run_id']})
+        self.assertEqual(by_id['R1']['carried_from']['execution_digest'], scan._digest(was['R1']))
+
+    # --- resuming after a forced stop: the journal is all there is -------------------------------------------
+
+    def test_a_forced_stop_leaves_a_journal_that_says_which_case_was_sent_without_a_result(self):
+        m = three_reads()
+        per_case = self.requests_of_one_case(m)
+        code, err, _, lifecycle = self.main(m, 'first', signals_at=(per_case + 1, 2))  # twice, at the start of R2
+        self.assertEqual(code, 3)
+        self.assertIn('--resume', err)
+        self.assertEqual(sorted(p.name for p in (self.work / 'first').iterdir()), ['journal.jsonl'])
+        self.assertEqual([(e['kind'], e.get('test_id')) for e in self.entries('first')],
+                         [('run', None), ('dispatched', 'R1'), ('completed', 'R1'), ('dispatched', 'R2')])
+        self.assertEqual(lifecycle.calls, ['destroy'])
+
+    def test_resuming_a_forced_stop_carries_the_judged_case_and_runs_the_unfinished_one_again(self):
+        m = three_reads()
+        per_case = self.requests_of_one_case(m)
+        self.main(m, 'first', signals_at=(per_case + 1, 2))
+        earlier = self.entries('first')
+        code, err, world, _ = self.main(m, 'second', resume='first')
+        self.assertEqual(code, 0, err)
+        self.assertIn('1 cases have a recorded result, 1 were sent without one (R2)', err)
+        doc, by_id = self.report('second')
+        self.assertEqual(doc['status'], 'completed')
+        self.assertEqual(len(world.http_calls), 2 * per_case)  # R1 is not sent again
+        resume = doc['resume']
+        self.assertEqual((resume['source'], resume['report_digest']), ('journal', None))
+        self.assertEqual(resume['previous_run_id'], earlier[0]['run_id'])
+        self.assertEqual([c['test_id'] for c in resume['carried']], ['R1'])
+        self.assertEqual(by_id['R1']['carried_from']['execution_digest'], scan._digest(earlier[2]['execution']))
+        self.assertEqual(resume['rerun'], [
+            {'test_id': 'R2', 'reason': 'unfinished in the earlier run: dispatched without a recorded result'},
+            {'test_id': 'R3', 'reason': 'not dispatched in the earlier run'}])
+        self.assertIn('依據：執行日誌（前次執行被強制中斷，沒有報告）', (self.work / 'second' / 'report.md').read_text(encoding='utf-8'))
+        self.assertEqual(self.cleared, [m['target']['project']])
+
+    def test_a_process_killed_while_writing_an_entry_leaves_that_case_without_a_result(self):
+        m = three_reads()
+        per_case = self.requests_of_one_case(m)
+        self.main(m, 'first', signals_at=(per_case + 1, 2))
+        path = self.work / 'first' / journal.FILE
+        whole = path.read_text(encoding='utf-8')
+        path.write_text(whole + '{"n": 5, "kind": "completed", "test_id": "R2", "execu', encoding='utf-8')  # torn
+        _, _, world, _ = self.main(m, 'second', resume='first')
+        doc, _ = self.report('second')
+        self.assertEqual([c['test_id'] for c in doc['resume']['carried']], ['R1'])
+        self.assertEqual(len(world.http_calls), 2 * per_case)
+
+    # --- when the two runs differ, nothing is carried and nothing is started -----------------------------------
+
+    def refused(self, manifest, expect, resume='first', **patches):
+        prepared = []
+
+        def prepare(project):
+            prepared.append(project)
+            raise AssertionError('the environment must not be prepared')
+        with mock.patch.multiple(scan, **patches) if patches else mock.patch.object(scan, 'SOURCE_ID', scan.SOURCE_ID):
+            code, err, world, _ = self.main(manifest, 'second', resume=resume, prepare=prepare)
+        self.assertEqual(code, 0, err)  # a report says why
+        doc, by_id = self.report('second')
+        self.assertEqual(doc['status'], 'blocked')
+        self.assertIn('resume refused', doc['status_reason'])
+        self.assertIn(expect, doc['status_reason'])
+        self.assertTrue(any(expect in x for x in doc['resume']['refused']), doc['resume'])
+        self.assertEqual((doc['resume']['carried'], doc['resume']['rerun']), ([], []))
+        self.assertEqual({e['result'] for e in by_id.values()}, {'blocked'})
+        self.assertFalse(any('carried_from' in e for e in by_id.values()))
+        self.assertEqual((prepared, world.http_calls), ([], []))
+        self.assertNotIn('environment', doc)
+        md = (self.work / 'second' / 'report.md').read_text(encoding='utf-8')
+        self.assertIn('- **拒絕續跑**：兩次執行的下列項目不同，沒有沿用任何結果，也沒有啟動環境：', md)
+        return doc
+
+    def test_another_commit_refuses_the_resume(self):
+        m = three_reads()
+        self.main(m, 'first')
+        self.refused({**m, 'commit': 'test-commit-0002'}, 'commit differs')
+
+    def test_another_toolkit_version_refuses_the_resume(self):
+        m = three_reads()
+        self.main(m, 'first')
+        with mock.patch.object(toolkit, '__version__', '9.9.9'):
+            self.refused(m, 'toolkit_version differs')
+
+    def test_another_support_matrix_or_build_recipe_refuses_the_resume(self):
+        m = three_reads()
+        self.main(m, 'first')
+        real = scan._file_digest
+        for name, changed in (('support_matrix', e1.SUPPORT_MATRIX), ('build_recipe', Path(m['target']['project']) / e1.RECIPE_FILE)):
+            with self.subTest(name=name):
+                other = self.work / 'second'
+                if other.exists():
+                    for f in other.iterdir():
+                        os.chmod(f, 0o644)
+                        f.unlink()
+                    other.rmdir()
+                self.refused(m, f'{name} differs',
+                             _file_digest=lambda path: 'sha256:' + 'e' * 64 if Path(path) == changed else real(path))
+
+    def test_another_confirmation_list_refuses_the_resume(self):
+        m = three_reads()
+        self.main(m, 'first')
+        entries = self.entries('first')
+        path = self.work / 'first' / journal.FILE
+        # the earlier run rested on another list: rewrite its journal the way that run would have written it
+        head = dict(entries[0], inputs={**entries[0]['inputs'], 'confirmation_list': {'list_version': 1, 'digest': 'sha256:' + 'c' * 64}})
+        os.chmod(self.work / 'first' / 'seal.json', 0o644)
+        for name in ('report.json', 'report.md', 'seal.json'):
+            os.chmod(self.work / 'first' / name, 0o644)
+            (self.work / 'first' / name).unlink()
+        os.chmod(path, 0o644)
+        path.unlink()
+        log = journal.Journal(self.work / 'first')
+        for e in [head] + entries[1:]:
+            log.write(e['kind'], **{k: v for k, v in e.items() if k not in ('n', 'previous', 'kind', 'at')})
+        log.close()
+        self.refused(m, 'confirmation_list differs')
+
+    def test_a_test_whose_definition_changed_refuses_the_resume(self):
+        m = three_reads()
+        self.main(m, 'first')
+        changed = json.loads(json.dumps(m))
+        changed['tests'][1]['limits'] = {'timeout_seconds': 3}
+        doc = self.refused(changed, 'test R2 is not the test the earlier run had under that name')
+        self.assertEqual(len(doc['resume']['refused']), 1)
+
+    # --- what cannot be relied on is not resumed from: nothing is started, nothing is written ----------------
+
+    def not_started(self, manifest, expect, resume='first', clear=None):
+        prepared = []
+
+        def prepare(project):
+            prepared.append(project)
+            raise AssertionError('the environment must not be prepared')
+        code, err, _, _ = self.main(manifest, 'second', resume=resume, prepare=prepare, clear=clear)
+        self.assertEqual(code, 2)
+        self.assertIn('not started: cannot resume', err)
+        self.assertIn(expect, err)
+        self.assertEqual(prepared, [])
+        second = self.work / 'second'
+        self.assertEqual(sorted(p.name for p in second.iterdir()) if second.exists() else [], [])
+
+    def test_a_directory_without_a_journal_is_not_resumed_from(self):
+        (self.work / 'first').mkdir()
+        self.not_started(three_reads(), 'journal.jsonl cannot be read')
+
+    def test_a_journal_that_was_changed_is_not_resumed_from(self):
+        m = three_reads()
+        per_case = self.requests_of_one_case(m)
+        self.main(m, 'first', signals_at=(per_case + 1, 2))
+        path = self.work / 'first' / journal.FILE
+        lines = path.read_text(encoding='utf-8').split('\n')
+        for change in (lambda ls: [ls[0], ls[1].replace('R1', 'R3'), *ls[2:]],   # an entry rewritten
+                       lambda ls: [ls[0], *ls[2:]],                             # an entry dropped
+                       lambda ls: [ls[0], ls[2], ls[1], *ls[3:]],               # two entries swapped
+                       lambda ls: [ls[0], ls[1], ls[2].replace('"passed"', '"failed"'), *ls[3:]]):
+            with self.subTest(change=change):
+                path.write_text('\n'.join(change(lines)), encoding='utf-8')
+                self.not_started(m, 'does not follow the entry before it')
+
+    def test_a_report_that_no_longer_matches_its_seal_is_not_resumed_from(self):
+        m = three_reads()
+        self.main(m, 'first')
+        for name in ('report.json', journal.FILE):
+            with self.subTest(name=name):
+                path = self.work / 'first' / name
+                kept = path.read_bytes()
+                os.chmod(path, 0o644)
+                path.write_bytes(kept + (b'\n' if name == 'report.json' else b''))
+                if name == journal.FILE:  # one more entry that follows the chain, added after the seal
+                    entries = self.entries('first')
+                    path.write_text(path.read_text(encoding='utf-8') + json.dumps(
+                        {'n': len(entries) + 1, 'previous': journal._digest(path.read_text(encoding='utf-8').split('\n')[-2]),
+                         'kind': 'completed'}) + '\n', encoding='utf-8')
+                self.not_started(m, 'does not match its seal')
+                path.write_bytes(kept)
+
+    def test_a_run_blocked_before_its_tests_has_nothing_to_resume(self):
+        m = three_reads()
+        blocked = {k: v for k, v in m.items() if k != 'limits'}
+        self.assertEqual(self.main(blocked, 'first')[0], 0)
+        self.not_started(m, 'does not record a run that got as far as its tests')
+
+    def test_a_run_that_may_still_be_going_is_not_resumed(self):
+        m = three_reads()
+        per_case = self.requests_of_one_case(m)
+        self.main(m, 'first', signals_at=(per_case + 1, 2))
+        path = self.work / 'first' / journal.FILE
+        entries = self.entries('first')
+        path.unlink()
+        log = journal.Journal(self.work / 'first')
+        for e in [dict(entries[0], pid=os.getppid())] + entries[1:]:  # a process that is there
+            log.write(e['kind'], **{k: v for k, v in e.items() if k not in ('n', 'previous', 'kind', 'at')})
+        log.close()
+        self.not_started(m, 'is still there')
+
+    def test_an_environment_of_the_earlier_run_that_cannot_be_removed_stops_the_resume(self):
+        m = three_reads()
+        self.main(m, 'first')
+
+        def clear(project):
+            raise RuntimeError('container supabase_db_maz-object-authz-vulnerable')
+        self.not_started(m, 'could not be removed: container supabase_db_maz-object-authz-vulnerable', clear=clear)
+
+    def test_the_output_directory_cannot_be_the_one_resumed_from(self):
+        m = three_reads()
+        per_case = self.requests_of_one_case(m)
+        self.main(m, 'first', signals_at=(per_case + 1, 2))
+        code, err, _, _ = self.main(m, 'first', resume='first')
+        self.assertEqual(code, 2)
+        self.assertIn('already holds journal.jsonl', err)
+        self.assertEqual(self.cleared, [])  # refused before anything of the earlier run was touched
+
+
+class TheJournal(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.work = Path(self.dir.name)
+
+    def written(self, *entries):
+        log = journal.Journal(self.work)
+        for kind, fields in entries:
+            log.write(kind, **fields)
+        log.close()
+        return self.work / journal.FILE
+
+    def test_entries_come_back_in_order_each_naming_the_one_before(self):
+        self.written(('run', {'run_id': 'r'}), ('dispatched', {'test_id': 'T'}), ('completed', {'test_id': 'T', 'x': '中文'}))
+        entries, problem = journal.read(self.work)
+        self.assertIsNone(problem)
+        self.assertEqual([(e['n'], e['kind']) for e in entries], [(1, 'run'), (2, 'dispatched'), (3, 'completed')])
+        self.assertEqual(entries[0]['previous'], journal.START)
+        self.assertEqual(entries[2]['x'], '中文')
+        self.assertEqual(len({e['previous'] for e in entries}), 3)
+
+    def test_an_entry_is_on_disk_when_write_returns(self):
+        log = journal.Journal(self.work)
+        log.write('run', run_id='r')
+        entries, _ = journal.read(self.work)  # read while the journal is still open
+        self.assertEqual([e['kind'] for e in entries], ['run'])
+        log.close()
+
+    def test_a_journal_is_never_written_over(self):
+        self.written(('run', {}))
+        with self.assertRaises(FileExistsError):
+            journal.Journal(self.work)
+
+    def test_a_last_line_that_is_not_whole_is_left_out(self):
+        path = self.written(('run', {}), ('dispatched', {'test_id': 'T'}))
+        path.write_text(path.read_text(encoding='utf-8') + '{"n": 3, "kind": "comp', encoding='utf-8')
+        entries, problem = journal.read(self.work)
+        self.assertIsNone(problem)
+        self.assertEqual(len(entries), 2)
+
+    def test_a_changed_dropped_or_added_entry_is_noticed(self):
+        path = self.written(('run', {}), ('dispatched', {'test_id': 'T'}), ('completed', {'test_id': 'T'}))
+        lines = path.read_text(encoding='utf-8').split('\n')
+        for changed in ([lines[0].replace('run', 'ran'), *lines[1:]], [lines[0], *lines[2:]], ['not json', *lines[1:]],
+                        [*lines[:3], json.dumps({'n': 4, 'previous': journal.START, 'kind': 'completed'}), ''],
+                        ['[]', *lines[1:]]):
+            with self.subTest(changed=changed[:1]):
+                path.write_text('\n'.join(changed), encoding='utf-8')
+                self.assertEqual(journal.read(self.work)[0], None)
+                self.assertTrue(journal.read(self.work)[1])
+
+    def test_a_missing_journal_is_a_problem_not_an_empty_one(self):
+        entries, problem = journal.read(self.work)
+        self.assertIsNone(entries)
+        self.assertIn('cannot be read', problem)
+
+
+if __name__ == '__main__':
+    unittest.main()

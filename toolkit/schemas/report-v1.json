@@ -317,6 +317,37 @@
         "authentication": {"type": "object", "additionalProperties": {"$ref": "#/$defs/attempts"}}
       }
     },
+    "resume": {
+      "description": "〈定義：續跑〉 (TK-RUN-003): present when the run was started as the resume of an earlier one. It names that run and what was read of it (its sealed report, or its journal only when it was forced to stop), what was found of its environment, the cases carried over without being sent again and the cases run again with the reason. refused lists what differed between the two runs: then nothing was carried and nothing was started.",
+      "type": "object", "additionalProperties": false,
+      "required": ["previous_run_id", "source", "journal_digest", "report_digest", "previous_environment", "refused", "carried", "rerun"],
+      "properties": {
+        "previous_run_id": {"$ref": "#/$defs/text"},
+        "source": {"enum": ["report", "journal"]},
+        "journal_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "report_digest": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
+        "previous_environment": {"enum": ["absent", "removed", "not_checked"]},
+        "refused": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+        "carried": {
+          "type": "array",
+          "items": {"type": "object", "additionalProperties": false,
+                    "required": ["test_id", "job_id", "run_id", "execution_id", "execution_digest"],
+                    "properties": {"test_id": {"$ref": "#/$defs/text"}, "job_id": {"$ref": "#/$defs/text"},
+                                   "run_id": {"$ref": "#/$defs/text"}, "execution_id": {"$ref": "#/$defs/text"},
+                                   "execution_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}}
+        },
+        "rerun": {
+          "type": "array",
+          "items": {"type": "object", "additionalProperties": false, "required": ["test_id", "reason"],
+                    "properties": {"test_id": {"$ref": "#/$defs/text"}, "reason": {"$ref": "#/$defs/text"}}}
+        }
+      },
+      "allOf": [
+        {"if": {"properties": {"source": {"const": "report"}}}, "then": {"properties": {"report_digest": {"type": "string"}}},
+         "else": {"properties": {"report_digest": {"type": "null"}}}},
+        {"if": {"properties": {"refused": {"minItems": 1}}}, "then": {"properties": {"carried": {"maxItems": 0}, "rerun": {"maxItems": 0}}}}
+      ]
+    },
     "cleanup": {
       "description": "〈定義：中止與清理〉 銷毀的查證 (TK-ENV-003, TK-SBX-010): whether the environment was found gone after it was destroyed, and what was still there when it was not. Present whenever an environment was prepared.",
       "type": "object", "additionalProperties": false,
@@ -464,6 +495,18 @@
           "enum": ["denial", "allowed"]
         },
         "evidence": {"type": "array", "items": {"$ref": "#/$defs/evidence"}},
+        "job": {
+          "description": "TK-RUN-003: the test as a job. input_digest covers the test as the ScanManifest states it and the inputs of the run (〈定義：續跑〉 沿用條件); job_id names the test with that digest. Absent when the run was blocked before its inputs were read.",
+          "type": "object", "additionalProperties": false, "required": ["job_id", "input_digest"],
+          "properties": {"job_id": {"type": "string", "pattern": "^job-[0-9a-f]{16}$"},
+                         "input_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}
+        },
+        "carried_from": {
+          "description": "〈定義：續跑〉 沿用: the result was not produced by this run. It is the result the named run recorded for the same job; its evidence stays with that run and is not copied here (validate() requires an empty evidence list, a definite result and a resume section).",
+          "type": "object", "additionalProperties": false, "required": ["run_id", "execution_id", "execution_digest"],
+          "properties": {"run_id": {"$ref": "#/$defs/text"}, "execution_id": {"$ref": "#/$defs/text"},
+                         "execution_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}
+        },
         "approval_id": {
           "description": "〈定義：測試授權紀錄〉: the extra approval that let the test past the authorization; it is one of authorization.extra_approvals (TK-ENV-001).",
           "$ref": "#/$defs/text"

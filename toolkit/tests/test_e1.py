@@ -740,6 +740,21 @@ class DestroyEnv(unittest.TestCase):
         finally:
             self.assertEqual(e1.destroy(env), [])
 
+    def test_clear_removes_a_stack_an_earlier_run_left_running(self):
+        # 〈定義：續跑〉 續跑前的確認: a run that was killed leaves its stack; the next one removes it first.
+        result = e1.prepare(SAMPLES / 'vulnerable')
+        self.assertIsInstance(result, e1.Ready, result)
+        project_id = result.env.project_id
+        try:
+            for relay in result.env.relays:  # what the death of the earlier process does to its relays
+                relay.close()
+            self.assertTrue(leftovers(project_id)['containers'])
+            self.assertEqual(e1.clear(SAMPLES / 'vulnerable'), 'removed')
+            self.assertEqual(leftovers(project_id), {'containers': [], 'volumes': [], 'networks': []})
+            self.assertEqual(e1.clear(SAMPLES / 'vulnerable'), 'absent')
+        finally:
+            e1.destroy(result.env)
+
     def test_logging_out_ends_the_sessions_refresh_tokens(self):
         # 〈定義：中止與清理〉 撤銷測試憑證, against the real auth service.
         from toolkit import environment
@@ -1602,6 +1617,45 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
                                     'container supabase_db_maz-never-started', 'volume supabase_db_maz-never-started',
                                     'network maz_e1_maz-never-started'])
         self.assertTrue(any('while stopping: fake-supabase stop: exit 1' in x or 'stop: exit 1' in x for x in left), left)
+
+    def clearing(self, listed):
+        """e1.clear() of the patched sample; `listed` gives what `docker ps -a` shows at each call."""
+        shown = list(listed)
+
+        def answer(cmd):
+            if cmd[:2] == ['docker', 'ps']:
+                return 0, shown.pop(0) if shown else '', ''
+            return 0, '', ''
+        self.run_commands(answer)
+        return lambda: e1.clear(SAMPLES / 'patched', matrix=self.matrix)
+
+    def test_clear_finds_nothing_left_and_runs_no_command_that_changes_anything(self):
+        # 〈定義：續跑〉 續跑前的確認
+        self.assertEqual(self.clearing([''])(), 'absent')
+        self.assertTrue(all(c[1] in ('ps', 'volume', 'network') for c in self.commands), self.commands)
+        self.assertFalse(self.stopped())
+
+    def test_clear_removes_the_stack_and_the_build_sandbox_an_earlier_run_left_and_checks_they_are_gone(self):
+        left = 'supabase_db_maz-object-authz-patched\nmaz_build_maz-object-authz-patched\nsupabase_db_other\n'
+        self.assertEqual(self.clearing([left, ''])(), 'removed')
+        self.assertTrue(self.stopped())
+        self.assertIn(['docker', 'rm', '-f', 'maz_build_maz-object-authz-patched'], self.commands)
+        self.assertFalse(any('other' in ' '.join(c) for c in self.commands if c[:2] != ['docker', 'ps']))
+
+    def test_clear_fails_when_something_is_still_there_or_docker_cannot_be_asked(self):
+        left = 'supabase_db_maz-object-authz-patched\n'
+        with self.assertRaisesRegex(RuntimeError, 'container supabase_db_maz-object-authz-patched'):
+            self.clearing([left, left])()
+
+        def answer(cmd):
+            return (1, '', 'Cannot connect to the Docker daemon') if cmd[0] == 'docker' else (0, '', '')
+        self.run_commands(answer)
+        with self.assertRaisesRegex(RuntimeError, 'not checked'):
+            e1.clear(SAMPLES / 'patched', matrix=self.matrix)
+
+    def test_clear_of_a_project_whose_id_cannot_be_read_fails(self):
+        with self.assertRaisesRegex(RuntimeError, 'project id'):
+            e1.clear(Path(self.tmp.name) / 'no-such-project', matrix=self.matrix)
 
     def test_what_docker_cannot_list_is_not_known_to_be_gone(self):
         import subprocess
