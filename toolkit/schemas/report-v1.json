@@ -25,7 +25,7 @@
   ],
   "required": ["status", "manifest", "stages", "requirements", "authorization_matrix", "execution_records", "findings",
                "coverage", "limits", "source_changes", "review_record", "review_summary", "toolkit_version",
-               "evidence_package", "relaxations"],
+               "evidence_package", "relaxations", "threats", "conversions", "threat_summary"],
   "unevaluatedProperties": false,
   "properties": {
     "limits": {
@@ -316,6 +316,63 @@
         "recovery": {"$ref": "#/$defs/attempts"},
         "authentication": {"type": "object", "additionalProperties": {"$ref": "#/$defs/attempts"}}
       }
+    },
+    "threats": {
+      "description": "〈定義：威脅清單與受控轉換〉 (TK-THR-003, TK-THR-005, TK-RUN-007): the threat list of the run, made from the confirmation items in scope and the inventory, whatever any model reported. state: scheduled (a denial case was converted for it; its result is in execution_records), untested (a template exists and no declaration was converted), unsupported (no verified template; needs manual verification). No state means safe.",
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["threat_id", "source", "rule", "requirement_id", "requirement_version", "requirement_status", "resource",
+                     "operation", "weakness", "stride", "entries", "state", "reason", "templates", "declarations"],
+        "properties": {
+          "threat_id": {"$ref": "#/$defs/text"}, "source": {"enum": ["requirement"]}, "rule": {"$ref": "#/$defs/text"},
+          "requirement_id": {"$ref": "#/$defs/text"}, "requirement_version": {"type": "integer", "minimum": 1},
+          "requirement_status": {"enum": ["pending", "accepted", "modified", "not_applicable"]},
+          "resource": {"$ref": "#/$defs/text"}, "operation": {"enum": ["read", "create", "update", "delete"]},
+          "weakness": {"$ref": "#/$defs/text"},
+          "stride": {"type": "array", "items": {"enum": ["spoofing", "tampering", "repudiation", "information_disclosure", "denial_of_service", "elevation_of_privilege"]}},
+          "entries": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+          "state": {"enum": ["scheduled", "untested", "unsupported"]},
+          "reason": {"type": ["string", "null"]},
+          "templates": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+          "declarations": {"type": "array", "items": {"$ref": "#/$defs/text"}}
+        },
+        "if": {"properties": {"state": {"const": "scheduled"}}},
+        "then": {"properties": {"declarations": {"minItems": 1}, "reason": {"type": "null"}}},
+        "else": {"properties": {"declarations": {"maxItems": 0}, "reason": {"type": "string", "minLength": 1}}}
+      }
+    },
+    "conversions": {
+      "description": "〈定義：威脅清單與受控轉換〉 (TK-THR-004, TK-DAT-010): one record per test declaration of the ScanManifest: what its conversion into a test came to, the precondition that did not hold, the threat it is about, the rule version and the digests of the declaration and of the test made from it.",
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["declaration", "rule", "threat_id", "case_kind", "result", "reason", "template_id", "preconditions",
+                     "input_digest", "output_digest"],
+        "properties": {
+          "declaration": {}, "rule": {"$ref": "#/$defs/text"}, "threat_id": {"type": ["string", "null"]},
+          "case_kind": {"enum": ["denial", "allowed", null]},
+          "result": {"enum": ["converted", "unsupported", "precondition_insufficient", "format_error"]},
+          "reason": {"type": ["string", "null"]}, "template_id": {"type": ["string", "null"]},
+          "preconditions": {
+            "type": "object", "additionalProperties": false,
+            "required": ["requirement_confirmed", "target_in_scope", "identities_and_data", "template_applies", "observable", "limits_and_cleanup"],
+            "patternProperties": {"^.*$": {"type": ["boolean", "null"]}}
+          },
+          "input_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+          "output_digest": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"}
+        },
+        "if": {"properties": {"result": {"const": "converted"}}},
+        "then": {"properties": {"reason": {"type": "null"}, "template_id": {"type": "string"}, "output_digest": {"type": "string"},
+                                "preconditions": {"patternProperties": {"^.*$": {"const": true}}}}},
+        "else": {"properties": {"reason": {"type": "string", "minLength": 1}, "template_id": {"type": "null"}, "output_digest": {"type": "null"}}}
+      }
+    },
+    "threat_summary": {
+      "description": "The count of threats in each state; validate() requires it to agree with threats.",
+      "type": "object", "additionalProperties": false, "required": ["total", "scheduled", "untested", "unsupported"],
+      "properties": {"total": {"type": "integer", "minimum": 0}, "scheduled": {"type": "integer", "minimum": 0},
+                     "untested": {"type": "integer", "minimum": 0}, "unsupported": {"type": "integer", "minimum": 0}}
     },
     "relaxations": {
       "description": "〈定義：第二人核准〉 (TK-REQ-014, TK-SBX-012): every relaxation of the run and its second approval. kind confirmation_item: an S2 item in scope set aside as not applicable or made a 合法例外, by item id and version; kind domain_exception: a test account let out of the reserved domains, by its address. content_digest covers what the relaxation says: a change of it is another relaxation. approval.state: single_approval (it applies; no second person decided), approved, rejected (it is not applied). The accounts are the ones the platform reported (TK-HRV-004).",

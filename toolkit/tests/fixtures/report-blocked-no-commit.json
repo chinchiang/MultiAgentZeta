@@ -6,7 +6,7 @@
     {"item": "container_image_digests", "status": "missing", "note": "no environment was prepared"},
     {"item": "environment_differences", "status": "missing", "note": "no environment was prepared"},
     {"item": "requirement_test_finding_links", "status": "present", "note": "execution_records[].requirement_id, findings[].execution_record_ids"},
-    {"item": "threat_links", "status": "not_applicable", "note": "threat modelling is not part of this version (stage threat_planning is not_run)"},
+    {"item": "threat_links", "status": "missing", "note": "no threat list was made"},
     {"item": "toolkit_version", "status": "present", "note": "toolkit_version"},
     {"item": "rule_and_template_versions", "status": "present", "note": "coverage.inventory.rule, execution_records[].template_id, findings[].fingerprint_version"},
     {"item": "model_and_prompt_versions", "status": "not_applicable", "note": "no model is called in this version"},
@@ -35,6 +35,7 @@
   "limits": {"max_requests": 500, "requests": 0, "max_duration_seconds": 3600, "elapsed_seconds": 0.01, "max_concurrency": 1, "concurrency": 1},
   "source_changes": [],
   "review_record": null,
+  "threats": [], "conversions": [], "threat_summary": {"total": 0, "scheduled": 0, "untested": 0, "unsupported": 0},
   "relaxations": [],
   "review_summary": {"pending": 0, "overdue": 0, "approved": 0, "rejected": 0, "evidence_pending": 0},
   "manifest": {
