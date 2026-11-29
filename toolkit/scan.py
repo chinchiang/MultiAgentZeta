@@ -148,6 +148,7 @@ class _RunState:
     requests: int = 0  # actor requests and observer reads the run's cases made (執行限制 max_requests)
     self_validation: bool = False  # 〈定義：故障注入〉: only such a run takes tests with a fault
     # 〈定義：續跑〉 (TK-RUN-003): what the results of this run depend on, each case as a job, and the jobs sent
+    relaxations: list = field(default_factory=list)  # 〈定義：第二人核准〉: each with its second approval
     inputs: dict = field(default_factory=dict)
     jobs: dict = field(default_factory=dict)  # test_id -> {'job_id', 'input_digest'}
     dispatched: set = field(default_factory=set)
@@ -577,6 +578,7 @@ class _TestChecks:
     allowed_operations: list
     granted: dict
     now: datetime
+    rejected: frozenset = frozenset()  # confirmation items whose relaxation the second approver rejected
 
     @classmethod
     def of(cls, state, recipe, now, items):
@@ -584,13 +586,20 @@ class _TestChecks:
         return cls(tests=manifest['tests'], items=items, plan=_plan(manifest),
                    identities=_recipe_identities(recipe) if recipe else None,
                    restorable=not (recipe and recipe['snapshot_reset'].get('reset_scope') == 'none'),
-                   allowed_operations=manifest['scope']['allowed_operations'], granted=state.granted.doc, now=now)
+                   allowed_operations=manifest['scope']['allowed_operations'], granted=state.granted.doc, now=now,
+                   rejected=frozenset(r['subject'] for r in state.relaxations
+                                      if r['kind'] == 'confirmation_item' and r['approval']['state'] == 'rejected'))
 
     def precheck(self, test):
         """The _Precheck of a test."""
         reason = _plan_problem(test) or _item_problem(test, self.items, self.plan)
         if reason:
             return _Precheck('blocked', reason)
+        item = report.listed_item(self.items, test)
+        if item['item_id'] in self.rejected:  # 〈定義：第二人核准〉 退回: the relaxation is not applied
+            return _Precheck('blocked', f'the relaxation of confirmation item {item["item_id"]} was rejected by the '
+                                        f'second approver (TK-REQ-014): it is not applied, and the item is not '
+                                        f'judged by the rule it replaced either')
         approval, reason = self._authorize(test)
         if reason:
             return _Precheck('blocked', reason)
@@ -975,6 +984,26 @@ def _authorization_ref_problems(manifest):
     return []
 
 
+RELAXED_FIELDS = ('modified_rule', 'reason', 'basis', 'allowed_tests', 'expiry')
+
+
+def _relaxations(items, recipe, record, now):
+    """〈定義：第二人核准〉 (TK-REQ-014): every relaxation of this run with its second approval: the S2 items in
+    scope the owner set aside or made a 合法例外 of, and the domain exceptions of the test data. An approval
+    is of the content: anything the owner changes afterwards is another relaxation."""
+    found = []
+    for item in items.values():
+        if not item['out_of_scope'] and confirmation.relaxes(item):
+            content = {'item_id': item['item_id'], 'version': item['version'], 'status': item['status'],
+                       **{f: item['review'].get(f) for f in RELAXED_FIELDS}}
+            found.append(review.relaxation('confirmation_item', item['item_id'], item['version'], content))
+    for e in ((recipe or {}).get('test_data') or {}).get('domain_exceptions', []):
+        found.append(review.relaxation('domain_exception', e['account'], None,
+                                       {'account': e['account'], 'reason': e['reason']}))
+    at = now.strftime('%Y-%m-%dT%H:%M:%SZ')
+    return [{**r, 'approval': review.approval(record, r, at)} for r in found]
+
+
 def _load_review_record(manifest):
     """(_Reviewed, None) for the review record the ScanManifest references, an empty one when it references
     none, or (None, problem) (〈定義：覆核紀錄〉)."""
@@ -1106,6 +1135,12 @@ def _preflight(state, now):
         state.gaps = state.gaps + _identity_gaps(manifest['tests'], _recipe_identities(recipe))
     if recipe is not None and not _nonempty_str(recipe.get('sample')):
         return 'nothing was started: BuildRecipe sample is missing or not a non-empty string'
+    state.relaxations = _relaxations(prepared_list.items, recipe, state.reviewed.doc, now)
+    refused = [r['subject'] for r in state.relaxations
+               if r['kind'] == 'domain_exception' and r['approval']['state'] == 'rejected']
+    if refused:  # 〈定義：第二人核准〉 退回: the account is no longer let out of the reserved domains
+        return (f'nothing was started: the domain exception of {refused} was rejected by the second approver '
+                f'(TK-REQ-014); it no longer exempts the account from the reserved-domain check (TK-SBX-012)')
     problem = recipe and authorization.target_problem(state.granted.doc, recipe['sample'], e1.MODE)
     if problem:
         return f'nothing was started: test authorization does not cover this run: {problem}'
@@ -1118,6 +1153,7 @@ def _preflight(state, now):
             return f'nothing was started: {problem}'
         state.listed = listed
     elif state.listed.ref is not None and prepared_list.updated:
+        state.relaxations = _relaxations(state.listed.items, recipe, state.reviewed.doc, now)
         prechecks = [_TestChecks.of(state, recipe, now, items=state.listed.items).precheck(t)
                      for t in manifest['tests']]
     state.prechecks = prechecks
@@ -1585,8 +1621,13 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
         doc['abort'] = abort
     if state.resume:
         doc['resume'] = _resume_report(state, executions)
+    doc['relaxations'] = [dict(r) for r in state.relaxations]
     if listed.ref:
         doc['confirmation_list'] = dict(listed.ref)
+        # 單人核准: the relaxations of the list no second person has decided on (TK-REQ-014)
+        doc['confirmation_list']['single_approval'] = [
+            r['subject'] for r in state.relaxations
+            if r['kind'] == 'confirmation_item' and r['approval']['state'] == 'single_approval']
     if state.granted.ref:
         doc['authorization'] = state.granted.report()
     doc['toolkit_version'] = toolkit.__version__

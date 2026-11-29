@@ -170,7 +170,14 @@ def validate(doc):
 
 
 STATUSES = item_rule.REVIEW_STATES
-SINGLE_APPROVAL = (item_rule.MODIFIED, item_rule.NOT_APPLICABLE)  # they relax or rewrite S2; no second approver yet (TK-REQ-014)
+REWRITTEN = (item_rule.MODIFIED, item_rule.NOT_APPLICABLE)  # the owner wrote these with a reason and a basis
+
+
+def relaxes(item):
+    """TK-REQ-014: whether the owner's handling of an item relaxes the S2 default, which a second person has to
+    approve: an S2 clause set aside as not applicable, or modified into a 合法例外. Accepting a clause, or a
+    modification that keeps or tightens its rule, does not."""
+    return item['source'] == 'S2' and (item['status'] == item_rule.NOT_APPLICABLE or item_rule.is_exception(item))
 
 
 def summary(doc):
@@ -184,7 +191,7 @@ def summary(doc):
                                  for status in STATUSES}
                         for source in ('S1', 'S2')},
             'out_of_scope': len(doc['items']) - len(in_scope),
-            'single_approval': [i['item_id'] for i in in_scope if i['status'] in SINGLE_APPROVAL]}
+            'single_approval': [i['item_id'] for i in in_scope if relaxes(i)]}
 
 
 def expiry_time(review):
@@ -233,7 +240,7 @@ def review_problem(item, items):
         missing += [name for name in ('allowed_tests', 'expiry') if not review.get(name)]
     if missing:
         return f'confirmation item {rid!r} is {status} but lacks {", ".join(missing)}'
-    problem = _basis_problem(review['basis'], items) if status in SINGLE_APPROVAL else None
+    problem = _basis_problem(review['basis'], items) if status in REWRITTEN else None
     if problem:
         return f'confirmation item {rid!r} is {status} but {problem}'
     if exception and expiry_time(review) is None:

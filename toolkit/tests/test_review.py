@@ -34,9 +34,17 @@ def empty_record():
     return {'schema_version': '1', 'platform': 'fake', 'repo': 'owner/reviews', 'items': []}
 
 
-def valid_report():
-    """A hand-written report with one confirmed finding (shared with test_report)."""
+def relaxed_report():
+    """The hand-written report with one confirmed finding and one relaxation nobody else approved yet."""
     return json.loads((FIXTURES / 'report-valid.json').read_text(encoding='utf-8'))
+
+
+def valid_report():
+    """The same report without its relaxation, for the tests about the review of findings."""
+    doc = relaxed_report()
+    doc['relaxations'] = []
+    doc['confirmation_list']['single_approval'] = []
+    return doc
 
 
 def rerun(doc, run_id):
@@ -665,7 +673,8 @@ class StatesAndOptionsAgreeWithSchemas(unittest.TestCase):
         self.assertEqual(options, ['approve', 'reject', 'evidence_pending'])  # 核准、退回、轉證據待補
         decision = report.SCHEMA['$defs']['finding_review']['properties']['decision']['properties']
         self.assertEqual(decision['option']['enum'], options)
-        self.assertEqual(review.SCHEMA['$defs']['attempt']['properties']['option']['enum'], options)
+        # the review record also holds the proposal of a relaxation (〈定義：第二人核准〉)
+        self.assertEqual(review.SCHEMA['$defs']['attempt']['properties']['option']['enum'], options + ['propose'])
         self.assertEqual(list(report.OPTION_LABELS), options)
         self.assertEqual(list(review.OPTION_OF_LABEL.values()), options)
 

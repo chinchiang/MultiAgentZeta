@@ -6,6 +6,7 @@ free text is kept as the reason and never read as a decision (TK-HRV-003, TK-HRV
 """
 import argparse
 import copy
+import hashlib
 import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -25,6 +26,16 @@ OPTION_OF_LABEL = {'review:approve': 'approve', 'review:reject': 'reject',
 ROLE_FOR = {'candidate_finding': 'security'}  # 〈定義：覆核類型〉 候選問題覆核: 資安人員
 # 〈定義：覆核紀錄〉 期限與逾期: from when the review starts; 原型量測後核定 (TK-HRV-008).
 DEADLINES = {'candidate_finding': timedelta(days=7)}
+
+# 〈定義：第二人核准〉 (TK-REQ-014): a relaxation is proposed by the application owner and approved or rejected
+# by security or the designated second approver, never by an account that proposed it.
+RELAXATION = 'relaxation'
+RELAXATION_OPTION_OF_LABEL = {'relaxation:propose': 'propose', 'relaxation:approve': 'approve', 'relaxation:reject': 'reject'}
+RELAXATION_ROLES = {'propose': {'app_owner'}, 'approve': {'security', 'second_approver'},
+                    'reject': {'security', 'second_approver'}}
+LABELS_OF = {'candidate_finding': OPTION_OF_LABEL, RELAXATION: RELAXATION_OPTION_OF_LABEL}
+# 定期覆核: how long a relaxation may stay approved by one person before the report marks it overdue.
+PERIODIC_REVIEW = timedelta(days=30)
 
 
 def _schema_problems(schema, doc):
@@ -139,7 +150,8 @@ def _sync_item(item, roles, platform):
     platform's times are whole seconds, so a comment in the label's second counts, and in the second of the
     last decision belongs to that one
     (〈定義：覆核紀錄〉 選項, 身分, 角色, 理由)."""
-    role = ROLE_FOR[item['review_type']]
+    relaxation = item['review_type'] == RELAXATION
+    labels = LABELS_OF[item['review_type']]
     comments = [(_platform_time(c.created_at), c) for c in platform.comments(item['issue'])]
     for _, c in comments:  # kept in the record with a decision, so checked before any is written
         _platform_time(c.updated_at)
@@ -147,16 +159,26 @@ def _sync_item(item, roles, platform):
     since = control.utc_time(item['decisions'][-1]['at']) if item['decisions'] else None
     seen = {e['event_id'] for e in item['decisions'] + item['rejected']}
     for event in events:
-        option = OPTION_OF_LABEL.get(event.label)
+        option = labels.get(event.label)
         if event.action != 'labeled' or option is None:
             continue  # only adding a decision label is a decision; removing one is not
         if event.id in seen:
             continue  # recorded by an earlier sync; the record only grows
         entry = {'event_id': event.id, 'option': option,
                  'by': {'id': event.actor_id, 'login': event.actor_login}, 'at': event.at}
-        if role not in _roles_of(roles, event.actor_id):
+        allowed = RELAXATION_ROLES[option] if relaxation else {ROLE_FOR[item['review_type']]}
+        if not allowed & _roles_of(roles, event.actor_id):
             item['rejected'].append({**entry, 'problem': 'no_role'})
             continue
+        if relaxation:  # 核准者不得是提出者: checked on the accounts the platform reported, both ways
+            proposers = {d['by']['id'] for d in item['decisions'] if d['option'] == 'propose'}
+            deciders = {d['by']['id'] for d in item['decisions'] if d['option'] != 'propose'}
+            if option != 'propose' and not proposers:
+                item['rejected'].append({**entry, 'problem': 'no_proposal'})
+                continue
+            if event.actor_id in (deciders if option == 'propose' else proposers):
+                item['rejected'].append({**entry, 'problem': 'self_approval'})
+                continue
         at = _platform_time(event.at)
         # A comment of nothing but white space gives no reason (〈定義：覆核紀錄〉 理由).
         reasons = [c for t, c in comments if c.author_id == event.actor_id and (since is None or t > since) and t <= at
@@ -183,10 +205,60 @@ def _item_for(record, finding):
     (TK-DAT-013 1); a revised requirement or fingerprint algorithm starts a new review."""
     key = finding['fingerprint'], finding['fingerprint_version'], finding['requirement_version']
     for item in record['items']:
+        if item['review_type'] == RELAXATION:
+            continue
         if (item['fingerprint'], item['fingerprint_version'],
                 item['versions']['requirement_version']) == key:
             return item
     return None
+
+
+def relaxation(kind, subject, version, content):
+    """A relaxation as the report and the review record name it (〈定義：第二人核准〉): what it is about and the
+    digest of what it says. A change of the content is another relaxation, which nobody has approved."""
+    digest = 'sha256:' + hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    return {'kind': kind, 'subject': subject, 'version': version, 'content_digest': digest}
+
+
+def _relaxation_item(record, r):
+    key = RELAXATION, r['kind'], r['subject'], r['version'], r['content_digest']
+    for item in (record or {}).get('items', []):
+        if (item['review_type'], item.get('kind'), item.get('subject'), item.get('version'),
+                item.get('content_digest')) == key:
+            return item
+    return None
+
+
+def approval(record, r, now):
+    """The second approval of a relaxation as the report shows it (TK-REQ-014). Without an approve or reject
+    by a second person it is a single approval: it still applies, and once it has been open for longer than
+    PERIODIC_REVIEW it is overdue for its periodic review. now is an ISO 8601 UTC time."""
+    item = _relaxation_item(record, r)
+    if item is None:
+        return {'state': 'single_approval', 'issue': None, 'opened_at': None, 'review_due': None, 'overdue': False,
+                'proposed_by': []}
+    due = control.utc_time(item['opened_at']) + PERIODIC_REVIEW
+    proposals = [d for d in item['decisions'] if d['option'] == 'propose']
+    decided = [d for d in item['decisions'] if d['option'] != 'propose']
+    shown = {'state': {'approve': 'approved', 'reject': 'rejected'}[decided[-1]['option']] if decided else 'single_approval',
+             'issue': item['issue'], 'opened_at': item['opened_at'], 'review_due': due.strftime('%Y-%m-%dT%H:%M:%SZ'),
+             'overdue': not decided and control.utc_time(now) > due,
+             'proposed_by': [d['by'] for d in proposals]}
+    if decided:
+        d = decided[-1]
+        shown['decision'] = {'option': d['option'], 'by': d['by'], 'at': d['at'], 'reason': d['reason']}
+    return shown
+
+
+def _publish_relaxation(record, r, report_doc, platform, now):
+    """Open the issue and add the item of a relaxation the record has no item for (〈定義：第二人核准〉)."""
+    if _relaxation_item(record, r):
+        return
+    title, body = report.render_relaxation_issue(r, report_doc, RELAXATION_OPTION_OF_LABEL)
+    number = platform.create_issue(title, body)
+    record['items'].append({'review_type': RELAXATION, 'kind': r['kind'], 'subject': r['subject'], 'version': r['version'],
+                            'content_digest': r['content_digest'], 'issue': number, 'opened_at': now,
+                            'decisions': [], 'rejected': []})
 
 
 def _checked(report_doc):
@@ -217,6 +289,8 @@ def publish(record, report_doc, platform, now):
     record = copy.deepcopy(record)
     for finding in _checked(report_doc)['findings']:
         _publish_finding(record, finding, report_doc, platform, now)
+    for r in report_doc.get('relaxations', []):
+        _publish_relaxation(record, r, report_doc, platform, now)
     return record
 
 
@@ -252,12 +326,14 @@ def publish_file(path, report_doc, platform, now, source_root, new=None):
         record = _current(path, source_root)
     _checked(report_doc)
     digest = _write(path, record, source_root)  # before any issue is opened: the record can be written
-    for finding in report_doc['findings']:
+    subjects = [(f['id'], _publish_finding, f) for f in report_doc['findings']]
+    subjects += [(f'the relaxation of {r["subject"]}', _publish_relaxation, r) for r in report_doc.get('relaxations', [])]
+    for name, open_issue, subject in subjects:
         opened = len(record['items'])
         try:
-            _publish_finding(record, finding, report_doc, platform, now)
+            open_issue(record, subject, report_doc, platform, now)
         except PlatformError as e:
-            raise PublishFailed(f'publish stopped at {finding["id"]}: {e}; the issues opened before it are in '
+            raise PublishFailed(f'publish stopped at {name}: {e}; the issues opened before it are in '
                                 f'the record, run publish again for the rest') from e
         try:
             digest = _write(path, record, source_root)  # an opened issue is never lost

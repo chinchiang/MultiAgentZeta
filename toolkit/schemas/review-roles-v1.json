@@ -19,7 +19,7 @@
         "properties": {
           "id": {"type": "integer"},
           "login": {"type": "string", "minLength": 1},
-          "roles": {"type": "array", "items": {"enum": ["security"]}, "uniqueItems": true}
+          "roles": {"description": "security 資安人員; app_owner 應用負責人, who proposes a relaxation; second_approver 指定的第二人, who may approve one (TK-REQ-014).", "type": "array", "items": {"enum": ["security", "app_owner", "second_approver"]}, "uniqueItems": true}
         }
       }
     }
