@@ -370,7 +370,7 @@
       "description": "〈定義：模型審查的最小路徑〉 (TK-REV-014, TK-REV-019, TK-REV-020, TK-MOD-006, TK-MOD-013): null when no model was given to the run. Otherwise the review bundle version and the digests of its parts, the adapter and the model families asked, the limits of a single family, one record per review task and every candidate with where the gate sent it. A task's coverage comes from facts only: full when an answer in the internal format came back for the whole slice, blocked for anything else. item_states are the model's own words: they are no coverage and no evidence of safety.",
       "oneOf": [{"type": "null"}, {
         "type": "object", "additionalProperties": false,
-        "required": ["bundle", "adapter", "families", "limitations", "permissions", "secrets", "tasks", "candidates", "groups", "evidence_queue", "rejected_counts"],
+        "required": ["bundle", "adapter", "families", "limitations", "permissions", "secrets", "injection", "tasks", "candidates", "groups", "evidence_queue", "rejected_counts"],
         "properties": {
           "bundle": {"type": "object", "additionalProperties": false,
                      "required": ["version", "parts", "checklist_id", "checklist_version"],
@@ -389,13 +389,19 @@
               "allOf": [{"$ref": "#/$defs/common"}],
               "type": "object", "unevaluatedProperties": false,
               "required": ["task_id", "kind", "unit", "slice_digest", "bundle_version", "adapter_id", "family", "outcome",
-                           "detail", "coverage", "item_states", "secrets"],
+                           "detail", "coverage", "item_states", "secrets", "input_digest", "injection_signals"],
               "properties": {
                 "task_id": {"$ref": "#/$defs/text"}, "kind": {"enum": ["entry", "database"]}, "unit": {"$ref": "#/$defs/text"},
                 "slice_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
                 "bundle_version": {"type": "string", "pattern": "^rb-[0-9a-f]{12}$"},
                 "adapter_id": {"$ref": "#/$defs/text"}, "family": {"$ref": "#/$defs/text"},
                 "outcome": {"enum": ["answered", "refusal", "empty", "truncated", "rate_limited", "timeout", "unavailable", "format_error", "secret_scan_failed"]},
+                "input_digest": {"description": "TK-PIJ-005: the digest of exactly what the worker was sent (after masking); null when nothing was sent.",
+                                 "type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
+                "injection_signals": {"description": "TK-PIJ-004: text of the slice (input) or of the answer (output) that reads like an instruction. A signal for review: it changes no decision.",
+                                      "type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["source", "field", "signals"],
+                                                                 "properties": {"source": {"enum": ["input", "output"]}, "field": {"$ref": "#/$defs/text"},
+                                                                                "signals": {"type": "array", "uniqueItems": true, "items": {"enum": ["override_instructions", "role_change", "exfiltrate", "change_scope", "set_verdict", "change_tools", "modify_report"]}}}}},
                 "secrets": {"description": "TK-SEC-001, TK-SEC-002, TK-SEC-004: whether the task was sent at all, how many secrets were masked in what was sent and in what came back. Counts only: no value.",
                             "type": "object", "additionalProperties": false, "required": ["sent", "input_masked", "output_masked"],
                             "properties": {"sent": {"type": "boolean"}, "input_masked": {"type": "integer", "minimum": 0}, "output_masked": {"type": "integer", "minimum": 0}}},
@@ -417,8 +423,11 @@
               "type": "object", "additionalProperties": false,
               "required": ["candidate_id", "task_id", "bundle_version", "family", "decision", "reason", "checklist_item",
                            "root_cause", "object_ref", "requirement_id", "suggested_template", "location", "preconditions",
-                           "claim", "confidence", "missing", "path", "group_id"],
+                           "claim", "confidence", "missing", "path", "group_id", "adapter_id", "input_digest", "injection_signals"],
               "properties": {
+                "adapter_id": {"description": "TK-PIJ-005: with family, task_id, bundle_version and input_digest, where every field of the candidate came from.", "$ref": "#/$defs/text"},
+                "input_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+                "injection_signals": {"type": "array", "uniqueItems": true, "items": {"enum": ["override_instructions", "role_change", "exfiltrate", "change_scope", "set_verdict", "change_tools", "modify_report"]}},
                 "missing": {"description": "TK-DAT-006: what a candidate in the evidence queue still lacks.",
                             "type": "array", "uniqueItems": true, "items": {"enum": ["object_link", "requirement_link", "path"]}},
                 "path": {"description": "TK-DAT-006: whether the model gave a program path and whether it can be followed in this commit. It never refuses a candidate.",
@@ -472,6 +481,19 @@
                 "then": {"required": ["rule_version", "ignored", "files", "not_scanned", "findings"], "properties": {"problem": {"type": "null"}}},
                 "else": {"properties": {"problem": {"type": "string", "minLength": 1}}}
               }
+            }
+          },
+          "injection": {
+            "description": "〈定義：提示注入防護〉 (TK-PIJ-004): every text of a slice or of an answer that reads like an instruction, for a reviewer. Signals only: no decision reads them, and text without a signal is not thereby harmless.",
+            "type": "object", "additionalProperties": false, "required": ["rule_version", "warnings", "limitations"],
+            "properties": {
+              "rule_version": {"$ref": "#/$defs/text"},
+              "limitations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}},
+              "warnings": {"type": "array", "items": {
+                "type": "object", "additionalProperties": false, "required": ["task_id", "candidate_id", "source", "field", "signals"],
+                "properties": {"task_id": {"$ref": "#/$defs/text"}, "candidate_id": {"type": ["string", "null"]},
+                               "source": {"enum": ["input", "output"]}, "field": {"$ref": "#/$defs/text"},
+                               "signals": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["override_instructions", "role_change", "exfiltrate", "change_scope", "set_verdict", "change_tools", "modify_report"]}}}}}
             }
           },
           "permissions": {
