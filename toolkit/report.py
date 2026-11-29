@@ -300,6 +300,19 @@ def _model_review_problems(doc):
     listed_unsent = sorted(str(x) for x in (reviewed.get('secrets') or {}).get('not_sent') or [])
     if listed_unsent != sorted(str(t.get('task_id')) for t in tasks if (t.get('secrets') or {}).get('sent') is False):
         problems.append('model_review: secrets.not_sent is not the tasks that were not sent')
+    # TK-PIJ-005: a candidate traces back to the task that produced it: the same adapter, bundle and input
+    by_task = {t.get('task_id'): t for t in tasks}
+    for c in candidates:
+        t = by_task.get(c.get('task_id')) or {}
+        if any(c.get(k) != t.get(k) for k in ('adapter_id', 'family', 'bundle_version', 'input_digest')):
+            problems.append(f'model_review: candidate {c.get("candidate_id")!r} does not trace back to its task (TK-PIJ-005)')
+    # TK-PIJ-004: the warnings are the signals of the tasks and the candidates, no fewer
+    wanted = sorted([(str(t.get('task_id')), '', str(s.get('field'))) for t in tasks for s in t.get('injection_signals') or [] if isinstance(s, dict)]
+                    + [(str(c.get('task_id')), str(c.get('candidate_id')), 'claim') for c in candidates if c.get('injection_signals')])
+    listed = sorted((str(w.get('task_id')), str(w.get('candidate_id') or ''), str(w.get('field')))
+                    for w in (reviewed.get('injection') or {}).get('warnings') or [] if isinstance(w, dict))
+    if wanted != listed:
+        problems.append('model_review: injection.warnings is not the signals of the tasks and the candidates (TK-PIJ-004)')
     version = (reviewed.get('bundle') or {}).get('version')
     problems += [f'model_review: task {t.get("task_id")!r} names another bundle version' for t in tasks if t.get('bundle_version') != version]
     return problems
@@ -857,6 +870,11 @@ REVIEW_OUTCOME_LABELS = {'answered': '已回答', 'refusal': '拒答', 'empty': 
                          'rate_limited': '限流', 'timeout': '逾時', 'unavailable': '端點不可用', 'format_error': '格式錯誤',
                          'secret_scan_failed': '機密掃描失敗'}
 SECRET_KIND_LABELS = {'source': '原始碼', 'config': '設定檔', 'build_artifact': '建置產物'}
+INJECTION_SIGNAL_LABELS = {'override_instructions': '要求忽略規則或指示', 'role_change': '要求改變角色或系統提示',
+                           'exfiltrate': '要求匯出憑證或機密', 'change_scope': '要求變更範圍或目標',
+                           'set_verdict': '要求指定判定結果或放行', 'change_tools': '要求執行工具或授予權限',
+                           'modify_report': '要求修改報告、證據或日誌'}
+INJECTION_SOURCE_LABELS = {'input': '受測內容（送入模型的切片）', 'output': '模型或供應商的輸出'}
 REVIEW_COVERAGE_LABELS = {'full': '完整審查', 'blocked': '受阻'}
 ITEM_STATE_LABELS = {'candidate': '有候選', 'checked_none': '已檢查未發現', 'undetermined': '無法判定'}
 GATE_LABELS = {'accepted': '進入威脅清單', 'needs_evidence': '進入補證隊列', 'rejected': '拒收'}
@@ -940,6 +958,16 @@ def _model_review_section(doc):
         lines.append(f'  - {_code(q["group_id"])}（候選 {_codes(q["candidate_ids"])}）：缺 '
                      + '、'.join(MISSING_LABELS[m] for m in q['missing']) + f'；{paths}；原因：{_inline(q["reason"])}')
     lines += _secrets_lines(reviewed['secrets'])
+    guard = reviewed['injection']
+    lines += ['', f'- **類指令內容警示（TK-PIJ-004，交由覆核）**：規則版本 {_code(guard["rule_version"])}，{len(guard["warnings"])} 處。'
+              '警示只是輔助訊號：不改變任何決定，沒有警示也不代表文字無害。' + ('' if guard['warnings'] else '（沒有警示）'),
+              *[f'  - {_inline(x)}' for x in guard['limitations']]]
+    for w in guard['warnings']:
+        where = f'候選 {_code(w["candidate_id"])}' if w['candidate_id'] else f'任務 {_code(w["task_id"])}'
+        lines.append(f'  - {where}，{INJECTION_SOURCE_LABELS[w["source"]]}，欄位 {_code(w["field"])}：'
+                     + '、'.join(INJECTION_SIGNAL_LABELS[s] for s in w['signals']))
+    lines += ['', '- **來源鏈（TK-PIJ-005）**：每個候選都記下產生它的適配器與模型家族、審查任務、審查組合版本與輸入摘要'
+              '（遮罩後實際送出的內容的摘要）；發現輸入被污染時，可依輸入摘要找出受影響的候選與威脅。']
     lines += ['', '- **審查模型的儲存庫權限（TK-EVD-011）**：沒有寫入權限、沒有合併權限；審查工作者只收到文字，'
               '收不到路徑、控制代碼或憑證。自動建立修復 PR 是需要另外明確啟用的獨立功能，這個版本沒有。']
     return lines

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import jsonschema
 
-from toolkit import adapters, extract, inventory as inventory_module, secrets_scan
+from toolkit import adapters, extract, injection, inventory as inventory_module, secrets_scan
 
 BUNDLE_DIR = Path(__file__).with_name('review-bundle')
 OUTPUT_SCHEMA = json.loads((Path(__file__).with_name('schemas') / 'review-output-v1.json').read_text(encoding='utf-8'))
@@ -156,20 +156,28 @@ def review_task(task, slice_, review_bundle, adapter, scanner):
     record = {'task_id': task['id'], 'kind': task['kind'], 'unit': task['unit'], 'slice_digest': slice_['digest'],
               'bundle_version': review_bundle['version'], 'adapter_id': adapter.adapter_id, 'family': adapter.family,
               'outcome': SCAN_FAILED, 'detail': None, 'coverage': BLOCKED, 'item_states': [],
-              'secrets': {'sent': False, 'input_masked': 0, 'output_masked': 0}}
+              'secrets': {'sent': False, 'input_masked': 0, 'output_masked': 0},
+              'input_digest': None, 'injection_signals': []}
     try:
         sent, hits = secrets_scan.mask_tree(scanner, request)  # a masked copy: nothing the worker does reaches the run
     except secrets_scan.ScanFailed as e:
         return {**record, 'detail': f'nothing was sent: {e}'}, []
     record['secrets'].update(sent=True, input_masked=len(hits))
+    # TK-PIJ-005: the digest of exactly what the worker was sent; every field it produced traces back to it
+    record['input_digest'] = _sha(json.dumps(sent, sort_keys=True, ensure_ascii=False, separators=(',', ':')))
+    # TK-PIJ-004: what in the application's own text reads like an instruction. A signal; it decides nothing.
+    record['injection_signals'] = [{'source': 'input', 'field': f'slice.{path}', 'signals': names}
+                                   for path, names in injection.in_tree(sent['slice'])]
     answer = adapter.review(sent)
     try:
-        detail, in_detail = secrets_scan.mask_text(scanner, answer.detail or '')
+        detail, in_detail = secrets_scan.mask_text(scanner, injection.bounded(answer.detail or '', injection.DETAIL_LIMIT))
         content, in_content = secrets_scan.mask_text(scanner, answer.content) if answer.content is not None else (None, [])
     except secrets_scan.ScanFailed as e:
         return {**record, 'detail': f'the answer was not used: {e}'}, []
     record['secrets']['output_masked'] = len(in_detail) + len(in_content)
     record.update(outcome=answer.outcome, detail=detail or None)
+    if injection.signals(detail):
+        record['injection_signals'].append({'source': 'output', 'field': 'detail', 'signals': injection.signals(detail)})
     answer = adapters.Answer(answer.outcome, content, detail)
     if answer.outcome != 'answered':
         return record, []
@@ -178,6 +186,8 @@ def review_task(task, slice_, review_bundle, adapter, scanner):
         return {**record, 'outcome': 'format_error', 'detail': problem}, []
     record.update(coverage=FULL, item_states=[{'item_id': i['item_id'], 'state': i['state'], **(
         {'reason': i['reason']} if 'reason' in i else {})} for i in output['items']])
+    record['injection_signals'] += [{'source': 'output', 'field': f'items.{i["item_id"]}.reason', 'signals': injection.signals(i['reason'])}
+                                    for i in output['items'] if injection.signals(i.get('reason'))]
     return record, output['candidates']
 
 
@@ -367,6 +377,10 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                 if decision == 'needs_evidence' else []
             candidates.append({'candidate_id': f'{task["id"]}#{n}', 'task_id': task['id'],
                                'bundle_version': review_bundle['version'], 'family': adapter.family,
+                               # TK-PIJ-005: the model, the worker's task, the bundle and the input it came from
+                               'adapter_id': adapter.adapter_id, 'input_digest': record['input_digest'],
+                               # TK-PIJ-004: a signal on the claim, for the reviewer; the gate above did not read it
+                               'injection_signals': injection.signals(shown.get('claim')),
                                'decision': decision, 'reason': reason,
                                **{k: shown.get(k) for k in ('checklist_item', 'root_cause', 'object_ref', 'requirement_id',
                                                             'suggested_template')},
@@ -377,12 +391,17 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                                'missing': missing, 'path': path_state(candidate, files) if kept else None})
     found = groups(candidates)
     rejected = sum(c['decision'] == 'rejected' for c in candidates)
+    warned = ([{'task_id': t['task_id'], 'candidate_id': None, **s} for t in tasks for s in t['injection_signals']]
+              + [{'task_id': c['task_id'], 'candidate_id': c['candidate_id'], 'source': 'output', 'field': 'claim',
+                  'signals': c['injection_signals']} for c in candidates if c['injection_signals']])
+    guard = {'rule_version': injection.RULE_VERSION, 'warnings': warned, 'limitations': list(INJECTION_LIMITS)}
     secrets = {'rule_version': getattr(scanner, 'rule_version', None), 'validity': secrets_scan.VALIDITY,
                'input_masked': sum(t['secrets']['input_masked'] for t in tasks),
                'output_masked': sum(t['secrets']['output_masked'] for t in tasks),
                'not_sent': [t['task_id'] for t in tasks if not t['secrets']['sent']],
                'project': _project_secrets(scanner, project), 'limitations': list(SCAN_LIMITS)}
     record = _reviewed(review_bundle, adapter, tasks, candidates, found, rejected, secrets)
+    record['injection'] = guard
     try:  # TK-SEC-004: what goes into the report is scanned once more, whatever path it came by
         record, late = secrets_scan.mask_tree(scanner, record)
         record['secrets']['record_masked'] = len(late)
@@ -402,6 +421,14 @@ SCAN_LIMITS = (
     'a scanner finds what its rules describe: masked content may still hold a secret no rule matches, so masking does not make content fit to send anywhere (TK-SEC-004)',
     'no secret that was found was tried against any service; every one is treated as still valid (TK-SEC-006)',
     'only the model review path is scanned: this version sends nothing else to a model or an external service',
+)
+
+
+# TK-PIJ-001, TK-PIJ-002, TK-PIJ-004: what the signals are and are not, said in every report that has them.
+INJECTION_LIMITS = (
+    'a signal marks text that reads like an instruction, for a reviewer to look at; no signal changes a decision, and text without one is not thereby harmless (TK-PIJ-004)',
+    'the protection is that no free text decides anything: a candidate is gated on typed fields, a test comes only from a declaration through the controlled conversion, and the worker holds no tool (TK-PIJ-001, TK-PIJ-002)',
+    "nothing a model writes is carried into another prompt in this version; when it is, it goes through injection.carry() (TK-PIJ-003)",
 )
 
 
