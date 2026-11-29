@@ -326,7 +326,7 @@
                      "operation", "weakness", "stride", "entries", "state", "reason", "templates", "declarations"],
         "properties": {
           "threat_id": {"$ref": "#/$defs/text"}, "source": {"enum": ["requirement", "model"]}, "rule": {"$ref": "#/$defs/text"},
-          "candidate_id": {"$ref": "#/$defs/text"}, "checklist_item": {"$ref": "#/$defs/text"},
+          "candidate_id": {"$ref": "#/$defs/text"}, "checklist_item": {"$ref": "#/$defs/text"}, "group_id": {"$ref": "#/$defs/text"}, "candidate_ids": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}},
           "requirement_id": {"$ref": "#/$defs/text"}, "requirement_version": {"type": "integer", "minimum": 1},
           "requirement_status": {"enum": ["pending", "accepted", "modified", "not_applicable"]},
           "resource": {"$ref": "#/$defs/text"}, "operation": {"enum": ["read", "create", "update", "delete", null]},
@@ -370,7 +370,7 @@
       "description": "〈定義：模型審查的最小路徑〉 (TK-REV-014, TK-REV-019, TK-REV-020, TK-MOD-006, TK-MOD-013): null when no model was given to the run. Otherwise the review bundle version and the digests of its parts, the adapter and the model families asked, the limits of a single family, one record per review task and every candidate with where the gate sent it. A task's coverage comes from facts only: full when an answer in the internal format came back for the whole slice, blocked for anything else. item_states are the model's own words: they are no coverage and no evidence of safety.",
       "oneOf": [{"type": "null"}, {
         "type": "object", "additionalProperties": false,
-        "required": ["bundle", "adapter", "families", "limitations", "tasks", "candidates", "rejected_counts"],
+        "required": ["bundle", "adapter", "families", "limitations", "permissions", "tasks", "candidates", "groups", "evidence_queue", "rejected_counts"],
         "properties": {
           "bundle": {"type": "object", "additionalProperties": false,
                      "required": ["version", "parts", "checklist_id", "checklist_version"],
@@ -414,8 +414,14 @@
               "type": "object", "additionalProperties": false,
               "required": ["candidate_id", "task_id", "bundle_version", "family", "decision", "reason", "checklist_item",
                            "root_cause", "object_ref", "requirement_id", "suggested_template", "location", "preconditions",
-                           "claim", "confidence"],
+                           "claim", "confidence", "missing", "path", "group_id"],
               "properties": {
+                "missing": {"description": "TK-DAT-006: what a candidate in the evidence queue still lacks.",
+                            "type": "array", "uniqueItems": true, "items": {"enum": ["object_link", "requirement_link", "path"]}},
+                "path": {"description": "TK-DAT-006: whether the model gave a program path and whether it can be followed in this commit. It never refuses a candidate.",
+                         "enum": ["none", "complete", "incomplete", null]},
+                "group_id": {"description": "TK-DAT-005: the deduplicated group it belongs to; null for a refused candidate.",
+                             "type": ["string", "null"], "pattern": "^CG-[0-9a-f]{12}$"},
                 "candidate_id": {"$ref": "#/$defs/text"}, "task_id": {"$ref": "#/$defs/text"},
                 "bundle_version": {"$ref": "#/$defs/text"}, "family": {"$ref": "#/$defs/text"},
                 "decision": {"enum": ["accepted", "needs_evidence", "rejected"]},
@@ -424,9 +430,45 @@
                 "location": {}, "preconditions": {}, "claim": {"type": ["string", "null"]}, "confidence": {"type": ["number", "null"]}
               },
               "if": {"properties": {"decision": {"const": "accepted"}}},
-              "then": {"properties": {"reason": {"type": "null"}}},
+              "then": {"properties": {"reason": {"type": "null"}, "missing": {"maxItems": 0}}},
               "else": {"properties": {"reason": {"type": "string", "minLength": 1}}}
             }
+          },
+          "permissions": {
+            "description": "TK-EVD-011: what the review worker may do to the repository. It may not write or merge; making a fix pull request is a separate feature that this version does not have.",
+            "type": "object", "additionalProperties": false, "required": ["repository_write", "merge", "fix_pull_request"],
+            "properties": {"repository_write": {"const": false}, "merge": {"const": false}, "fix_pull_request": {"const": "not_available"}}
+          },
+          "groups": {
+            "description": "TK-DAT-005: the candidates the gate did not refuse, deduplicated by requirement, resource, root cause, evidence (the place in the code), entry and permission path. Wording decides nothing. Every original candidate and its proposer stay listed in members.",
+            "type": "array",
+            "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["group_id", "status", "requirement_id", "object_ref", "root_cause", "entry", "preconditions", "location", "members"],
+              "properties": {
+                "group_id": {"type": "string", "pattern": "^CG-[0-9a-f]{12}$"},
+                "status": {"enum": ["accepted", "needs_evidence"]},
+                "requirement_id": {"$ref": "#/$defs/text"}, "object_ref": {"$ref": "#/$defs/text"}, "root_cause": {"$ref": "#/$defs/text"},
+                "entry": {"$ref": "#/$defs/text"}, "preconditions": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+                "location": {"type": "object"},
+                "members": {"type": "array", "minItems": 1,
+                            "items": {"type": "object", "additionalProperties": false,
+                                      "required": ["candidate_id", "task_id", "family", "bundle_version", "decision"],
+                                      "properties": {"candidate_id": {"$ref": "#/$defs/text"}, "task_id": {"$ref": "#/$defs/text"},
+                                                     "family": {"$ref": "#/$defs/text"}, "bundle_version": {"$ref": "#/$defs/text"},
+                                                     "decision": {"enum": ["accepted", "needs_evidence"]}}}}
+              }
+            }
+          },
+          "evidence_queue": {
+            "description": "TK-DAT-006: the groups no candidate of which passed the gate, with what each lacks. They are kept, not refused, and nothing here is safe.",
+            "type": "array",
+            "items": {"type": "object", "additionalProperties": false, "required": ["group_id", "candidate_ids", "missing", "reason"],
+                      "properties": {"group_id": {"type": "string", "pattern": "^CG-[0-9a-f]{12}$"},
+                                     "candidate_ids": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}},
+                                     "missing": {"type": "array", "minItems": 1, "uniqueItems": true,
+                                                 "items": {"enum": ["object_link", "requirement_link", "path"]}},
+                                     "reason": {"$ref": "#/$defs/text"}}}
           },
           "rejected_counts": {
             "type": "array",

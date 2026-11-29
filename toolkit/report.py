@@ -250,9 +250,36 @@ def _model_review_problems(doc):
         if not from_model and ('candidate_id' in t or 'checklist_item' in t):
             problems.append(f'threats: {t.get("threat_id")!r} is from the requirements and carries model fields')
     candidates = [c for c in (reviewed or {}).get('candidates') or [] if isinstance(c, dict)]
-    accepted = sorted(str(c.get('candidate_id')) for c in candidates if c.get('decision') == 'accepted')
-    if accepted != sorted(str(t.get('candidate_id')) for t in found if t.get('source') == 'model'):
-        problems.append('model_review: the threats from the model are not the candidates the gate accepted')
+    grouped = [g for g in (reviewed or {}).get('groups') or [] if isinstance(g, dict)]
+    members = lambda g: sorted(str(m.get('candidate_id')) for m in g.get('members') or [] if isinstance(m, dict))  # noqa: E731
+    accepted = sorted((str(g.get('group_id')), members(g)) for g in grouped if g.get('status') == 'accepted')
+    if accepted != sorted((str(t.get('group_id')), sorted(map(str, t.get('candidate_ids') or [])))
+                          for t in found if t.get('source') == 'model'):
+        problems.append('model_review: the threats from the model are not the accepted candidate groups')
+    # TK-DAT-005: every candidate that was not refused is in exactly one group, with its own decision; no
+    # original is lost in a merge, and a group is accepted exactly when one of its candidates is.
+    kept = {str(c.get('candidate_id')): c for c in candidates if c.get('decision') != 'rejected'}
+    listed = [m for g in grouped for m in members(g)]
+    if sorted(listed) != sorted(kept):
+        problems.append('model_review: the groups do not hold each candidate that was not refused exactly once')
+    for g in grouped:
+        mine = [kept[m] for m in members(g) if m in kept]
+        if any(c.get('group_id') != g.get('group_id') for c in mine):
+            problems.append(f'model_review: group {g.get("group_id")!r} lists a candidate of another group')
+        if (g.get('status') == 'accepted') != any(c.get('decision') == 'accepted' for c in mine):
+            problems.append(f'model_review: group {g.get("group_id")!r} is accepted exactly when one of its candidates is')
+        for name in ('requirement_id', 'object_ref', 'root_cause'):
+            if any(c.get(name) != g.get(name) for c in mine):
+                problems.append(f'model_review: group {g.get("group_id")!r} merges candidates with different {name} (TK-DAT-005)')
+        if any(c.get('task_id') != g.get('entry') or c.get('location') != g.get('location')
+               or sorted(c.get('preconditions') or []) != sorted(g.get('preconditions') or []) for c in mine):
+            problems.append(f'model_review: group {g.get("group_id")!r} merges candidates of different entries, places or permission paths (TK-DAT-005)')
+        if g.get('root_cause') == 'unknown' and len(mine) > 1:
+            problems.append(f'model_review: group {g.get("group_id")!r} merges candidates whose root cause is unknown (TK-DAT-005)')
+    # TK-DAT-006: the evidence queue is the groups that were not accepted.
+    queue = sorted(str(q.get('group_id')) for q in (reviewed or {}).get('evidence_queue') or [] if isinstance(q, dict))
+    if queue != sorted(str(g.get('group_id')) for g in grouped if g.get('status') != 'accepted'):
+        problems.append('model_review: the evidence queue is not the candidate groups that lack evidence (TK-DAT-006)')
     if reviewed is None:
         return problems
     tasks = [t for t in reviewed.get('tasks') or [] if isinstance(t, dict)]
@@ -822,6 +849,9 @@ REVIEW_OUTCOME_LABELS = {'answered': '已回答', 'refusal': '拒答', 'empty': 
 REVIEW_COVERAGE_LABELS = {'full': '完整審查', 'blocked': '受阻'}
 ITEM_STATE_LABELS = {'candidate': '有候選', 'checked_none': '已檢查未發現', 'undetermined': '無法判定'}
 GATE_LABELS = {'accepted': '進入威脅清單', 'needs_evidence': '進入補證隊列', 'rejected': '拒收'}
+MISSING_LABELS = {'object_link': '連不到盤點到的入口或物件', 'requirement_link': '連不到確認清單的需求',
+                  'path': '所附的程式路徑在這個提交中無法走通'}
+PATH_LABELS = {'none': '未附程式路徑', 'complete': '附有可走通的程式路徑', 'incomplete': '所附程式路徑無法走通'}
 THREAT_SOURCE_LABELS = {'requirement': '需求', 'model': '模型候選'}
 
 
@@ -855,6 +885,25 @@ def _model_review_section(doc):
                      + (f'；原因：{_inline(c["reason"])}' if c['reason'] else ''))
         if c['claim']:
             lines.append(f'    - 模型的主張（原文，僅供閱讀，不參與任何判定）：{_inline(c["claim"])}')
+    merged = [g for g in reviewed['groups'] if len(g['members']) > 1]
+    lines += ['', f'- **去重（TK-DAT-005）**：未拒收的候選 {sum(len(g["members"]) for g in reviewed["groups"])} 件，'
+              f'去重後 {len(reviewed["groups"])} 組，其中 {len(merged)} 組合併了多件。只有需求、資源、根因、程式位置、'
+              '入口與權限路徑（前置條件）全部相同才合併；描述相似不合併，根因未知的候選不與任何候選合併。'
+              '原始候選與提出者都保留。']
+    for g in reviewed['groups']:
+        who = '；'.join(f'{_code(m["candidate_id"])}（任務 {_code(m["task_id"])}、家族 {_code(m["family"])}、'
+                       f'組合 {_code(m["bundle_version"])}）' for m in g['members'])
+        lines.append(f'  - {_code(g["group_id"])}：{GATE_LABELS[g["status"]]}；{_code(g["object_ref"])}、需求 '
+                     f'{_code(g["requirement_id"])}、根因 {_code(g["root_cause"])}；原始候選與提出者：{who}')
+    lines += ['', f'- **補證隊列（TK-DAT-006）**：{len(reviewed["evidence_queue"])} 組。隊列中的候選是保留、不是拒收，'
+              '也不代表安全；沒有完整程式路徑不是拒收的理由。' + ('' if reviewed['evidence_queue'] else '（隊列是空的）')]
+    by_id = {c['candidate_id']: c for c in reviewed['candidates']}
+    for q in reviewed['evidence_queue']:
+        paths = '、'.join(sorted({PATH_LABELS[by_id[i]['path']] for i in q['candidate_ids']}))
+        lines.append(f'  - {_code(q["group_id"])}（候選 {_codes(q["candidate_ids"])}）：缺 '
+                     + '、'.join(MISSING_LABELS[m] for m in q['missing']) + f'；{paths}；原因：{_inline(q["reason"])}')
+    lines += ['', '- **審查模型的儲存庫權限（TK-EVD-011）**：沒有寫入權限、沒有合併權限；審查工作者只收到文字，'
+              '收不到路徑、控制代碼或憑證。自動建立修復 PR 是需要另外明確啟用的獨立功能，這個版本沒有。']
     return lines
 
 
