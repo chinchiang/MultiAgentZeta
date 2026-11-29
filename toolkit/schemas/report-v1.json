@@ -25,7 +25,7 @@
   ],
   "required": ["status", "manifest", "stages", "requirements", "authorization_matrix", "execution_records", "findings",
                "coverage", "limits", "source_changes", "review_record", "review_summary", "toolkit_version",
-               "evidence_package", "relaxations", "threats", "conversions", "threat_summary", "model_review"],
+               "evidence_package", "relaxations", "threats", "conversions", "threat_summary", "model_review", "observations"],
   "unevaluatedProperties": false,
   "properties": {
     "limits": {
@@ -341,6 +341,29 @@
         "if": {"properties": {"state": {"const": "scheduled"}}},
         "then": {"properties": {"declarations": {"minItems": 1}, "reason": {"type": "null"}}},
         "else": {"properties": {"declarations": {"maxItems": 0}, "reason": {"type": "string", "minLength": 1}}}
+      }
+    },
+    "observations": {
+      "description": "〈定義：觀測紀錄〉 (TK-RUN-010, TK-DAT-007): what the run saw beyond its plan and its inventory. An observation only records: it adds no test and no execution record. in_scope ones are unverified, out_of_scope ones are held (evidence kept, nothing expanded); neither is covered or safe. It is neither a CodeFact nor a threat.",
+      "type": "array",
+      "items": {
+        "allOf": [{"$ref": "#/$defs/common"}],
+        "type": "object", "unevaluatedProperties": false,
+        "required": ["kind", "subject", "sources", "scope", "disposition", "reason"],
+        "properties": {
+          "kind": {"enum": ["route", "data_flow", "precondition"]},
+          "subject": {"type": "string", "minLength": 1, "maxLength": 300},
+          "sources": {"type": "array", "minItems": 1,
+                      "items": {"type": "object", "additionalProperties": false, "required": ["execution_id", "evidence_id", "channel"],
+                                "properties": {"execution_id": {"$ref": "#/$defs/text"}, "evidence_id": {"$ref": "#/$defs/text"},
+                                               "channel": {"enum": ["actor", "observer"]}}}},
+          "scope": {"enum": ["in_scope", "out_of_scope"]},
+          "disposition": {"enum": ["unverified", "held"]},
+          "reason": {"$ref": "#/$defs/text"}
+        },
+        "if": {"properties": {"scope": {"const": "in_scope"}}},
+        "then": {"properties": {"disposition": {"const": "unverified"}}},
+        "else": {"properties": {"disposition": {"const": "held"}}}
       }
     },
     "model_review": {
@@ -731,7 +754,9 @@
           "required": ["status"],
           "properties": {
             "status": {"type": "integer"},
-            "rows": {"type": ["integer", "null"], "minimum": 0}
+            "rows": {"type": ["integer", "null"], "minimum": 0},
+            "location": {"description": "〈定義：觀測紀錄〉 來源: where the response pointed (its Location), without query, fragment or credentials; a path when on the stack's own origin. The toolkit never requests it (〈定義：測試結果〉 重新導向).",
+                         "type": "string", "minLength": 1, "maxLength": 300}
           },
           "additionalProperties": false
         }

@@ -43,8 +43,19 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
+class Reply(bytes):
+    """The bytes of a reply, with where the reply pointed: location is the Location header of the response, as
+    the server wrote it, or None. The toolkit never goes there (TK-SBX-004); it only notes it (TK-RUN-010)."""
+    location = None
+
+    def __new__(cls, body, location=None):
+        reply = super().__new__(cls, body)
+        reply.location = location
+        return reply
+
+
 def http(method, url, headers=None, body=None, timeout=15):
-    """(status, reply bytes) of one HTTP exchange; body is a JSON value or None. An error status is an answer,
+    """(status, Reply) of one HTTP exchange; body is a JSON value or None. An error status is an answer,
     not an exception, and so is a redirect, which is never followed. Raises RequestTimeout, or RequestFailed
     when there is no reply that can be read."""
     data = json.dumps(body).encode() if body is not None else None
@@ -56,10 +67,10 @@ def http(method, url, headers=None, body=None, timeout=15):
         # Reading an error reply's body can fail too, so it sits inside the same handling.
         try:
             with _OPENER.open(req, timeout=timeout) as r:
-                return r.status, r.read()
+                return r.status, Reply(r.read(), r.headers.get('Location'))
         except urllib.error.HTTPError as e:
             with e:
-                return e.code, e.read()
+                return e.code, Reply(e.read(), e.headers.get('Location') if e.headers else None)
     except (TimeoutError, socket.timeout) as e:
         raise RequestTimeout(f'{where} exceeded {timeout} s') from e
     except urllib.error.URLError as e:

@@ -291,6 +291,15 @@ def _disclosed(template, data, marker):
     return (not template['writes'] and isinstance(data, list) and bool(data)) or _contains_marker(data, marker)
 
 
+def _response(ops, status, data):
+    """What an actor request was answered with, as its evidence keeps it: the status, the row count of a list,
+    and where the response pointed when it pointed anywhere (〈定義：觀測紀錄〉 來源). The toolkit does not go
+    there (〈定義：測試結果〉 重新導向)."""
+    seen = {'status': status, 'rows': len(data) if isinstance(data, list) else None}
+    location = getattr(ops, 'last_location', None)
+    return {**seen, 'location': location} if location else seen
+
+
 def _denial_case(ops, test, evidence):
     """Run one denial case. Appends evidence; returns (result, checks).
 
@@ -308,7 +317,7 @@ def _denial_case(ops, test, evidence):
         status, data = ops.request(identity, method, path, body, key, prefer, _timeout(test))
         evidence.append(_captured({'channel': 'actor', 'identity_ref': identity, 'api_key_format': key,
                                    'request': {'method': method, 'path': path, 'prefer': prefer},
-                                   'response': {'status': status, 'rows': len(data) if isinstance(data, list) else None}}))
+                                   'response': _response(ops, status, data)}))
         return status, data
 
     def observe(point):
@@ -378,7 +387,7 @@ def _allowed_case(ops, test, evidence):
     rows = data if isinstance(data, list) else None
     evidence.append(_captured({'channel': 'actor', 'identity_ref': test['actor_ref'], 'api_key_format': key,
                                'request': {'method': template['method'], 'path': path},
-                               'response': {'status': status, 'rows': len(rows) if rows is not None else None}}))
+                               'response': _response(ops, status, data)}))
     granted = status == 200 and rows == [{'title': marker}]
     if not granted and (status in BACKEND_UNAVAILABLE or (status == 200 and rows is None)):
         # 〈定義：測試結果〉 允許案例: no answer the contract can judge is an execution error, not a refusal.
@@ -868,6 +877,37 @@ OPERATION_OF_METHOD = {'GET': 'read', 'POST': 'create', 'PATCH': 'update', 'DELE
 # with the format, then the requirement, the scope, the clean-up and the identities.
 CHECK_ORDER = ('template_applies', 'observable', 'requirement_confirmed', 'target_in_scope', 'limits_and_cleanup',
                'identities_and_data')
+
+
+def _in_scope(location, endpoints):
+    """〈定義：觀測紀錄〉 範圍判定: a location on the stack's own origin, under an endpoint the scope lists."""
+    return location.startswith('/') and any(location.startswith(e.rstrip('/') + '/') for e in endpoints)
+
+
+def _observations(state, executions):
+    """〈定義：觀測紀錄〉 (TK-RUN-010): one record for each place a response pointed to that is no endpoint of the
+    scope. A record only records: it adds no test and no execution. In scope it is unverified; out of scope
+    its evidence is kept and nothing is expanded towards it."""
+    scope = state.manifest.get('scope') if isinstance(state.manifest.get('scope'), dict) else {}
+    endpoints = [e for e in scope.get('endpoints') or [] if isinstance(e, str) and e.startswith('/')]
+    seen = {}
+    for ex in executions:
+        for ev in ex.get('evidence') or []:
+            location = (ev.get('response') or {}).get('location')
+            if not location or location.rstrip('/') in {e.rstrip('/') for e in endpoints}:
+                continue  # it points nowhere, or to an endpoint the scope already has
+            seen.setdefault(location, []).append({'execution_id': ex['id'], 'evidence_id': ev['id'], 'channel': ev['channel']})
+    found = []
+    for location, sources in seen.items():
+        inside = _in_scope(location, endpoints)
+        found.append(state.records.new(
+            'observation', kind='route', subject=location, sources=sources,
+            scope='in_scope' if inside else 'out_of_scope', disposition='unverified' if inside else 'held',
+            reason=('a response pointed to a route under an endpoint of the scope that no test of the plan requests; '
+                    'this version has no step that plans a test for it' if inside else
+                    'a response pointed outside the endpoints of the approved scope; the evidence is kept and '
+                    'nothing is sent there')))
+    return found
 
 
 def _threat_templates():
@@ -1723,6 +1763,7 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
         doc['abort'] = abort
     if state.resume:
         doc['resume'] = _resume_report(state, executions)
+    doc['observations'] = _observations(state, executions)
     doc['threats'], doc['conversions'] = _threat_planning(state, inv)
     doc['model_review'] = _model_review(state, inv)
     if doc['model_review']:
