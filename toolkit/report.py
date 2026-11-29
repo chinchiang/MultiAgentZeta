@@ -71,6 +71,7 @@ def _cross_record_problems(doc):
     return (problems + _limit_problems(doc) + _requirement_problems(doc) + _approval_problems(doc)
             + _review_problems(doc) + _environment_problems(doc) + _coverage_problems(doc) + _abort_problems(doc)
             + _resume_problems(doc) + _relaxation_problems(doc) + _threat_problems(doc) + _model_review_problems(doc)
+            + _observation_problems(doc)
             + _package_problems(doc))
 
 
@@ -200,6 +201,33 @@ def _package_problems(doc):
 
 ABORT_STEPS = ('dispatch_stopped', 'credentials_revoked', 'in_flight_ended', 'evidence_kept', 'in_flight_checked',
                'environment_isolated')  # TK-RUN-005
+
+
+def _observation_problems(doc):
+    """〈定義：觀測紀錄〉: every observation rests on evidence of this report that shows it, and every place a
+    response pointed to beyond the scope's endpoints has its observation; an observation is listed once."""
+    if not isinstance(doc, dict) or not isinstance(doc.get('observations'), list):
+        return []
+    shown = {}
+    for e in _list(doc, 'execution_records'):
+        for ev in (e.get('evidence') or []) if isinstance(e, dict) else []:
+            location = (ev.get('response') or {}).get('location') if isinstance(ev, dict) else None
+            if isinstance(location, str):
+                shown.setdefault(location, set()).add((e.get('id'), ev.get('id')))
+    problems = []
+    subjects = [o.get('subject') for o in doc['observations'] if isinstance(o, dict)]
+    problems += [f'observations: {s!r} is listed twice' for s in sorted({str(s) for s in subjects if subjects.count(s) > 1})]
+    for o in doc['observations']:
+        if not isinstance(o, dict) or o.get('kind') != 'route':
+            continue
+        for source in o.get('sources') or []:
+            if isinstance(source, dict) and (source.get('execution_id'), source.get('evidence_id')) not in shown.get(o.get('subject'), set()):
+                problems.append(f'observations: {o.get("subject")!r} names evidence that does not show it')
+    scope = doc.get('scope') if isinstance(doc.get('scope'), dict) else {}
+    endpoints = {str(e).rstrip('/') for e in scope.get('endpoints') or []}
+    missing = sorted(l for l in shown if l.rstrip('/') not in endpoints and l not in subjects)
+    problems += [f'observations: a response pointed to {l!r} and no observation records it' for l in missing]
+    return problems
 
 
 def _model_review_problems(doc):
@@ -766,6 +794,29 @@ def _account(account):
     return f'{_inline(account["login"])}（{_inline(account["id"])}）'
 
 
+OBSERVATION_KIND_LABELS = {'route': '路由', 'data_flow': '資料流', 'precondition': '前置條件'}
+OBSERVATION_SCOPE_LABELS = {'in_scope': '在核准範圍內', 'out_of_scope': '不在核准範圍內'}
+OBSERVATION_DISPOSITION_LABELS = {'unverified': '未驗證', 'held': '保留證據並阻擋擴張'}
+OBSERVATION_CHANNEL_LABELS = {'actor': '行為者', 'observer': '觀測者'}
+
+
+def _observations_section(doc):
+    """〈定義：觀測紀錄〉 (TK-RUN-010): the unverified list. What the run saw beyond its plan, where it saw it,
+    and that nothing was run for it."""
+    found = doc.get('observations') or []
+    lines = ['', '## 未驗證清單（新觀測）', '']
+    if not found:
+        return lines + ['（本次執行沒有觀測到計畫與盤點之外的路由、資料流或前置條件）']
+    lines += [f'- 觀測到 {len(found)} 項計畫與盤點之外的內容。觀測只記錄，不產生新的測試或執行；'
+              '以下各項都沒有驗證，不代表已涵蓋或安全（TK-RUN-010）。', '',
+              '| 種類 | 對象 | 範圍判定 | 處置 | 來源（執行紀錄／證據／通道） | 原因 |', '| :--- | :--- | :--- | :--- | :--- | :--- |']
+    for o in found:
+        sources = '；'.join(f'{_tcode(s["execution_id"])}／{_tcode(s["evidence_id"])}／{OBSERVATION_CHANNEL_LABELS[s["channel"]]}' for s in o['sources'])
+        lines.append(f'| {OBSERVATION_KIND_LABELS[o["kind"]]} | {_tcode(o["subject"])} | {OBSERVATION_SCOPE_LABELS[o["scope"]]} | '
+                     f'{OBSERVATION_DISPOSITION_LABELS[o["disposition"]]} | {sources} | {_cell(o["reason"])} |')
+    return lines
+
+
 REVIEW_OUTCOME_LABELS = {'answered': '已回答', 'refusal': '拒答', 'empty': '空回應', 'truncated': '截斷',
                          'rate_limited': '限流', 'timeout': '逾時', 'unavailable': '端點不可用', 'format_error': '格式錯誤'}
 REVIEW_COVERAGE_LABELS = {'full': '完整審查', 'blocked': '受阻'}
@@ -1259,6 +1310,7 @@ def render_markdown(doc):
     if doc.get('authorization'):
         lines += _authorization_section(doc)
 
+    lines += _observations_section(doc)
     lines += _model_review_section(doc)
     lines += _threats_section(doc)
     lines += _relaxations_section(doc)

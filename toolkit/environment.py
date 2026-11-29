@@ -16,6 +16,7 @@ answers from a test (tests/scripted.py). Tokens and the observer's password neve
 """
 import copy
 import json
+import urllib.parse
 import secrets
 import socket
 from dataclasses import dataclass
@@ -60,6 +61,33 @@ class Aborted(Exception):
 
 def _reject_nonstandard_json_constant(token):
     raise ValueError(f'non-RFC-8259 JSON constant: {token}')
+
+
+LOCATION_LENGTH = 300
+
+
+def pointed_to(location, api_url):
+    """Where a response pointed, as the report keeps it (〈定義：觀測紀錄〉 來源), or None: the path when it is on
+    the stack's own origin, the origin and the path when it is anywhere else. The query, the fragment and any
+    user name or password are left out: they are no part of a route and may hold a secret. What is no URL is
+    None; the text is the application's, so it is cut to a fixed length and kept to printable characters."""
+    if not isinstance(location, str) or not location.strip():
+        return None
+    try:
+        parts = urllib.parse.urlsplit(location.strip())
+        port = parts.port
+    except ValueError:
+        return None
+    path = '/' + parts.path.lstrip('/')
+    home = urllib.parse.urlsplit(api_url)
+    if parts.scheme or parts.netloc:
+        if parts.scheme not in ('http', 'https') or not parts.hostname:
+            return None
+        origin = f'{parts.scheme}://{parts.hostname}' + (f':{port}' if port else '')
+        if (parts.scheme, parts.hostname, port) != (home.scheme, home.hostname, home.port):
+            path = origin + path
+    text = ''.join(c for c in path if c.isprintable() and not c.isspace())
+    return text[:LOCATION_LENGTH] or None
 
 
 def closed_local_url():
@@ -121,7 +149,9 @@ class Operations:
         headers = {'apikey': env.api_keys[api_key], 'Prefer': prefer}
         if identity in env.tokens:
             headers['Authorization'] = 'Bearer ' + env.tokens[identity]['access_token']
+        self.last_location = None
         status, raw = self._transport.http(method, env.api_url + path, headers, body, timeout)
+        self.last_location = pointed_to(getattr(raw, 'location', None), env.api_url)
         if not raw:
             return status, None
         try:

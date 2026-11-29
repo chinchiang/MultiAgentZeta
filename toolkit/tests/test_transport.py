@@ -57,6 +57,13 @@ class RedirectsAreNotFollowed(unittest.TestCase):
                 self.assertEqual((status, raw), (code, b'moved'))
                 self.assertEqual([path for _, path, _ in self.server.seen], [f'/redirect/{code}'])
 
+    def test_the_reply_carries_where_the_redirect_pointed(self):
+        # 〈定義：觀測紀錄〉 來源: the Location is noted, not requested.
+        status, raw = transport.http('GET', f'{self.base}/redirect/302')
+        self.assertEqual((status, raw.location), (302, f'{self.base}/target'))
+        self.assertEqual([path for _, path, _ in self.server.seen], ['/redirect/302'])
+        self.assertIsNone(transport.http('GET', f'{self.base}/target')[1].location)
+
     def test_a_request_that_is_not_redirected_is_answered_as_before(self):
         status, raw = transport.http('GET', f'{self.base}/target', {'apikey': 'KEY'}, None, 5)
         self.assertEqual((status, raw), (200, b'[{"title": "TARGET"}]'))

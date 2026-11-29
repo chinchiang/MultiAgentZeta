@@ -37,6 +37,7 @@
   "source_changes": [],
   "review_record": null,
   "threats": [], "conversions": [], "threat_summary": {"total": 0, "scheduled": 0, "untested": 0, "unsupported": 0},
+  "observations": [],
   "model_review": null,
   "relaxations": [],
   "review_summary": {"pending": 1, "overdue": 0, "approved": 0, "rejected": 0, "evidence_pending": 0},

@@ -11,7 +11,7 @@ import json
 import subprocess
 from dataclasses import dataclass, field
 
-from toolkit import e1, environment
+from toolkit import e1, environment, transport
 
 OBSERVER_ROLE = 'maz_observer'
 OBSERVER_PASSWORD = 'observer-secret'
@@ -26,6 +26,7 @@ class World:
     table, which only the observer can see."""
     rows: dict = field(default_factory=lambda: {'MARK-A-ALICE-PRIVATE': ('alice', 'tenant-a', 'f', 'digest-0')})
     attempt: tuple = (200, [])
+    location: str | None = None  # the Location header of the answer to an actor's attempt
     mutates: bool = False
     observer_error: Exception | None = None  # raised by every observer query (a timeout, a missing tool)
     observer_text: str | None = None  # replaces the table query's output, e.g. text in the wrong shape
@@ -64,7 +65,7 @@ class Transport:
         if w.mutates and method != 'GET':
             w.rows[title] = ('alice', 'tenant-a', 'f', 'digest-changed')
         raw = data if isinstance(data, bytes) else (json.dumps(data).encode() if data is not None else b'')
-        return status, raw
+        return status, transport.Reply(raw, w.location)
 
     def docker_exec(self, container, command, env=None, stdin=None, timeout=60):
         w = self.world
