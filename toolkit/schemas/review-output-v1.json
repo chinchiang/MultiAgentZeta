@@ -39,6 +39,12 @@
                            "symbol": {"type": ["string", "null"], "maxLength": 200},
                            "lines": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 1}}}
           },
+          "path": {"description": "TK-DAT-006: optional. The steps of the program path the model traced to the location, each a place in this commit. A candidate without one, or with one that cannot be followed, is not refused for it.",
+                   "type": "array", "maxItems": 20,
+                   "items": {"type": "object", "additionalProperties": false, "required": ["file", "lines"],
+                             "properties": {"file": {"type": "string", "minLength": 1, "maxLength": 300},
+                                            "symbol": {"type": ["string", "null"], "maxLength": 200},
+                                            "lines": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 1}}}}},
           "requirement_id": {"type": "string", "minLength": 1, "maxLength": 200},
           "preconditions": {"type": "array", "uniqueItems": true,
                             "items": {"enum": ["authenticated", "same_tenant_member", "other_tenant_user", "anonymous", "knows_resource_id"]}},

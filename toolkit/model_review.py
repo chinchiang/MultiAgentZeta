@@ -6,6 +6,7 @@ database global task, one task per inventoried table with its policies (TK-REV-0
 this is the one part the sample can exercise). Entry tasks follow the inventory's entry items; v0.1 extraction
 finds none, so only hand-written inventories have them.
 """
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -145,7 +146,7 @@ def review_task(task, slice_, review_bundle, adapter):
                'prompt': review_bundle['prompt'],
                'checklist': [{k: i[k] for k in ('id', 'look_for', 'requirement', 'root_cause', 'false_positives')} for i in items],
                'output_format': OUTPUT_SCHEMA}
-    answer = adapter.review(request)
+    answer = adapter.review(copy.deepcopy(request))  # the worker gets a copy: nothing it does to it reaches the run
     record = {'task_id': task['id'], 'kind': task['kind'], 'unit': task['unit'], 'slice_digest': slice_['digest'],
               'bundle_version': review_bundle['version'], 'adapter_id': adapter.adapter_id, 'family': adapter.family,
               'outcome': answer.outcome, 'detail': answer.detail or None, 'coverage': BLOCKED, 'item_states': []}
@@ -181,13 +182,41 @@ def _location_problem(location, files):
     return None
 
 
+# TK-DAT-006: what a candidate in the evidence queue still lacks.
+MISSING = ('object_link', 'requirement_link', 'path')
+
+
+def path_state(candidate, files):
+    """'none' (no path was given), 'complete' (every step is in this commit) or 'incomplete'."""
+    steps = candidate.get('path') or []
+    if not steps:
+        return 'none'
+    return 'incomplete' if any(_location_problem(step, files) for step in steps) else 'complete'
+
+
+def evidence_missing(candidate, files, inventory, requirements):
+    """What a well-formed candidate with a valid location still lacks, as [(kind of MISSING, why)] (TK-DAT-006).
+    No path is nothing missing: a complete program path is no condition of any kind of weakness. A path that
+    was given and cannot be followed in this commit is evidence that falls short."""
+    missing = []
+    objects = {i['ref'] for i in inventory['items'] if i['state'] == 'inventoried'}
+    if candidate['object_ref'] not in objects:
+        missing.append(('object_link', f'object {candidate["object_ref"]!r} is not an inventoried entry or object'))
+    if candidate['requirement_id'] not in requirements:
+        missing.append(('requirement_link', f'requirement {candidate["requirement_id"]!r} is not in the confirmation list'))
+    if path_state(candidate, files) == 'incomplete':
+        missing.append(('path', 'the program path it gives cannot be followed in this commit; its location can'))
+    return missing
+
+
 def gate(candidate, task, files, inventory, requirements, checklist):
     """Where a candidate goes (TK-REV-020): ('accepted' | 'needs_evidence' | 'rejected', reason). This is a
     validity gate, not a confidence gate: the claim and the confidence are not read.
 
       rejected        not in the format (including no checklist item, TK-REV-013), a checklist item that does
                       not exist, or a location that is not in this commit
-      needs_evidence  the location exists, and the object or the requirement it names is not one the run knows
+      needs_evidence  the location exists, and the object or the requirement it names is not one the run knows,
+                      or the path it gives cannot be followed (TK-DAT-006: never refused for its path)
       accepted        everything above holds: it enters ThreatIR
     """
     errors = _candidate_errors(candidate)
@@ -199,12 +228,80 @@ def gate(candidate, task, files, inventory, requirements, checklist):
     problem = _location_problem(candidate['location'], files)
     if problem:
         return 'rejected', problem
-    objects = {i['ref'] for i in inventory['items'] if i['state'] == 'inventoried'}
-    if candidate['object_ref'] not in objects:
-        return 'needs_evidence', f'object {candidate["object_ref"]!r} is not an inventoried entry or object'
-    if candidate['requirement_id'] not in requirements:
-        return 'needs_evidence', f'requirement {candidate["requirement_id"]!r} is not in the confirmation list'
+    missing = evidence_missing(candidate, files, inventory, requirements)
+    if missing:
+        return 'needs_evidence', '; '.join(why for _, why in missing)
     return 'accepted', None
+
+
+# --- deduplication (TK-DAT-005) ----------------------------------------------------------------------------------
+
+def group_key(candidate):
+    """What makes two candidates the same one (TK-DAT-005): the requirement, the resource, the root cause, the
+    evidence (the place in the code), and the entry and the permission path they are about (the task's unit and
+    the preconditions, which name the tenant and the role of the actor). The claim, the checklist item and the
+    confidence are not part of it: wording that is alike merges nothing, and wording that differs separates
+    nothing. A root cause that is unknown is not known to be the same as any other, so such a candidate stays
+    alone."""
+    location = candidate['location']
+    key = {'requirement_id': candidate['requirement_id'], 'object_ref': candidate['object_ref'],
+           'root_cause': candidate['root_cause'], 'entry': candidate['task_id'],
+           'location': [location['file'], list(location['lines']), location.get('symbol') or None],
+           'preconditions': sorted(candidate['preconditions'])}
+    if candidate['root_cause'] == 'unknown':
+        key['alone'] = candidate['candidate_id']
+    return key
+
+
+def groups(candidates):
+    """The candidates the gate did not refuse, merged where group_key() is equal. Each group keeps every
+    original candidate and who proposed it (the task, the model family and the review bundle). A group is
+    accepted when any of its candidates is: what one proposer could not show, another did. Sets group_id on
+    each candidate (None on a refused one) and returns the groups in the order of their first candidate."""
+    found = {}
+    for c in candidates:
+        c['group_id'] = None
+        if c['decision'] == 'rejected':
+            continue
+        key = group_key(c)
+        c['group_id'] = 'CG-' + hashlib.sha256(json.dumps(key, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+        group = found.setdefault(c['group_id'], {
+            'group_id': c['group_id'], 'status': 'needs_evidence',
+            **{k: key[k] for k in ('requirement_id', 'object_ref', 'root_cause', 'entry', 'preconditions')},
+            'location': c['location'], 'members': []})
+        group['members'].append({k: c[k] for k in ('candidate_id', 'task_id', 'family', 'bundle_version', 'decision')})
+        if c['decision'] == 'accepted':
+            group['status'] = 'accepted'
+    return list(found.values())
+
+
+def evidence_queue(candidates, found):
+    """TK-DAT-006: the groups no candidate of which passed the gate, with what each still lacks. They are kept,
+    not refused, and are not safe."""
+    by_id = {c['candidate_id']: c for c in candidates}
+    queue = []
+    for group in found:
+        if group['status'] == 'accepted':
+            continue
+        members = [by_id[m['candidate_id']] for m in group['members']]
+        queue.append({'group_id': group['group_id'], 'candidate_ids': [m['candidate_id'] for m in members],
+                      'missing': [kind for kind in MISSING if any(kind in m['missing'] for m in members)],
+                      'reason': members[0]['reason']})
+    return queue
+
+
+# TK-EVD-011: what a review worker may do to the repository. It is handed text, never a path, a handle or a
+# credential. Making a fix pull request is a separate feature that is switched on by itself; this version has none.
+PERMISSIONS = {'repository_write': False, 'merge': False, 'fix_pull_request': 'not_available'}
+READ_ONLY = (None, 'none', 'read')
+
+
+def refuse_write_access(adapter):
+    """TK-EVD-011: an adapter that says it holds more than read access to the repository is not used."""
+    access = getattr(adapter, 'repository_access', None)
+    if access not in READ_ONLY:
+        raise ValueError(f'a review adapter with repository access {access!r} is not accepted: the review model gets '
+                         'no write or merge permission (TK-EVD-011)')
 
 
 def review(inventory, files, requirements, adapter, checklist=None):
@@ -214,9 +311,13 @@ def review(inventory, files, requirements, adapter, checklist=None):
       bundle        the version of the review bundle and the digests of its parts (TK-REV-014)
       adapter, families, limitations   which model family was asked, and what one family cannot give (TK-MOD-013)
       tasks         one record per task (review_task)
+      permissions   what the review worker may do to the repository: nothing (TK-EVD-011)
       candidates    every candidate with where the gate sent it and why (TK-REV-020)
+      groups        the candidates that were not refused, deduplicated; each keeps its originals (TK-DAT-005)
+      evidence_queue  the groups that lack evidence, with what they lack (TK-DAT-006)
       rejected_counts  refusals by model family and bundle version; none is dropped silently
     """
+    refuse_write_access(adapter)
     review_bundle = bundle(adapter, checklist)
     tasks, candidates = [], []
     for task in review_tasks(inventory):
@@ -225,6 +326,9 @@ def review(inventory, files, requirements, adapter, checklist=None):
         for n, candidate in enumerate(raw, 1):
             decision, reason = gate(candidate, task, files, inventory, requirements, review_bundle['checklist'])
             shown = candidate if isinstance(candidate, dict) else {}
+            kept = decision != 'rejected'
+            missing = [kind for kind, _ in evidence_missing(candidate, files, inventory, requirements)] \
+                if decision == 'needs_evidence' else []
             candidates.append({'candidate_id': f'{task["id"]}#{n}', 'task_id': task['id'],
                                'bundle_version': review_bundle['version'], 'family': adapter.family,
                                'decision': decision, 'reason': reason,
@@ -233,14 +337,18 @@ def review(inventory, files, requirements, adapter, checklist=None):
                                'location': shown.get('location') if decision != 'rejected' else None,
                                'preconditions': shown.get('preconditions') if decision != 'rejected' else None,
                                'claim': shown.get('claim') if decision != 'rejected' and isinstance(shown.get('claim'), str) else None,
-                               'confidence': shown.get('confidence') if decision != 'rejected' else None})
+                               'confidence': shown.get('confidence') if decision != 'rejected' else None,
+                               'missing': missing, 'path': path_state(candidate, files) if kept else None})
+    found = groups(candidates)
     rejected = sum(c['decision'] == 'rejected' for c in candidates)
     return {'bundle': {'version': review_bundle['version'], 'parts': review_bundle['parts'],
                        'checklist_id': review_bundle['checklist'].get('checklist_id'),
                        'checklist_version': review_bundle['checklist'].get('version')},
             'adapter': review_bundle['adapter'], 'families': [adapter.family],
             'limitations': list(SINGLE_FAMILY),
-            'tasks': tasks, 'candidates': candidates,
+            'permissions': dict(PERMISSIONS),
+            'tasks': tasks, 'candidates': candidates, 'groups': found,
+            'evidence_queue': evidence_queue(candidates, found),
             'rejected_counts': [{'family': adapter.family, 'bundle_version': review_bundle['version'], 'rejected': rejected}]}
 
 

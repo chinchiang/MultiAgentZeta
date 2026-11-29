@@ -1652,16 +1652,19 @@ def _model_threats(state, reviewed):
     """The candidates that passed the gate, as threats (TK-REV-020). They say they come from the model and carry
     nothing of the extraction; the claim is kept for people and decides nothing (TK-PIJ-002, TK-DAT-007)."""
     out = []
-    for c in (reviewed or {}).get('candidates', []):
-        if c['decision'] != 'accepted':
+    by_id = {c['candidate_id']: c for c in (reviewed or {}).get('candidates', [])}
+    for group in (reviewed or {}).get('groups', []):  # one threat for each deduplicated group (TK-DAT-005)
+        if group['status'] != 'accepted':
             continue
+        c = next(by_id[m['candidate_id']] for m in group['members'] if m['decision'] == 'accepted')
         item = state.listed.items[c['requirement_id']]
         out.append({'threat_id': f'THR-M:{c["candidate_id"]}', 'source': 'model', 'rule': c['bundle_version'],
                     'requirement_id': c['requirement_id'], 'requirement_version': item['version'],
                     'requirement_status': item['status'], 'resource': c['object_ref'], 'operation': None,
                     'weakness': c['root_cause'], 'stride': [], 'entries': [], 'state': 'untested',
                     'reason': MODEL_THREAT_REASON, 'templates': [], 'declarations': [],
-                    'candidate_id': c['candidate_id'], 'checklist_item': c['checklist_item']})
+                    'candidate_id': c['candidate_id'], 'checklist_item': c['checklist_item'],
+                    'group_id': group['group_id'], 'candidate_ids': [m['candidate_id'] for m in group['members']]})
     return out
 
 

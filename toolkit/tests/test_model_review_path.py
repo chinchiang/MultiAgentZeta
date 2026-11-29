@@ -477,7 +477,7 @@ class TheReportIsCheckedAgainstItsModelReview(unittest.TestCase):
 
     def test_a_threat_from_the_model_must_be_an_accepted_candidate_and_carry_no_extracted_entry(self):
         model_threat = lambda d: next(t for t in d['threats'] if t['source'] == 'model')
-        self.refused(lambda d: d['model_review']['candidates'][0].update(decision='rejected', reason='x'), 'not the candidates the gate accepted')
+        self.refused(lambda d: d['model_review']['candidates'][0].update(decision='rejected', reason='x'), 'is accepted exactly when one of its candidates is')
         self.refused(lambda d: model_threat(d).update(entries=['public.documents']), 'no extracted entry')
         self.refused(lambda d: d['threats'][0].update(candidate_id='x'), 'carries model fields')
 
