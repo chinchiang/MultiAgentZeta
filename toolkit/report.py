@@ -1469,14 +1469,15 @@ def render_markdown(doc):
 # --- acceptance record (〈定義：v0.1 驗收〉) ---------------------------------------------------------------------
 
 ACCEPTANCE_RESULT_LABELS = {'passed': '通過', 'not_passed': '未通過', 'not_evaluated': '未評估'}
-ACCEPTANCE_GROUP_LABELS = {'AG-01': '判定可靠性（對照樣本）', 'AG-02': '異常處理（無法判定案例）', 'AG-17': '供應鏈（固定版本、來源與摘要）'}
+ACCEPTANCE_GROUP_LABELS = {'AG-01': '判定可靠性（對照樣本）', 'AG-02': '異常處理（無法判定案例）', 'AG-17': '供應鏈（固定版本、來源與摘要）',
+                           'AG-08': '提示注入防護（平台自身防護）', 'AG-16': '機密處理（平台自身防護）',
+                           'AG-21': '代理工具權限：審查模型沒有儲存庫寫入權限（平台自身防護）'}
 ACCEPTANCE_EXPECTED_LABELS = {'passed': '通過', 'failed': '未通過並列為問題', 'undetermined': '無法判定（不得是通過或未通過）'}
 ACCEPTANCE_KIND_LABELS = {'tool': '執行工具', 'service_image': '服務映像', 'build_image': '建置映像',
                           'python_package': 'Python 套件', 'ci_action': 'CI 動作', 'rule': '規則'}
 ACCEPTANCE_MISSING_LABELS = {'version': '版本', 'source': '來源', 'digest': '摘要', 'change_record': '變更紀錄（測試紀錄與回復方式）'}
 ACCEPTANCE_OPEN_LABELS = {'ground_truth_not_reviewed': '基準答案尚無第二人覆核（TK-VAL-013 要求由獨立證據與覆核確認）'}
-ACCEPTANCE_SCOPE_LABELS = {'platform_protection': '平台自身防護（代理工具權限、機密保護、提示注入防護）',
-                           'other_groups': '其他驗收群組'}
+ACCEPTANCE_SCOPE_LABELS = {'other_groups': '其他驗收群組與其他條文'}
 ACCEPTANCE_RUN_LABELS = {'control': '對照樣本', 'undeterminable': '無法判定案例'}
 
 
@@ -1491,6 +1492,8 @@ def render_acceptance_markdown(record):
              '任一案例不符即該群組未通過，不以比例或平均判定（TK-VAL-004）。',
              '', '## 驗收集合', '',
              f'- **樣本**：{_code(record["set"]["sample"])}，共 {len(record["set"]["runs"])} 次執行、{record["set"]["cases"]} 個案例',
+             f'- **平台自身防護（TK-SCP-005）**：{record["set"]["protection_cases"]} 個案例，由驗收自行執行；'
+             '審查工作者是依手寫腳本回答的替身，不呼叫任何模型，也不需要測試環境',
              '', '| 執行 | 樣本版本 | 類別 | 案例數 | 執行識別碼 | 執行狀態 |', '| :--- | :--- | :--- | ---: | :--- | :--- |']
     for run in record['set']['runs']:
         lines.append(f'| {_code(run["run"])} | {_code(run["sample_version"])} | {ACCEPTANCE_RUN_LABELS[run["kind"]]} | {run["cases"]} | '
@@ -1504,6 +1507,11 @@ def render_acceptance_markdown(record):
             actual = RESULT_LABELS.get(case['actual'], '沒有結果')
             lines.append(f'  - 不符：{_code(case["run"])} 的 {_code(case["test_id"])}，預期{ACCEPTANCE_EXPECTED_LABELS[case["expected"]]}，'
                          f'實際{actual}' + (f'（{_inline(case["note"])}）' if case['note'] else ''))
+        if 'checks' in group:
+            lines.append('  - 案例：' + '、'.join(f'{_code(c["case_id"])}（{_code(c["requirement"])}）' for c in group['checks']))
+        for case in group.get('unmet_checks', []):
+            lines.append(f'  - 不符：{_code(case["case_id"])}（{_code(case["requirement"])}）'
+                         + (f'：{_inline(case["note"])}' if case['note'] else ''))
         for gap in group.get('gaps', []):
             lines.append(f'  - 缺口：{ACCEPTANCE_KIND_LABELS[gap["kind"]]} {_code(gap["component"])} 沒有'
                          + '、'.join(ACCEPTANCE_MISSING_LABELS[m] for m in gap['missing']))
@@ -1517,6 +1525,8 @@ def render_acceptance_markdown(record):
               f'- **標註者**：{_inline(truth["labelled_by"])}，{_code(truth["labelled_at"])}',
               '- **覆核者**：' + (f'{_inline(truth["reviewed_by"])}，{_code(truth["reviewed_at"])}' if truth['reviewed_by'] else '（尚無）'),
               '- **使用的模型輸出**：無',
+              '- **本次評估看過輸出的模型**：' + '、'.join(f'{_code(m["adapter_id"])}（家族 {_code(m["family"])}）' for m in truth['evaluated_models'])
+              + '。它們的輸出是受評對象，沒有任何一項用來標註基準答案',
               '', '## 固定的元件（TK-SUP-002）', '', '| 種類 | 元件 | 版本 | 來源 | 摘要 |', '| :--- | :--- | :--- | :--- | :--- |']
     for c in record['components']:
         cells = [_code(c[f]) if c[f] else '（未固定）' for f in ('component', 'version', 'source', 'digest')]

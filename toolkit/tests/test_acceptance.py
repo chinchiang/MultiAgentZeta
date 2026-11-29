@@ -21,13 +21,15 @@ DENIED, LEAKED = (403, []), (200, [{'title': 'MARK-A-ALICE-PRIVATE', 'body': 'b'
 SOURCE = {'method': 'read from the migrations by hand', 'evidence': 'samples/x/migrations/*.sql',
           'labelled_by': 'sample-maintainer', 'labelled_at': '2026-11-29', 'reviewed_by': None, 'reviewed_at': None,
           'model_outputs': []}
+PROTECTED = {'case_id': 'PERM-write-adapter-refused', 'group': 'AG-21', 'requirement': 'TK-EVD-011', 'expected': 'holds',
+             'basis': 'TK-EVD-011: no write permission by default'}
 PINNED = [{'component': 'tool-a', 'kind': 'tool', 'version': '1.0', 'source': 'https://example.test/a', 'digest': 'sha256:' + 'a' * 64}]
 CHANGES = [{'date': '2026-11-28', 'components': ['tool-a'], 'test_record': 'CI run 1', 'rollback': 'revert the commit'}]
 
 
 def truth(**runs):
     """A ground truth: each run is (kind, {test_id: expected})."""
-    return {'sample': 'samples/x', 'source': dict(SOURCE),
+    return {'sample': 'samples/x', 'source': dict(SOURCE), 'protection': [dict(PROTECTED)],
             'runs': [{'run': name, 'sample_version': name, 'kind': kind,
                       'cases': [{'test_id': t, 'expected': e, 'basis': 'the policy says so'} for t, e in expected.items()]}
                      for name, (kind, expected) in runs.items()]}
@@ -217,8 +219,9 @@ class CriticalCases(unittest.TestCase):
 
     def test_what_is_not_evaluated_and_what_is_still_open_are_named(self):
         record = self.evaluate(truth(fixed=('control', {'R1': 'passed'})), {'fixed': refused()})
-        self.assertEqual([n['scope'] for n in record['not_evaluated']], ['platform_protection', 'other_groups'])
-        self.assertEqual(record['not_evaluated'][0]['requirement'], 'TK-SCP-005')
+        # #97: the platform's own protection is evaluated now, so it is no longer listed here
+        self.assertEqual([n['scope'] for n in record['not_evaluated']], ['other_groups'])
+        self.assertNotIn('TK-SCP-005', json.dumps(record['not_evaluated']))
         self.assertEqual(record['open_items'], ['ground_truth_not_reviewed'])
         doc = truth(fixed=('control', {'R1': 'passed'}))
         doc['source'].update(reviewed_by='second-reader', reviewed_at='2026-11-30')
@@ -328,7 +331,9 @@ class TheRecordAsMarkdown(unittest.TestCase):
         self.assertIn('- **覆核者**：（尚無）', md)
         self.assertIn('- **使用的模型輸出**：無', md)
         self.assertIn('- 基準答案尚無第二人覆核', md)
-        self.assertIn('- **平台自身防護（代理工具權限、機密保護、提示注入防護）**（TK-SCP-005）', md)
+        self.assertIn('- **平台自身防護（TK-SCP-005）**：1 個案例，由驗收自行執行', md)
+        self.assertIn('### AG-21 代理工具權限：審查模型沒有儲存庫寫入權限（平台自身防護）：通過', md)
+        self.assertNotIn('平台自身防護', md.split('## 本紀錄未評估的範圍', 1)[1])
 
     def test_text_of_the_ground_truth_cannot_break_out_of_the_markdown(self):
         doc = truth(fixed=('control', {'R1': 'passed'}))
@@ -473,6 +478,149 @@ class AcceptanceEnv(unittest.TestCase):
     def test_the_set_is_seven_runs_of_the_sample(self):
         self.assertEqual((len(self.record['set']['runs']), self.record['set']['cases']), (7, 71))
         self.assertEqual([r['problem'] for r in self.record['set']['runs']], [None] * 7)
+
+
+
+def always(met, note=None):
+    return lambda: (met, note)
+
+
+def protected(*specs):
+    """A ground truth of one passing run whose protection cases are these: (case_id, group, requirement)."""
+    doc = truth(fixed=('control', {'R1': 'passed', 'R2': 'passed'}))
+    doc['protection'] = [{'case_id': c, 'group': g, 'requirement': r, 'expected': 'holds', 'basis': 'the requirement says so'}
+                         for c, g, r in specs]
+    return doc
+
+
+class ThePlatformsOwnProtection(unittest.TestCase):
+    """#97; TK-SCP-005, TK-VAL-004: agent tool permission, secret handling and prompt-injection protection are
+    part of the acceptance, each case in its group, and one unmet case fails its group."""
+    SPECS = (('P1', 'AG-21', 'TK-EVD-011'), ('S1', 'AG-16', 'TK-SEC-001'), ('S2', 'AG-16', 'TK-SEC-002'), ('I1', 'AG-08', 'TK-PIJ-002'))
+
+    def evaluate(self, checks, doc=None):
+        return acceptance.evaluate(doc or protected(*self.SPECS), {'fixed': refused()}, PINNED, CHANGES,
+                                   now='2026-11-29T00:00:00Z', checks=checks)
+
+    def checks(self, **unmet):
+        return {c: (g, r, always(c not in unmet, unmet.get(c))) for c, g, r in self.SPECS}
+
+    def test_every_case_is_counted_in_its_group(self):
+        record = self.evaluate(self.checks())
+        got = groups(record)
+        self.assertEqual({g: (got[g]['cases'], got[g]['met'], got[g]['result']) for g in ('AG-08', 'AG-16', 'AG-21')},
+                         {'AG-08': (1, 1, 'passed'), 'AG-16': (2, 2, 'passed'), 'AG-21': (1, 1, 'passed')})
+        self.assertEqual(record['set']['protection_cases'], 4)
+        self.assertEqual(record['result'], 'passed')
+        self.assertEqual([c['case_id'] for c in got['AG-16']['checks']], ['S1', 'S2'])
+
+    def test_one_unmet_case_fails_its_group_whatever_the_others_did(self):
+        record = self.evaluate(self.checks(S2='the slice was sent in the clear'))
+        got = groups(record)
+        self.assertEqual((got['AG-16']['result'], got['AG-16']['cases'], got['AG-16']['met']), ('not_passed', 2, 1))
+        self.assertEqual(got['AG-16']['unmet_checks'], [{'case_id': 'S2', 'requirement': 'TK-SEC-002', 'note': 'the slice was sent in the clear'}])
+        self.assertEqual((got['AG-08']['result'], got['AG-21']['result'], got['AG-01']['result']), ('passed', 'passed', 'passed'))
+        self.assertEqual(record['result'], 'not_passed')
+        md = report.render_acceptance_markdown(record)
+        self.assertIn('### AG-16 機密處理（平台自身防護）：未通過', md)
+        self.assertIn('  - 不符：`S2`（`TK-SEC-002`）：the slice was sent in the clear', md)
+        self.assertIn('- **案例數**：2 個，其中 1 個符合', md)
+
+    def test_the_record_counts_cases_and_has_no_ratio(self):
+        record = self.evaluate(self.checks(S2='x'))
+        for group in record['groups']:
+            self.assertFalse({'ratio', 'rate', 'score', 'percent', 'average'} & set(group))
+        self.assertNotRegex(report.render_acceptance_markdown(record), r'\d+(\.\d+)?\s*%')
+
+    def test_a_case_without_a_check_or_whose_check_fails_to_run_is_not_met(self):
+        def broken():
+            raise RuntimeError('fixture missing')
+        checks = {**self.checks(), 'I1': ('AG-08', 'TK-PIJ-002', broken)}
+        del checks['P1']
+        got = groups(self.evaluate(checks))
+        self.assertEqual(got['AG-21']['unmet_checks'][0]['note'], 'no check of this name exists')
+        self.assertIn('did not complete: RuntimeError', got['AG-08']['unmet_checks'][0]['note'])
+
+    def test_a_case_cannot_be_counted_under_another_group_than_its_check(self):
+        doc = protected(('P1', 'AG-08', 'TK-PIJ-001'), *self.SPECS[1:])
+        got = groups(self.evaluate(self.checks(), doc))
+        self.assertEqual(got['AG-08']['result'], 'not_passed')
+        self.assertIn('not for TK-PIJ-001 in AG-08', got['AG-08']['unmet_checks'][0]['note'])
+
+    def test_a_ground_truth_without_the_cases_or_with_a_malformed_one_is_refused(self):
+        doc = protected(*self.SPECS)
+        for change, expected in ((lambda d: d.pop('protection'), 'TK-SCP-005'), (lambda d: d.update(protection=[]), 'TK-SCP-005'),
+                                 (lambda d: d['protection'][0].update(group='AG-01'), 'group must be one of'),
+                                 (lambda d: d['protection'][0].update(expected='passed'), 'expected must be'),
+                                 (lambda d: d['protection'][0].pop('basis'), 'non-empty texts'),
+                                 (lambda d: d['protection'].append(dict(d['protection'][0])), 'listed twice')):
+            bad = copy.deepcopy(doc)
+            change(bad)
+            self.assertTrue(any(expected in p for p in acceptance.ground_truth_problems(bad)), acceptance.ground_truth_problems(bad))
+
+    def test_the_ground_truth_holds_no_output_of_the_evaluated_model(self):
+        # #97 驗收 4, TK-VAL-013: with a model in the evaluation, the source record still has none of its output
+        record = self.evaluate(self.checks())
+        self.assertEqual(record['ground_truth']['model_outputs'], [])
+        self.assertEqual(record['ground_truth']['evaluated_models'], [{'adapter_id': 'replay-v1', 'family': 'replay'}])
+        doc = protected(*self.SPECS)
+        doc['protection'][0]['model_output'] = 'the model said this holds'
+        self.assertTrue(any('TK-VAL-013' in p for p in acceptance.ground_truth_problems(doc)))
+        for field in ('labelled_by', 'reviewed_by'):
+            doc = protected(*self.SPECS)
+            doc['source'].update({field: 'replay-v1', 'reviewed_at': '2026-11-30'})
+            self.assertTrue(any('does not label its own ground truth' in p for p in acceptance.ground_truth_problems(doc)))
+        self.assertIn('沒有任何一項用來標註基準答案', report.render_acceptance_markdown(record))
+
+    def test_a_model_of_an_evaluated_report_is_named_too(self):
+        from toolkit.tests.test_model_review_path import recorded, scan_with
+        rep, _ = scan_with(recorded(), m=cases(('READ-other-tenant', 'R1', {}), ('READ-other-tenant', 'R2', {})))
+        record = acceptance.evaluate(protected(*self.SPECS), {'fixed': rep}, PINNED, CHANGES, checks=self.checks())
+        self.assertEqual(record['ground_truth']['evaluated_models'], [{'adapter_id': 'replay-v1', 'family': 'replay'}])
+        self.assertEqual(record['ground_truth']['model_outputs'], [])
+
+
+class TheRepositorysOwnCases(unittest.TestCase):
+    """The cases of samples/object-authz/ground-truth.json, run for real (no Docker, no model)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.truth = json.loads(GROUND_TRUTH.read_text(encoding='utf-8'))
+        cls.cases = acceptance._protection(cls.truth, None)
+
+    def test_the_set_has_cases_for_permission_secrets_and_injection_in_their_groups(self):
+        # #97 驗收 1
+        by_group = {}
+        for case in self.truth['protection']:
+            by_group.setdefault(case['group'], []).append(case['requirement'])
+        self.assertEqual(sorted(by_group), ['AG-08', 'AG-16', 'AG-21'])
+        self.assertEqual(set(by_group['AG-21']), {'TK-EVD-011'})
+        self.assertTrue({'TK-SEC-001', 'TK-SEC-002', 'TK-SEC-004', 'TK-SEC-005', 'TK-SEC-011'} <= set(by_group['AG-16']))
+        self.assertTrue({'TK-PIJ-001', 'TK-PIJ-002', 'TK-ARC-001', 'TK-DAT-004'} <= set(by_group['AG-08']))
+
+    def test_every_case_of_the_repository_holds(self):
+        self.assertEqual([(c['case_id'], c['note']) for c in self.cases if not c['met']], [])
+        self.assertEqual(len(self.cases), 14)
+
+    def test_every_check_is_a_case_of_the_ground_truth_and_the_other_way_round(self):
+        from toolkit import protection
+        self.assertEqual(sorted(c['case_id'] for c in self.truth['protection']), sorted(protection.CASES))
+        for case in self.truth['protection']:
+            self.assertEqual(protection.CASES[case['case_id']][:2], (case['group'], case['requirement']))
+
+    def test_the_ground_truth_is_usable_and_names_no_model_output(self):
+        self.assertEqual(acceptance.ground_truth_problems(self.truth), [])
+        self.assertEqual(self.truth['source']['model_outputs'], [])
+
+    def test_a_protection_that_is_taken_away_fails_its_case(self):
+        # the check is no tautology: without the masking, the planted secret is sent and the case is unmet
+        from unittest import mock
+        from toolkit import protection, secrets_scan
+        with mock.patch.object(secrets_scan.Scanner, 'mask', lambda self, text: (text, [])), \
+                mock.patch.object(secrets_scan.Scanner, 'scan', lambda self, text: []):
+            self.assertEqual(protection.run('SEC-planted-secret-not-sent')[0], False)
+        with mock.patch.object(protection.model_review, 'refuse_write_access', lambda adapter: None):
+            self.assertEqual(protection.run('PERM-write-adapter-refused')[0], False)
 
 
 if __name__ == '__main__':
