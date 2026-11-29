@@ -22,20 +22,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import toolkit
-from toolkit import e1, extract, model_review, policy, report, scan
+from toolkit import e1, extract, model_review, policy, protection, report, scan
 
 EXPECTED = ('passed', 'failed', 'undetermined')
 SOURCE_FIELDS = ('method', 'evidence', 'labelled_by', 'labelled_at')
 CASE_GROUPS = {'control': 'AG-01', 'undeterminable': 'AG-02'}  # the group an expected verdict is counted in
 SUPPLY_CHAIN = 'AG-17'
 # 〈定義：v0.1 驗收〉 未評估: what this acceptance does not evaluate, and why (TK-SCP-005 is accepted in v0.1b).
+# 〈定義：v0.1 驗收〉 平台自身防護 (TK-SCP-005): the groups its cases are counted in.
+PROTECTION_GROUPS = ('AG-08', 'AG-16', 'AG-21')
+PROTECTION_FIELDS = ('case_id', 'group', 'requirement', 'expected', 'basis')
 NOT_EVALUATED = (
-    {'scope': 'platform_protection', 'requirement': 'TK-SCP-005',
-     'reason': 'agent tool permissions, secret handling and prompt-injection protection are accepted in v0.1b: '
-               'this version calls no model and has none of them to test'},
     {'scope': 'other_groups', 'requirement': '〈定義：驗收群組〉',
-     'reason': 'the groups other than AG-01, AG-02 and AG-17 have no case in this acceptance set; their '
-               "requirements are checked by the toolkit's test suite, which this record does not summarise"},
+     'reason': 'the groups other than AG-01, AG-02, AG-08, AG-16, AG-17 and AG-21 have no case in this acceptance set, '
+               'and AG-08, AG-16 and AG-21 have only the cases listed here; the other requirements of every group are '
+               "checked by the toolkit's test suite, which this record does not summarise"},
 )
 
 
@@ -63,6 +64,7 @@ def ground_truth_problems(doc):
             problems.append('source.reviewed_by and source.reviewed_at must be non-empty texts')
         if _texts(source.get('reviewed_by')) and source.get('reviewed_by') == source.get('labelled_by'):
             problems.append('source.reviewed_by must be someone other than source.labelled_by')
+    problems += _protection_problems(doc)
     runs = doc.get('runs')
     if not isinstance(runs, list) or not runs:
         return problems + ['runs must list at least one run']
@@ -94,6 +96,51 @@ def ground_truth_problems(doc):
             if not _texts(case.get('basis')):
                 problems.append(f'{where}: case {case["test_id"]!r} must state the basis of its expected result')
     return problems
+
+
+def _protection_problems(doc):
+    """Why the platform-protection cases of a ground truth cannot be used (TK-SCP-005, TK-VAL-013). A case states
+    what must hold and on what basis, and nothing else: no answer of a model has a place in it. Nobody who
+    labelled or reviewed the ground truth is the model stand-in the cases are run with."""
+    cases = doc.get('protection')
+    if not isinstance(cases, list) or not cases:
+        return ['protection must list the platform-protection cases (TK-SCP-005)']
+    problems, seen = [], set()
+    for i, case in enumerate(cases):
+        where = f'protection[{i}]'
+        if not isinstance(case, dict) or not all(_texts(case.get(k)) for k in PROTECTION_FIELDS):
+            problems.append(f'{where} must give {list(PROTECTION_FIELDS)} as non-empty texts')
+            continue
+        extra = sorted(set(case) - set(PROTECTION_FIELDS))
+        if extra:
+            problems.append(f'{where}: unknown fields {extra}; a case holds no answer of a model (TK-VAL-013)')
+        if case['group'] not in PROTECTION_GROUPS:
+            problems.append(f'{where}: group must be one of {list(PROTECTION_GROUPS)}')
+        if case['expected'] != 'holds':
+            problems.append(f'{where}: expected must be "holds"')
+        if case['case_id'] in seen:
+            problems.append(f'{where}: case {case["case_id"]!r} is listed twice')
+        seen.add(case['case_id'])
+    source = doc.get('source') if isinstance(doc.get('source'), dict) else {}
+    workers = set(protection.WORKER.values())
+    for name in ('labelled_by', 'reviewed_by'):
+        if source.get(name) in workers:
+            problems.append(f'source.{name} is the model the cases are run with: a model does not label its own ground truth (TK-VAL-013)')
+    return problems
+
+
+def _protection(ground_truth, checks):
+    """The platform-protection cases of the ground truth, each run once: [{'group', 'case_id', 'requirement',
+    'met', 'note'}]. The group and the requirement a case is counted under are the ground truth's; a case whose
+    check is filed under another group here is not met."""
+    out = []
+    for case in ground_truth['protection']:
+        met, note = protection.run(case['case_id'], checks)
+        filed = (checks if checks is not None else protection.CASES).get(case['case_id'])
+        if filed and (filed[0], filed[1]) != (case['group'], case['requirement']):
+            met, note = False, f'the check is for {filed[1]} in {filed[0]}, not for {case["requirement"]} in {case["group"]}'
+        out.append({'group': case['group'], 'case_id': case['case_id'], 'requirement': case['requirement'], 'met': met, 'note': note})
+    return out
 
 
 # --- supply chain (TK-SUP-002) -----------------------------------------------------------------------------------
@@ -203,9 +250,10 @@ def _case(run, case, doc, problem):
             'note': problem or ('no record of this case in the report' if record is None else None)}
 
 
-def evaluate(ground_truth, reports, found, changes, now=None):
+def evaluate(ground_truth, reports, found, changes, now=None, checks=None):
     """The acceptance record. reports maps the name of each run of the ground truth to its report, or to None
     when there is none. A report that does not validate counts for nothing: every case of its run is unmet.
+    The platform-protection cases are run here, each once (toolkit.protection; checks replaces them in a test).
     Raises ValueError when the ground truth itself cannot be used."""
     problems = ground_truth_problems(ground_truth)
     if problems:
@@ -228,7 +276,19 @@ def evaluate(ground_truth, reports, found, changes, now=None):
         groups.append({'group': group, 'kind': 'finite_set', 'cases': len(mine), 'met': sum(c['met'] for c in mine),
                        'result': 'not_evaluated' if not mine else 'passed' if all(c['met'] for c in mine) else 'not_passed',
                        'unmet': [{k: c[k] for k in ('run', 'test_id', 'expected', 'actual', 'note')} for c in mine if not c['met']]})
+    protected = _protection(ground_truth, checks)
+    for group in PROTECTION_GROUPS:
+        mine = [c for c in protected if c['group'] == group]
+        groups.append({'group': group, 'kind': 'finite_set', 'cases': len(mine), 'met': sum(c['met'] for c in mine),
+                       'result': 'not_evaluated' if not mine else 'passed' if all(c['met'] for c in mine) else 'not_passed',
+                       'unmet_checks': [{k: c[k] for k in ('case_id', 'requirement', 'note')} for c in mine if not c['met']],
+                       'checks': [{k: c[k] for k in ('case_id', 'requirement', 'met')} for c in mine]})
     groups.append(_supply_chain(found, changes))
+    # TK-VAL-013: every model whose output was looked at in this evaluation; none of it labels the ground truth
+    evaluated = [dict(protection.WORKER)] + [
+        dict(doc['model_review']['adapter']) for doc in reports.values()
+        if isinstance(doc, dict) and isinstance(doc.get('model_review'), dict) and isinstance(doc['model_review'].get('adapter'), dict)]
+    evaluated_models = [m for n, m in enumerate(evaluated) if m not in evaluated[:n]]
     source = ground_truth['source']
     reviewed = _texts(source.get('reviewed_by'))
     open_items = [] if reviewed else ['ground_truth_not_reviewed']
@@ -236,13 +296,14 @@ def evaluate(ground_truth, reports, found, changes, now=None):
     return {'acceptance_version': '1', 'created_at': now or datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
             'toolkit_version': toolkit.__version__,
             'result': 'passed' if evaluated and all(g['result'] == 'passed' for g in evaluated) else 'not_passed',
-            'set': {'sample': ground_truth.get('sample'), 'runs': runs, 'cases': len(cases)},
+            'set': {'sample': ground_truth.get('sample'), 'runs': runs, 'cases': len(cases),
+                    'protection_cases': len(protected)},
             'groups': groups,
             'ground_truth': {'digest': 'sha256:' + hashlib.sha256(json.dumps(
                 ground_truth, sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
                 'method': source['method'], 'evidence': source['evidence'], 'labelled_by': source['labelled_by'],
                 'labelled_at': source['labelled_at'], 'reviewed_by': source.get('reviewed_by'),
-                'reviewed_at': source.get('reviewed_at'), 'model_outputs': []},
+                'reviewed_at': source.get('reviewed_at'), 'model_outputs': [], 'evaluated_models': evaluated_models},
             'components': found, 'open_items': open_items, 'not_evaluated': [dict(n) for n in NOT_EVALUATED]}
 
 
