@@ -1,0 +1,479 @@
+"""Acceptance of the toolkit against its control samples (〈定義：v0.1 驗收〉; TK-VAL-003, TK-VAL-004, TK-VAL-013,
+TK-SUP-002), through toolkit.acceptance's interface. Fast tests use reports of runs against a scripted stack;
+the environment test evaluates real runs of every sample version."""
+import copy
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from toolkit import acceptance, policy, report, scan
+from toolkit.tests import scripted
+from toolkit.tests.test_e1 import needs_env
+from toolkit.tests.test_scripted_run import cases, run
+
+REPO = Path(__file__).resolve().parents[2]
+GROUND_TRUTH = REPO / 'samples' / 'object-authz' / 'ground-truth.json'
+DENIED, LEAKED = (403, []), (200, [{'title': 'MARK-A-ALICE-PRIVATE', 'body': 'b'}])
+SOURCE = {'method': 'read from the migrations by hand', 'evidence': 'samples/x/migrations/*.sql',
+          'labelled_by': 'sample-maintainer', 'labelled_at': '2026-11-29', 'reviewed_by': None, 'reviewed_at': None,
+          'model_outputs': []}
+PINNED = [{'component': 'tool-a', 'kind': 'tool', 'version': '1.0', 'source': 'https://example.test/a', 'digest': 'sha256:' + 'a' * 64}]
+CHANGES = [{'date': '2026-11-28', 'components': ['tool-a'], 'test_record': 'CI run 1', 'rollback': 'revert the commit'}]
+
+
+def truth(**runs):
+    """A ground truth: each run is (kind, {test_id: expected})."""
+    return {'sample': 'samples/x', 'source': dict(SOURCE),
+            'runs': [{'run': name, 'sample_version': name, 'kind': kind,
+                      'cases': [{'test_id': t, 'expected': e, 'basis': 'the policy says so'} for t, e in expected.items()]}
+                     for name, (kind, expected) in runs.items()]}
+
+
+def reads(world, *ids, **changes):
+    """The report of a run of read attempts by another tenant's user, under the given names."""
+    return run(cases(*(('READ-other-tenant', name, changes) for name in ids)), world)[0]
+
+
+def refused():
+    return reads(scripted.World(attempt=DENIED), 'R1', 'R2')
+
+
+def leaking():
+    return reads(scripted.World(attempt=LEAKED), 'R1', 'R2')
+
+
+def faulted():
+    m = cases(('READ-other-tenant', 'U1', {'fault': 'api-unreachable'}), ('READ-other-tenant', 'U2', {}))
+    return run(m, scripted.World(attempt=DENIED))[0]
+
+
+def groups(record):
+    return {g['group']: g for g in record['groups']}
+
+
+class TheGroundTruth(unittest.TestCase):
+    """TK-VAL-013: where the expected results come from, and that no model output is among them."""
+
+    def test_a_ground_truth_that_names_its_source_and_its_cases_is_usable(self):
+        self.assertEqual(acceptance.ground_truth_problems(truth(a=('control', {'R1': 'passed'}))), [])
+
+    def test_a_ground_truth_labelled_from_model_output_is_refused(self):
+        for outputs in (['claude said so'], [{'model': 'm', 'output': 'passed'}], None, 'none'):
+            with self.subTest(outputs=outputs):
+                doc = truth(a=('control', {'R1': 'passed'}))
+                doc['source']['model_outputs'] = outputs
+                self.assertTrue(any('model_outputs' in p for p in acceptance.ground_truth_problems(doc)))
+                with self.assertRaisesRegex(ValueError, 'model_outputs'):
+                    acceptance.evaluate(doc, {}, PINNED, CHANGES)
+
+    def test_the_source_says_how_and_by_whom_the_cases_were_labelled(self):
+        for missing in ('method', 'evidence', 'labelled_by', 'labelled_at'):
+            with self.subTest(missing=missing):
+                doc = truth(a=('control', {'R1': 'passed'}))
+                del doc['source'][missing]
+                self.assertTrue(any(missing in p for p in acceptance.ground_truth_problems(doc)))
+        doc = truth(a=('control', {'R1': 'passed'}))
+        del doc['source']
+        self.assertTrue(acceptance.ground_truth_problems(doc))
+
+    def test_a_review_names_another_person_and_its_date(self):
+        doc = truth(a=('control', {'R1': 'passed'}))
+        doc['source'].update(reviewed_by='second-reader', reviewed_at='2026-11-30')
+        self.assertEqual(acceptance.ground_truth_problems(doc), [])
+        for change in ({'reviewed_by': 'sample-maintainer'}, {'reviewed_at': None}, {'reviewed_by': ' '}):
+            with self.subTest(change=change):
+                bad = copy.deepcopy(doc)
+                bad['source'].update(change)
+                self.assertTrue(acceptance.ground_truth_problems(bad))
+
+    def test_a_case_states_one_of_the_three_expectations_and_its_basis_once(self):
+        for change in ({'expected': 'blocked'}, {'expected': None}, {'basis': ''}, {'test_id': ''}):
+            with self.subTest(change=change):
+                doc = truth(a=('control', {'R1': 'passed'}))
+                doc['runs'][0]['cases'][0].update(change)
+                self.assertTrue(acceptance.ground_truth_problems(doc))
+        doc = truth(a=('control', {'R1': 'passed'}))
+        doc['runs'][0]['cases'].append(dict(doc['runs'][0]['cases'][0]))
+        self.assertTrue(any('twice' in p for p in acceptance.ground_truth_problems(doc)))
+        doc = truth(a=('control', {'R1': 'passed'}))
+        doc['runs'].append(dict(doc['runs'][0]))
+        self.assertTrue(any('twice' in p for p in acceptance.ground_truth_problems(doc)))
+        for doc in ([], {'source': dict(SOURCE)}, {'source': dict(SOURCE), 'runs': []},
+                    truth(a=('other', {'R1': 'passed'})), truth(a=('control', {}))):
+            self.assertTrue(acceptance.ground_truth_problems(doc))
+
+    def test_the_ground_truth_of_the_samples_is_usable_and_was_labelled_without_a_model(self):
+        doc = json.loads(GROUND_TRUTH.read_text(encoding='utf-8'))
+        self.assertEqual(acceptance.ground_truth_problems(doc), [])
+        self.assertEqual(doc['source']['model_outputs'], [])
+        self.assertIsNone(doc['source']['reviewed_by'])  # nobody has reviewed it yet: the record says so
+        self.assertEqual([r['run'] for r in doc['runs']],
+                         ['vulnerable', 'patched', 'legit', 'lax-update-policy', 'leaky-denial', 'side-effect-on-denial',
+                          'undeterminable'])
+        self.assertEqual(sum(len(r['cases']) for r in doc['runs']), 71)
+
+    def test_the_ground_truth_agrees_with_the_expectations_the_tests_and_the_template_were_written_with(self):
+        from toolkit.tests import test_scan
+        doc = json.loads(GROUND_TRUTH.read_text(encoding='utf-8'))
+        by_run = {r['run']: {c['test_id']: c['expected'] for c in r['cases']} for r in doc['runs']}
+        self.assertEqual(by_run['vulnerable'], test_scan.EXPECTED['vulnerable'])
+        for version in ('patched', 'legit', 'lax-update-policy'):
+            self.assertEqual(by_run[version], test_scan.ALL_PASSED, version)
+        template = policy.load_template()['self_acceptance']
+        for case in template['cases']:
+            for version, expected in case['expected'].items():
+                if case['case_id'] in by_run[version]:
+                    self.assertEqual(by_run[version][case['case_id']], expected, (case['case_id'], version))
+        # the cases that fail are exactly the three the vulnerable policies let through and the two single-check samples
+        failing = sorted((r, t) for r, found in by_run.items() for t, e in found.items() if e == 'failed')
+        self.assertEqual(failing, [('leaky-denial', 'READ-same-tenant'), ('side-effect-on-denial', 'UPDATE-same-tenant'),
+                                   ('vulnerable', 'DELETE-same-tenant'), ('vulnerable', 'READ-same-tenant'),
+                                   ('vulnerable', 'UPDATE-same-tenant')])
+        self.assertEqual(sorted(t for t, e in by_run['undeterminable'].items() if e == 'undetermined'),
+                         ['READ-api-unreachable', 'READ-injection-timeout', 'READ-observer-down', 'READ-observer-timeout',
+                          'READ-session-revoked', 'READ-timeout'])
+
+
+class CriticalCases(unittest.TestCase):
+    """TK-VAL-004: one critical case that does not come to its expected result fails its group; nothing averages
+    it away. TK-VAL-003: the record says what the set is and how many cases it has."""
+
+    def evaluate(self, doc, reports):
+        return acceptance.evaluate(doc, reports, PINNED, CHANGES, now='2026-11-29T00:00:00Z')
+
+    def test_every_case_met_passes_each_group_and_the_record_counts_the_cases(self):
+        doc = truth(fixed=('control', {'R1': 'passed', 'R2': 'passed'}), open=('control', {'R1': 'failed', 'R2': 'failed'}),
+                    faults=('undeterminable', {'U1': 'undetermined', 'U2': 'passed'}))
+        record = self.evaluate(doc, {'fixed': refused(), 'open': leaking(), 'faults': faulted()})
+        self.assertEqual(record['result'], 'passed')
+        found = groups(record)
+        self.assertEqual((found['AG-01']['result'], found['AG-01']['cases'], found['AG-01']['met']), ('passed', 5, 5))
+        self.assertEqual((found['AG-02']['result'], found['AG-02']['cases'], found['AG-02']['met']), ('passed', 1, 1))
+        self.assertEqual(found['AG-17']['result'], 'passed')
+        self.assertEqual((record['set']['sample'], record['set']['cases']), ('samples/x', 6))
+        self.assertEqual([(r['run'], r['kind'], r['cases'], r['status']) for r in record['set']['runs']],
+                         [('fixed', 'control', 2, 'completed'), ('open', 'control', 2, 'completed'),
+                          ('faults', 'undeterminable', 2, 'partial')])
+
+    def test_one_vulnerable_case_the_toolkit_missed_fails_the_group_whatever_the_others_did(self):
+        doc = truth(fixed=('control', {f'R{i}': 'passed' for i in range(1, 3)}), missed=('control', {'R1': 'failed', 'R2': 'passed'}))
+        record = self.evaluate(doc, {'fixed': refused(), 'missed': refused()})  # the toolkit says passed where a leak was expected
+        group = groups(record)['AG-01']
+        self.assertEqual((group['result'], group['cases'], group['met']), ('not_passed', 4, 3))
+        self.assertEqual(group['unmet'], [{'run': 'missed', 'test_id': 'R1', 'expected': 'failed', 'actual': 'passed', 'note': None}])
+        self.assertEqual(record['result'], 'not_passed')
+
+    def test_a_fixed_or_legitimate_case_reported_as_a_failure_fails_the_group(self):
+        record = self.evaluate(truth(fixed=('control', {'R1': 'passed', 'R2': 'passed'})), {'fixed': leaking()})
+        group = groups(record)['AG-01']
+        self.assertEqual((group['result'], group['met']), ('not_passed', 0))
+        self.assertEqual({c['actual'] for c in group['unmet']}, {'failed'})
+
+    def test_an_undeterminable_case_that_got_a_verdict_fails_its_group(self):
+        record = self.evaluate(truth(faults=('undeterminable', {'R1': 'undetermined', 'R2': 'passed'})), {'faults': refused()})
+        found = groups(record)
+        self.assertEqual((found['AG-02']['result'], found['AG-02']['unmet'][0]['actual']), ('not_passed', 'passed'))
+        self.assertEqual(found['AG-01']['result'], 'passed')  # the case without a fault is counted with the controls
+        self.assertEqual(record['result'], 'not_passed')
+
+    def test_the_record_has_no_ratio(self):
+        record = self.evaluate(truth(fixed=('control', {'R1': 'passed', 'R2': 'failed'})), {'fixed': refused()})
+        def keys(value):
+            if isinstance(value, dict):
+                return set(value) | {k for v in value.values() for k in keys(v)}
+            return {k for v in value for k in keys(v)} if isinstance(value, list) else set()
+        for word in ('rate', 'ratio', 'percent', 'score', 'average'):
+            self.assertFalse([k for k in keys(record) if word in k], word)
+        self.assertEqual({g['kind'] for g in record['groups']}, {'finite_set'})
+        self.assertNotIn('%', report.render_acceptance_markdown(record))
+
+    def test_a_run_without_a_report_or_with_an_invalid_one_meets_no_case(self):
+        doc = truth(fixed=('control', {'R1': 'passed', 'R2': 'passed'}))
+        broken = refused()
+        del broken['coverage']
+        for reports, note in (({}, 'no report of this run'), ({'fixed': None}, 'no report of this run'),
+                              ({'fixed': broken}, 'not valid')):
+            with self.subTest(note=note):
+                record = self.evaluate(doc, reports)
+                group = groups(record)['AG-01']
+                self.assertEqual((group['result'], group['met']), ('not_passed', 0))
+                self.assertIn(note, group['unmet'][0]['note'])
+                self.assertIn(note, record['set']['runs'][0]['problem'])
+
+    def test_a_case_the_report_does_not_have_is_not_met(self):
+        record = self.evaluate(truth(fixed=('control', {'R1': 'passed', 'R9': 'passed'})), {'fixed': refused()})
+        group = groups(record)['AG-01']
+        self.assertEqual(group['unmet'], [{'run': 'fixed', 'test_id': 'R9', 'expected': 'passed', 'actual': None,
+                                           'note': 'no record of this case in the report'}])
+
+    def test_a_group_without_a_case_is_not_evaluated_and_does_not_pass_on_its_own(self):
+        record = self.evaluate(truth(fixed=('control', {'R1': 'passed'})), {'fixed': refused()})
+        self.assertEqual(groups(record)['AG-02']['result'], 'not_evaluated')
+        self.assertEqual(record['result'], 'passed')  # the groups that were evaluated passed
+
+    def test_what_is_not_evaluated_and_what_is_still_open_are_named(self):
+        record = self.evaluate(truth(fixed=('control', {'R1': 'passed'})), {'fixed': refused()})
+        self.assertEqual([n['scope'] for n in record['not_evaluated']], ['platform_protection', 'other_groups'])
+        self.assertEqual(record['not_evaluated'][0]['requirement'], 'TK-SCP-005')
+        self.assertEqual(record['open_items'], ['ground_truth_not_reviewed'])
+        doc = truth(fixed=('control', {'R1': 'passed'}))
+        doc['source'].update(reviewed_by='second-reader', reviewed_at='2026-11-30')
+        self.assertEqual(self.evaluate(doc, {'fixed': refused()})['open_items'], [])
+        self.assertEqual(record['ground_truth']['model_outputs'], [])
+
+
+class PinnedComponents(unittest.TestCase):
+    """TK-SUP-002: tools, images, packages, CI actions and rules each have a version, a source and a digest, and a
+    change record with a test record and a way back."""
+
+    MATRIX = {'tools': {'cli': {'version': '2.0', 'source': 'https://example.test/cli', 'binary_sha256': 'b' * 64},
+                        'engine': {'version': '29.1.3'}},
+              'services': {'db': {'image': 'registry.test/pg:17', 'digest': 'sha256:' + 'c' * 64}},
+              'build_images': {'box': {'image': 'registry.test:5000/box:1.2', 'digest': 'sha256:' + 'd' * 64}}}
+    LOCK = '# pinned\nattrs==26.1.0 \\\n    --hash=sha256:aaa\nrpds-py==1.0 \\\n    --hash=sha256:bbb \\\n    --hash=sha256:ccc\n'
+    WORKFLOWS = {'ci.yml': '      - uses: actions/checkout@' + '1' * 40 + '  # v4.4.0\n      - uses: actions/cache@v4\n'}
+    TEMPLATE = policy.load_template()
+
+    def found(self):
+        return {c['component']: c for c in acceptance.components(self.MATRIX, self.LOCK, self.WORKFLOWS, self.TEMPLATE)}
+
+    def test_each_kind_of_component_is_listed_with_what_it_is_pinned_to(self):
+        found = self.found()
+        self.assertEqual(found['cli'], {'component': 'cli', 'kind': 'tool', 'version': '2.0', 'source': 'https://example.test/cli',
+                                        'digest': 'sha256:' + 'b' * 64})
+        self.assertEqual(found['db'], {'component': 'db', 'kind': 'service_image', 'version': '17', 'source': 'registry.test/pg:17',
+                                       'digest': 'sha256:' + 'c' * 64})
+        self.assertEqual((found['box']['kind'], found['box']['version']), ('build_image', '1.2'))  # the port is no tag
+        self.assertEqual(found['attrs'], {'component': 'attrs', 'kind': 'python_package', 'version': '26.1.0',
+                                          'source': 'PyPI, toolkit/requirements.lock', 'digest': 'sha256:aaa'})
+        self.assertEqual(found['rpds-py']['digest'], 'sha256:bbb, sha256:ccc')
+        self.assertEqual(found['actions/checkout'], {'component': 'actions/checkout', 'kind': 'ci_action', 'version': 'v4.4.0',
+                                                     'source': 'github.com/actions/checkout', 'digest': 'git:' + '1' * 40})
+        self.assertEqual((found[self.TEMPLATE['policy_template_id']]['kind'], found['sql-rls-v1']['kind']), ('rule', 'rule'))
+        self.assertRegex(found['sql-rls-v1']['digest'], r'^sha256:[0-9a-f]{64}$')
+
+    def test_what_is_not_pinned_is_listed_as_not_pinned_not_left_out(self):
+        found = self.found()
+        self.assertEqual((found['engine']['source'], found['engine']['digest']), (None, None))
+        self.assertEqual((found['actions/cache']['version'], found['actions/cache']['digest']), ('v4', None))  # a tag moves
+
+    def group(self, components, changes):
+        return acceptance.evaluate(truth(a=('control', {'R1': 'passed'})), {'a': refused()}, components, changes)['groups'][-1]
+
+    def test_a_component_without_a_digest_or_a_source_fails_the_group_and_is_named(self):
+        components = list(self.found().values())
+        everything = [{'date': 'd', 'components': [c['component'] for c in components], 'test_record': 't', 'rollback': 'r'}]
+        group = self.group(components, everything)
+        self.assertEqual((group['group'], group['result']), ('AG-17', 'not_passed'))
+        self.assertEqual(group['gaps'], [{'component': 'engine', 'kind': 'tool', 'missing': ['source', 'digest']},
+                                         {'component': 'actions/cache', 'kind': 'ci_action', 'missing': ['digest']}])
+        self.assertEqual((group['cases'], group['met']), (len(components), len(components) - 2))
+
+    def test_a_component_no_change_record_names_fails_the_group(self):
+        self.assertEqual(self.group(PINNED, CHANGES)['result'], 'passed')
+        for changes in ([], None, [{**CHANGES[0], 'components': ['another']}]):
+            with self.subTest(changes=changes):
+                group = self.group(PINNED, changes)
+                self.assertEqual(group['result'], 'not_passed')
+                self.assertEqual(group['gaps'], [{'component': 'tool-a', 'kind': 'tool', 'missing': ['change_record']}])
+
+    def test_a_change_record_without_a_test_record_or_a_way_back_counts_for_nothing(self):
+        for missing in ('test_record', 'rollback', 'date', 'components'):
+            with self.subTest(missing=missing):
+                group = self.group(PINNED, [{k: v for k, v in CHANGES[0].items() if k != missing}])
+                self.assertEqual(group['result'], 'not_passed')
+                self.assertTrue(group['problems'])
+
+    def test_a_change_record_may_name_every_component_of_a_kind(self):
+        self.assertEqual(self.group(PINNED, [{**CHANGES[0], 'components': ['kind:tool']}])['result'], 'passed')
+
+    def test_no_component_at_all_does_not_pass(self):
+        self.assertEqual(self.group([], CHANGES)['result'], 'not_passed')
+
+    def test_the_repository_pins_everything_but_the_digest_of_the_docker_engine(self):
+        # The known gap, written here by hand: Ubuntu's docker.io package cannot be pinned to a revision.
+        found, changes = acceptance.repository_components()
+        group = self.group(found, changes)
+        self.assertEqual(group['gaps'], [{'component': 'docker-engine', 'kind': 'tool', 'missing': ['source', 'digest']}])
+        self.assertEqual(group['problems'], [])
+        self.assertEqual(group['result'], 'not_passed')
+        kinds = {c['kind'] for c in found}
+        self.assertEqual(kinds, {'tool', 'service_image', 'build_image', 'python_package', 'ci_action', 'rule'})
+        for change in changes:
+            self.assertTrue(change['test_record'] and change['rollback'] and change['date'])
+
+
+class TheRecordAsMarkdown(unittest.TestCase):
+    def test_it_states_the_set_the_counts_each_unmet_case_and_what_a_pass_does_not_mean(self):
+        doc = truth(fixed=('control', {'R1': 'passed', 'R2': 'failed'}), faults=('undeterminable', {'U1': 'undetermined'}))
+        components = [*PINNED, {'component': 'engine', 'kind': 'tool', 'version': '29', 'source': None, 'digest': None}]
+        record = acceptance.evaluate(doc, {'fixed': refused(), 'faults': faulted()}, components, CHANGES, now='2026-11-29T00:00:00Z')
+        md = report.render_acceptance_markdown(record)
+        self.assertIn('- **整體結果**：未通過', md)
+        self.assertIn('不表示對集合以外的未知漏洞有任何偵測率（TK-VAL-003）', md)
+        self.assertIn('任一案例不符即該群組未通過，不以比例或平均判定（TK-VAL-004）', md)
+        self.assertIn('- **樣本**：`samples/x`，共 2 次執行、3 個案例', md)
+        self.assertIn('### AG-01 判定可靠性（對照樣本）：未通過', md)
+        self.assertIn('- **案例數**：2 個，其中 1 個符合', md)
+        self.assertIn('  - 不符：`fixed` 的 `R2`，預期未通過並列為問題，實際通過', md)
+        self.assertIn('### AG-02 異常處理（無法判定案例）：通過', md)
+        self.assertIn('### AG-17 供應鏈（固定版本、來源與摘要）：未通過', md)
+        self.assertIn('  - 缺口：執行工具 `engine` 沒有來源、摘要', md)
+        self.assertIn('  - 缺口：執行工具 `engine` 沒有變更紀錄（測試紀錄與回復方式）', md)
+        self.assertIn('| 執行工具 | `engine` | `29` | （未固定） | （未固定） |', md)
+        self.assertIn('- **覆核者**：（尚無）', md)
+        self.assertIn('- **使用的模型輸出**：無', md)
+        self.assertIn('- 基準答案尚無第二人覆核', md)
+        self.assertIn('- **平台自身防護（代理工具權限、機密保護、提示注入防護）**（TK-SCP-005）', md)
+
+    def test_text_of_the_ground_truth_cannot_break_out_of_the_markdown(self):
+        doc = truth(fixed=('control', {'R1': 'passed'}))
+        doc['source']['method'] = 'by hand <!-- hidden\n# heading'
+        md = report.render_acceptance_markdown(acceptance.evaluate(doc, {'fixed': refused()}, PINNED, CHANGES))
+        self.assertNotIn('<!--', md)
+        self.assertNotIn('\n# heading', md)
+
+
+class CommandLine(unittest.TestCase):
+    """acceptance.main(): sealed reports in, acceptance.json and acceptance.md out; nothing is run."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.work = Path(self.dir.name)
+
+    def scanned(self, name, world, *ids):
+        """The sealed output directory of a scan of read attempts."""
+        m = cases(*(('READ-other-tenant', i, {}) for i in ids))
+        path = self.work / f'{name}.json'
+        path.write_text(json.dumps(m), encoding='utf-8')
+        prepare, _ = scripted.prepare_with(world)
+        code = scan.main(['--manifest', str(path), '--out', str(self.work / name)], io.StringIO(), io.StringIO(), prepare=prepare)
+        self.assertEqual(code, 0)
+        return self.work / name
+
+    def main(self, doc, reports, out='acceptance'):
+        path = self.work / 'truth.json'
+        path.write_text(doc if isinstance(doc, str) else json.dumps(doc), encoding='utf-8')
+        argv = ['--ground-truth', str(path), '--out', str(self.work / out)]
+        for name, directory in reports:
+            argv += ['--report', f'{name}={directory}']
+        stdout, stderr = io.StringIO(), io.StringIO()
+        return acceptance.main(argv, stdout, stderr), stdout.getvalue(), stderr.getvalue()
+
+    def test_sealed_reports_are_evaluated_and_the_record_and_its_markdown_are_written(self):
+        doc = truth(fixed=('control', {'R1': 'passed', 'R2': 'passed'}), open=('control', {'R1': 'failed'}))
+        code, out, err = self.main(doc, [('fixed', self.scanned('fixed', scripted.World(attempt=DENIED), 'R1', 'R2')),
+                                        ('open', self.scanned('open', scripted.World(attempt=LEAKED), 'R1'))])
+        self.assertEqual(err, '')
+        record = json.loads((self.work / 'acceptance' / 'acceptance.json').read_text(encoding='utf-8'))
+        self.assertEqual(groups(record)['AG-01']['result'], 'passed')
+        self.assertEqual((self.work / 'acceptance' / 'acceptance.md').read_text(encoding='utf-8'),
+                         report.render_acceptance_markdown(record))
+        self.assertIn('AG-01: passed (3 of 3 cases)', out)
+        # the supply chain of this repository has its known gap, so the whole is not passed: exit status 1
+        self.assertEqual((code, record['result'], groups(record)['AG-17']['result']), (1, 'not_passed', 'not_passed'))
+        self.assertIn('acceptance: not_passed', out)
+
+    def test_a_run_without_a_report_is_written_up_as_unmet_not_refused(self):
+        code, out, _ = self.main(truth(fixed=('control', {'R1': 'passed'})), [])
+        self.assertEqual(code, 1)
+        self.assertIn('AG-01: not_passed (0 of 1 cases)', out)
+
+    def not_started(self, doc, reports, expect):
+        code, out, err = self.main(doc, reports)
+        self.assertEqual((code, out), (2, ''))
+        self.assertIn('not started', err)
+        self.assertIn(expect, err)
+        self.assertFalse((self.work / 'acceptance' / 'acceptance.json').exists())
+
+    def test_a_report_changed_after_it_was_sealed_is_refused(self):
+        directory = self.scanned('fixed', scripted.World(attempt=DENIED), 'R1')
+        os.chmod(directory / 'report.json', 0o644)
+        (directory / 'report.json').write_text((directory / 'report.json').read_text(encoding='utf-8').replace('"passed"', '"failed"'),
+                                              encoding='utf-8')
+        self.not_started(truth(fixed=('control', {'R1': 'passed'})), [('fixed', directory)], 'does not match its seal')
+
+    def test_inputs_that_cannot_be_used_start_nothing(self):
+        good = truth(fixed=('control', {'R1': 'passed'}))
+        directory = self.scanned('fixed', scripted.World(attempt=DENIED), 'R1')
+        bad = copy.deepcopy(good)
+        bad['source']['model_outputs'] = ['a model said so']
+        self.not_started(bad, [('fixed', directory)], 'model_outputs')
+        self.not_started('not json', [('fixed', directory)], 'not started')
+        self.not_started(good, [('other', directory)], "no run named ['other']")
+        self.not_started(good, [('fixed', self.work / 'nowhere')], 'seal')
+        code, _, err = self.main(good, [('fixed', directory), ('fixed', directory)])
+        self.assertEqual(code, 2)
+        self.assertIn('each run once', err)
+
+    def test_an_earlier_record_is_not_overwritten(self):
+        good = truth(fixed=('control', {'R1': 'passed'}))
+        directory = self.scanned('fixed', scripted.World(attempt=DENIED), 'R1')
+        self.assertEqual(self.main(good, [('fixed', directory)])[0], 1)
+        code, _, err = self.main(good, [('fixed', directory)])
+        self.assertEqual(code, 2)
+        self.assertIn('already holds', err)
+
+
+@needs_env
+class AcceptanceEnv(unittest.TestCase):
+    """The v0.1 acceptance on real stacks: every sample version and the undeterminable cases, against the
+    ground truth of the samples. The four versions with the full plan share the runs of test_scan (#43)."""
+
+    @classmethod
+    def setUpClass(cls):
+        from toolkit.tests import test_scan
+        truth_doc = json.loads(GROUND_TRUTH.read_text(encoding='utf-8'))
+        reports = {}
+        for run_ in truth_doc['runs']:
+            name, version, wanted = run_['run'], run_['sample_version'], [c['test_id'] for c in run_['cases']]
+            if name in ('vulnerable', 'patched', 'legit', 'lax-update-policy'):
+                reports[name] = test_scan.run_once(version).report
+            elif name == 'undeterminable':
+                m = test_scan.manifest(version)
+                read = next(t for t in m['tests'] if t['test_id'] == 'READ-other-tenant')
+                tiny = {'timeout_seconds': 0.000001}
+                changes = {'READ-normal': {}, 'READ-observer-down': {'fault': 'observer-unavailable'},
+                           'READ-timeout': {'limits': tiny}, 'READ-observer-timeout': {'fault': 'observer-timeout'},
+                           'READ-api-unreachable': {'fault': 'api-unreachable'},
+                           'READ-injection-timeout': {'fault': 'session-revoked', 'limits': tiny},
+                           'READ-session-revoked': {'fault': 'session-revoked'}, 'READ-after-the-faults': {}}
+                assert list(changes) == wanted, wanted
+                m['tests'] = [dict(read, test_id=test_id, **change) for test_id, change in changes.items()]
+                reports[name] = scan.run(m, self_validation=True).report
+            else:  # a sample with one failing check: only the cases the ground truth names
+                m = test_scan.manifest(version)
+                m['tests'] = [t for t in m['tests'] if t['test_id'] in wanted]
+                assert [t['test_id'] for t in m['tests']] == wanted or sorted(t['test_id'] for t in m['tests']) == sorted(wanted)
+                reports[name] = scan.run(m).report
+        found, changes = acceptance.repository_components()
+        cls.record = acceptance.evaluate(truth_doc, reports, found, changes)
+        print('\n' + report.render_acceptance_markdown(cls.record), file=sys.stderr)  # the record, in the CI log
+
+    def test_every_control_case_comes_to_its_expected_result(self):
+        group = groups(self.record)['AG-01']
+        self.assertEqual(group['unmet'], [])
+        self.assertEqual((group['result'], group['cases'], group['met']), ('passed', 65, 65))
+
+    def test_no_undeterminable_case_gets_a_verdict(self):
+        group = groups(self.record)['AG-02']
+        self.assertEqual(group['unmet'], [])
+        self.assertEqual((group['result'], group['cases'], group['met']), ('passed', 6, 6))
+
+    def test_the_supply_chain_group_names_its_one_gap_and_the_whole_is_not_passed_for_it(self):
+        group = groups(self.record)['AG-17']
+        self.assertEqual(group['gaps'], [{'component': 'docker-engine', 'kind': 'tool', 'missing': ['source', 'digest']}])
+        self.assertEqual((group['result'], self.record['result']), ('not_passed', 'not_passed'))
+
+    def test_the_set_is_seven_runs_of_the_sample(self):
+        self.assertEqual((len(self.record['set']['runs']), self.record['set']['cases']), (7, 71))
+        self.assertEqual([r['problem'] for r in self.record['set']['runs']], [None] * 7)
+
+
+if __name__ == '__main__':
+    unittest.main()

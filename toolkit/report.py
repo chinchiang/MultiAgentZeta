@@ -1044,3 +1044,66 @@ def render_markdown(doc):
     lines += _evidence_package_section(doc['evidence_package'])
     lines.append('')
     return '\n'.join(lines)
+
+
+# --- acceptance record (〈定義：v0.1 驗收〉) ---------------------------------------------------------------------
+
+ACCEPTANCE_RESULT_LABELS = {'passed': '通過', 'not_passed': '未通過', 'not_evaluated': '未評估'}
+ACCEPTANCE_GROUP_LABELS = {'AG-01': '判定可靠性（對照樣本）', 'AG-02': '異常處理（無法判定案例）', 'AG-17': '供應鏈（固定版本、來源與摘要）'}
+ACCEPTANCE_EXPECTED_LABELS = {'passed': '通過', 'failed': '未通過並列為問題', 'undetermined': '無法判定（不得是通過或未通過）'}
+ACCEPTANCE_KIND_LABELS = {'tool': '執行工具', 'service_image': '服務映像', 'build_image': '建置映像',
+                          'python_package': 'Python 套件', 'ci_action': 'CI 動作', 'rule': '規則'}
+ACCEPTANCE_MISSING_LABELS = {'version': '版本', 'source': '來源', 'digest': '摘要', 'change_record': '變更紀錄（測試紀錄與回復方式）'}
+ACCEPTANCE_OPEN_LABELS = {'ground_truth_not_reviewed': '基準答案尚無第二人覆核（TK-VAL-013 要求由獨立證據與覆核確認）'}
+ACCEPTANCE_SCOPE_LABELS = {'platform_protection': '平台自身防護（代理工具權限、機密保護、提示注入防護）',
+                           'other_groups': '其他驗收群組'}
+ACCEPTANCE_RUN_LABELS = {'control': '對照樣本', 'undeterminable': '無法判定案例'}
+
+
+def render_acceptance_markdown(record):
+    """The acceptance record as Markdown (TK-VAL-003, TK-VAL-004): what the set is, how many cases each group
+    has, which case was not met, and what a pass does not mean. No ratio is shown: the groups are finite sets."""
+    lines = ['# 工具包驗收紀錄', '',
+             f'- **整體結果**：{ACCEPTANCE_RESULT_LABELS[record["result"]]}',
+             f'- **工具包版本**：{_code(record["toolkit_version"])}，產生時間 {_code(record["created_at"])}',
+             '', '> 本紀錄只說明下列驗收集合的結果。集合全部通過，表示這些案例通過，'
+             '不表示對集合以外的未知漏洞有任何偵測率（TK-VAL-003）。各群組是有限案例集合：'
+             '任一案例不符即該群組未通過，不以比例或平均判定（TK-VAL-004）。',
+             '', '## 驗收集合', '',
+             f'- **樣本**：{_code(record["set"]["sample"])}，共 {len(record["set"]["runs"])} 次執行、{record["set"]["cases"]} 個案例',
+             '', '| 執行 | 樣本版本 | 類別 | 案例數 | 執行識別碼 | 執行狀態 |', '| :--- | :--- | :--- | ---: | :--- | :--- |']
+    for run in record['set']['runs']:
+        lines.append(f'| {_code(run["run"])} | {_code(run["sample_version"])} | {ACCEPTANCE_RUN_LABELS[run["kind"]]} | {run["cases"]} | '
+                     + (f'{_code(run["run_id"])} | {RUN_LABELS[run["status"]]} |' if not run['problem']
+                        else f'（無） | 沒有可用的報告：{_inline(run["problem"])} |'))
+    lines += ['', '## 各驗收群組', '']
+    for group in record['groups']:
+        lines.append(f'### {group["group"]} {ACCEPTANCE_GROUP_LABELS[group["group"]]}：{ACCEPTANCE_RESULT_LABELS[group["result"]]}')
+        lines += ['', f'- **案例數**：{group["cases"]} 個，其中 {group["met"]} 個符合']
+        for case in group.get('unmet', []):
+            actual = RESULT_LABELS.get(case['actual'], '沒有結果')
+            lines.append(f'  - 不符：{_code(case["run"])} 的 {_code(case["test_id"])}，預期{ACCEPTANCE_EXPECTED_LABELS[case["expected"]]}，'
+                         f'實際{actual}' + (f'（{_inline(case["note"])}）' if case['note'] else ''))
+        for gap in group.get('gaps', []):
+            lines.append(f'  - 缺口：{ACCEPTANCE_KIND_LABELS[gap["kind"]]} {_code(gap["component"])} 沒有'
+                         + '、'.join(ACCEPTANCE_MISSING_LABELS[m] for m in gap['missing']))
+        lines += [f'  - 變更紀錄不完整：{_inline(p)}' for p in group.get('problems', [])]
+        lines.append('')
+    truth = record['ground_truth']
+    lines += ['## 基準答案（TK-VAL-013）', '',
+              f'- **內容摘要**：{_code(truth["digest"])}',
+              f'- **標註方式**：{_inline(truth["method"])}',
+              f'- **依據的證據**：{_code(truth["evidence"])}',
+              f'- **標註者**：{_inline(truth["labelled_by"])}，{_code(truth["labelled_at"])}',
+              '- **覆核者**：' + (f'{_inline(truth["reviewed_by"])}，{_code(truth["reviewed_at"])}' if truth['reviewed_by'] else '（尚無）'),
+              '- **使用的模型輸出**：無',
+              '', '## 固定的元件（TK-SUP-002）', '', '| 種類 | 元件 | 版本 | 來源 | 摘要 |', '| :--- | :--- | :--- | :--- | :--- |']
+    for c in record['components']:
+        cells = [_code(c[f]) if c[f] else '（未固定）' for f in ('component', 'version', 'source', 'digest')]
+        lines.append(f'| {ACCEPTANCE_KIND_LABELS[c["kind"]]} | ' + ' | '.join(cells) + ' |')
+    lines += ['', '## 待處理事項', '']
+    lines += [f'- {ACCEPTANCE_OPEN_LABELS[item]}' for item in record['open_items']] or ['- （無）']
+    lines += ['', '## 本紀錄未評估的範圍', '']
+    lines += [f'- **{ACCEPTANCE_SCOPE_LABELS[n["scope"]]}**（{_inline(n["requirement"])}）：{_inline(n["reason"])}'
+              for n in record['not_evaluated']]
+    return '\n'.join(lines) + '\n'

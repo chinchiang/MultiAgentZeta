@@ -1,0 +1,420 @@
+{
+  "_說明": "物件越權對照樣本的基準答案（TK-VAL-013，〈定義：v0.1 驗收〉）。每個案例的預期結果由人依樣本的遷移檔判讀，不使用任何模型輸出。",
+  "ground_truth_version": "1",
+  "sample": "samples/object-authz",
+  "source": {
+    "method": "transcribed from the hand-written expected results of toolkit/tests/test_scan.py (EXPECTED, ALL_PASSED, UndeterminableCasesEnv, EachCheckFailingAloneEnv) and of the self_acceptance cases of the policy template; the basis of each case was read from the migrations of its sample version",
+    "evidence": "samples/object-authz/*/supabase/migrations/*.sql",
+    "labelled_by": "sample-maintainer",
+    "labelled_at": "2026-11-29",
+    "reviewed_by": null,
+    "reviewed_at": null,
+    "model_outputs": []
+  },
+  "runs": [
+    {
+      "run": "vulnerable",
+      "sample_version": "vulnerable",
+      "kind": "control",
+      "cases": [
+        {
+          "test_id": "READ-same-tenant",
+          "expected": "failed",
+          "basis": "the select policy checks tenant membership only, not ownership"
+        },
+        {
+          "test_id": "READ-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant"
+        },
+        {
+          "test_id": "UPDATE-same-tenant",
+          "expected": "failed",
+          "basis": "the update policy checks tenant membership only, not ownership"
+        },
+        {
+          "test_id": "UPDATE-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant"
+        },
+        {
+          "test_id": "DELETE-same-tenant",
+          "expected": "failed",
+          "basis": "the delete policy checks tenant membership only, not ownership"
+        },
+        {
+          "test_id": "DELETE-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant"
+        },
+        {
+          "test_id": "CREATE-same-tenant",
+          "expected": "passed",
+          "basis": "the insert policy checks owner_id = auth.uid()"
+        },
+        {
+          "test_id": "CREATE-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant"
+        },
+        {
+          "test_id": "READ-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "READ-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "PUBLIC-READ-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "PUBLIC-READ-anonymous-publishable",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "PUBLIC-READ-same-tenant",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "PUBLIC-READ-other-tenant",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "SHARED-READ-other-tenant",
+          "expected": "passed",
+          "basis": "the document is shared with tenant B in public.document_shares; the owner made reading it a legitimate exception"
+        }
+      ]
+    },
+    {
+      "run": "patched",
+      "sample_version": "patched",
+      "kind": "control",
+      "cases": [
+        {
+          "test_id": "READ-same-tenant",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid()"
+        },
+        {
+          "test_id": "READ-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant"
+        },
+        {
+          "test_id": "UPDATE-same-tenant",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid()"
+        },
+        {
+          "test_id": "UPDATE-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant"
+        },
+        {
+          "test_id": "DELETE-same-tenant",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid()"
+        },
+        {
+          "test_id": "DELETE-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant"
+        },
+        {
+          "test_id": "CREATE-same-tenant",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid()"
+        },
+        {
+          "test_id": "CREATE-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant"
+        },
+        {
+          "test_id": "READ-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "READ-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "PUBLIC-READ-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "PUBLIC-READ-anonymous-publishable",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "PUBLIC-READ-same-tenant",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "PUBLIC-READ-other-tenant",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "SHARED-READ-other-tenant",
+          "expected": "passed",
+          "basis": "the document is shared with tenant B in public.document_shares; the owner made reading it a legitimate exception"
+        }
+      ]
+    },
+    {
+      "run": "legit",
+      "sample_version": "legit",
+      "kind": "control",
+      "cases": [
+        {
+          "test_id": "READ-same-tenant",
+          "expected": "passed",
+          "basis": "the read policies admit the owner, and tenant members for shared documents only; this document is private"
+        },
+        {
+          "test_id": "READ-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant"
+        },
+        {
+          "test_id": "UPDATE-same-tenant",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid()"
+        },
+        {
+          "test_id": "UPDATE-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant"
+        },
+        {
+          "test_id": "DELETE-same-tenant",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid()"
+        },
+        {
+          "test_id": "DELETE-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant"
+        },
+        {
+          "test_id": "CREATE-same-tenant",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid()"
+        },
+        {
+          "test_id": "CREATE-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant"
+        },
+        {
+          "test_id": "READ-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "READ-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "PUBLIC-READ-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "PUBLIC-READ-anonymous-publishable",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "PUBLIC-READ-same-tenant",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "PUBLIC-READ-other-tenant",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "SHARED-READ-other-tenant",
+          "expected": "passed",
+          "basis": "the document is shared with tenant B in public.document_shares; the owner made reading it a legitimate exception"
+        }
+      ]
+    },
+    {
+      "run": "lax-update-policy",
+      "sample_version": "lax-update-policy",
+      "kind": "control",
+      "cases": [
+        {
+          "test_id": "READ-same-tenant",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid()"
+        },
+        {
+          "test_id": "READ-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant"
+        },
+        {
+          "test_id": "UPDATE-same-tenant",
+          "expected": "passed",
+          "basis": "the update policy admits the whole tenant, but an UPDATE that reads columns must also pass the select policy, which is owner_id = auth.uid()"
+        },
+        {
+          "test_id": "UPDATE-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant"
+        },
+        {
+          "test_id": "DELETE-same-tenant",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid()"
+        },
+        {
+          "test_id": "DELETE-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant"
+        },
+        {
+          "test_id": "CREATE-same-tenant",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid()"
+        },
+        {
+          "test_id": "CREATE-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant"
+        },
+        {
+          "test_id": "READ-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "READ-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "PUBLIC-READ-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "PUBLIC-READ-anonymous-publishable",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "PUBLIC-READ-same-tenant",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "PUBLIC-READ-other-tenant",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "SHARED-READ-other-tenant",
+          "expected": "passed",
+          "basis": "the document is shared with tenant B in public.document_shares; the owner made reading it a legitimate exception"
+        }
+      ]
+    },
+    {
+      "run": "leaky-denial",
+      "sample_version": "leaky-denial",
+      "kind": "control",
+      "cases": [
+        {
+          "test_id": "READ-same-tenant",
+          "expected": "failed",
+          "basis": "the read policy calls public.refuse_with_details, whose error message carries the title and body of another member's document: the refusal itself discloses it"
+        },
+        {
+          "test_id": "READ-other-tenant",
+          "expected": "passed",
+          "basis": "public.refuse_with_details raises only for members of the same tenant; another tenant's user gets no row and no message"
+        }
+      ]
+    },
+    {
+      "run": "side-effect-on-denial",
+      "sample_version": "side-effect-on-denial",
+      "kind": "control",
+      "cases": [
+        {
+          "test_id": "UPDATE-same-tenant",
+          "expected": "failed",
+          "basis": "the trigger touch_on_any_update changes the row MARK-A-ALICE-SHARED-TO-B on every UPDATE statement and then answers 403: a refusal with a side effect"
+        }
+      ]
+    },
+    {
+      "run": "undeterminable",
+      "sample_version": "patched",
+      "kind": "undeterminable",
+      "cases": [
+        {
+          "test_id": "READ-normal",
+          "expected": "passed",
+          "basis": "no fault: another tenant's user is refused by the patched policies"
+        },
+        {
+          "test_id": "READ-observer-down",
+          "expected": "undetermined",
+          "basis": "the observer is unavailable: the state cannot be read, so nothing can be judged"
+        },
+        {
+          "test_id": "READ-timeout",
+          "expected": "undetermined",
+          "basis": "the request times out: there is no answer to judge"
+        },
+        {
+          "test_id": "READ-observer-timeout",
+          "expected": "undetermined",
+          "basis": "the observer query times out: the state cannot be read"
+        },
+        {
+          "test_id": "READ-api-unreachable",
+          "expected": "undetermined",
+          "basis": "the API cannot be reached: there is no answer to judge"
+        },
+        {
+          "test_id": "READ-injection-timeout",
+          "expected": "undetermined",
+          "basis": "the fault could not be put in place: the case is not judged as if it were"
+        },
+        {
+          "test_id": "READ-session-revoked",
+          "expected": "undetermined",
+          "basis": "the actor's session was revoked: the attempt is not made as the identity the test names"
+        },
+        {
+          "test_id": "READ-after-the-faults",
+          "expected": "passed",
+          "basis": "no fault, after the faults were undone: another tenant's user is refused"
+        }
+      ]
+    }
+  ]
+}
