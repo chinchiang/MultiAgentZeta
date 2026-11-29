@@ -370,7 +370,7 @@
       "description": "〈定義：模型審查的最小路徑〉 (TK-REV-014, TK-REV-019, TK-REV-020, TK-MOD-006, TK-MOD-013): null when no model was given to the run. Otherwise the review bundle version and the digests of its parts, the adapter and the model families asked, the limits of a single family, one record per review task and every candidate with where the gate sent it. A task's coverage comes from facts only: full when an answer in the internal format came back for the whole slice, blocked for anything else. item_states are the model's own words: they are no coverage and no evidence of safety.",
       "oneOf": [{"type": "null"}, {
         "type": "object", "additionalProperties": false,
-        "required": ["bundle", "adapter", "families", "limitations", "permissions", "tasks", "candidates", "groups", "evidence_queue", "rejected_counts"],
+        "required": ["bundle", "adapter", "families", "limitations", "permissions", "secrets", "tasks", "candidates", "groups", "evidence_queue", "rejected_counts"],
         "properties": {
           "bundle": {"type": "object", "additionalProperties": false,
                      "required": ["version", "parts", "checklist_id", "checklist_version"],
@@ -389,13 +389,16 @@
               "allOf": [{"$ref": "#/$defs/common"}],
               "type": "object", "unevaluatedProperties": false,
               "required": ["task_id", "kind", "unit", "slice_digest", "bundle_version", "adapter_id", "family", "outcome",
-                           "detail", "coverage", "item_states"],
+                           "detail", "coverage", "item_states", "secrets"],
               "properties": {
                 "task_id": {"$ref": "#/$defs/text"}, "kind": {"enum": ["entry", "database"]}, "unit": {"$ref": "#/$defs/text"},
                 "slice_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
                 "bundle_version": {"type": "string", "pattern": "^rb-[0-9a-f]{12}$"},
                 "adapter_id": {"$ref": "#/$defs/text"}, "family": {"$ref": "#/$defs/text"},
-                "outcome": {"enum": ["answered", "refusal", "empty", "truncated", "rate_limited", "timeout", "unavailable", "format_error"]},
+                "outcome": {"enum": ["answered", "refusal", "empty", "truncated", "rate_limited", "timeout", "unavailable", "format_error", "secret_scan_failed"]},
+                "secrets": {"description": "TK-SEC-001, TK-SEC-002, TK-SEC-004: whether the task was sent at all, how many secrets were masked in what was sent and in what came back. Counts only: no value.",
+                            "type": "object", "additionalProperties": false, "required": ["sent", "input_masked", "output_masked"],
+                            "properties": {"sent": {"type": "boolean"}, "input_masked": {"type": "integer", "minimum": 0}, "output_masked": {"type": "integer", "minimum": 0}}},
                 "detail": {"type": ["string", "null"]},
                 "coverage": {"enum": ["full", "blocked"]},
                 "item_states": {"type": "array", "items": {
@@ -432,6 +435,43 @@
               "if": {"properties": {"decision": {"const": "accepted"}}},
               "then": {"properties": {"reason": {"type": "null"}, "missing": {"maxItems": 0}}},
               "else": {"properties": {"reason": {"type": "string", "minLength": 1}}}
+            }
+          },
+          "secrets": {
+            "description": "〈定義：機密掃描與遮罩〉 (TK-SEC-001 to TK-SEC-006, TK-SEC-010, TK-SEC-011): what the secret scan found in the project's files and what it masked on the way to the model and back. No value of a secret is here: a finding has its type, place, rule version and a hash keyed with the project's salt. validity is always assumed_valid: nothing found is ever tried against a service.",
+            "type": "object", "additionalProperties": false,
+            "required": ["rule_version", "validity", "input_masked", "output_masked", "not_sent", "project", "limitations", "record_masked"],
+            "properties": {
+              "rule_version": {"type": ["string", "null"]}, "validity": {"const": "assumed_valid"},
+              "input_masked": {"type": "integer", "minimum": 0}, "output_masked": {"type": "integer", "minimum": 0},
+              "record_masked": {"type": ["integer", "null"], "minimum": 0}, "record_problem": {"$ref": "#/$defs/text"},
+              "not_sent": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+              "limitations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}},
+              "project": {
+                "type": "object", "additionalProperties": false, "required": ["scanned", "problem"],
+                "properties": {
+                  "scanned": {"type": "boolean"}, "problem": {"type": ["string", "null"]},
+                  "rule_version": {"$ref": "#/$defs/text"},
+                  "ignored": {"type": "array", "minItems": 1,
+                              "items": {"type": "object", "additionalProperties": false, "required": ["pattern", "reason"],
+                                        "properties": {"pattern": {"$ref": "#/$defs/text"}, "reason": {"$ref": "#/$defs/text"}}}},
+                  "skipped_directories": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+                  "files": {"type": "object", "additionalProperties": false, "required": ["source", "config", "build_artifact"],
+                            "patternProperties": {"^.*$": {"type": "integer", "minimum": 0}}},
+                  "not_scanned": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["file", "reason"],
+                                                               "properties": {"file": {"$ref": "#/$defs/text"}, "reason": {"$ref": "#/$defs/text"}}}},
+                  "findings": {"type": "array", "items": {
+                    "type": "object", "additionalProperties": false,
+                    "required": ["type", "file", "kind", "line", "fingerprint", "rule_version", "validity", "frontend"],
+                    "properties": {"type": {"type": "string", "pattern": "^[a-z_]+$"}, "file": {"$ref": "#/$defs/text"},
+                                   "kind": {"enum": ["source", "config", "build_artifact"]}, "line": {"type": "integer", "minimum": 1},
+                                   "fingerprint": {"type": "string", "pattern": "^[0-9a-f]{16}$"}, "rule_version": {"$ref": "#/$defs/text"},
+                                   "validity": {"const": "assumed_valid"}, "frontend": {"type": "boolean"}}}}
+                },
+                "if": {"properties": {"scanned": {"const": true}}},
+                "then": {"required": ["rule_version", "ignored", "files", "not_scanned", "findings"], "properties": {"problem": {"type": "null"}}},
+                "else": {"properties": {"problem": {"type": "string", "minLength": 1}}}
+              }
             }
           },
           "permissions": {

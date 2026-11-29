@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 
 import toolkit
 from toolkit import (authorization, confirmation, control, coverage, e1, environment, extract, inventory, item_rule,
-                     journal as run_journal, model_review, observer, policy, report, review, threats)
+                     journal as run_journal, model_review, observer, policy, report, review, secrets_scan, threats)
 
 SOURCE_ID = 'toolkit.scan'
 FINGERPRINT_VERSION = 'fp-authz-v1'
@@ -154,6 +154,7 @@ class _RunState:
     # 〈定義：續跑〉 (TK-RUN-003): what the results of this run depend on, each case as a job, and the jobs sent
     relaxations: list = field(default_factory=list)  # 〈定義：第二人核准〉: each with its second approval
     model: object = None  # the model adapter of the run (toolkit.adapters), or None: no model review
+    scanner: object = None  # the secret scanner of the run (toolkit.secrets_scan), or None: the built-in one
     inputs: dict = field(default_factory=dict)
     jobs: dict = field(default_factory=dict)  # test_id -> {'job_id', 'input_digest'}
     dispatched: set = field(default_factory=set)
@@ -1366,7 +1367,7 @@ def _environment_report(profile):
 
 
 def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None, self_validation=False,
-        journal=None, resume=None, model=None):
+        journal=None, resume=None, model=None, scanner=None):
     """Run the manifest's tests against its project and return the report and its Markdown.
 
     A run that cannot start (source digest mismatch, BuildRecipe step blocked) is
@@ -1379,13 +1380,14 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
     with its result (〈定義：續跑〉); resume is what an earlier run left: its judged cases are carried over
     instead of being sent again, unless the two runs differ in what their results depend on. model is the
     model adapter of the run (toolkit.adapters): with one, the review tasks of the inventory are sent to it
-    (〈定義：模型審查的最小路徑〉); without one the model-review stage does not run.
+    (〈定義：模型審查的最小路徑〉); without one the model-review stage does not run. scanner is the secret
+    scanner everything sent to the model passes through (〈定義：機密掃描與遮罩〉); the built-in one when None.
     """
     abort = abort or Abort(clock)
     run_start = datetime.now(timezone.utc)
     run_id = f'run-{run_start:%Y%m%d%H%M%S}-{secrets.token_hex(3)}'
     state = _RunState(manifest, _Records(run_id, _commit(manifest)), clock=clock, started=clock(),
-                      self_validation=self_validation, resume=resume, model=model)
+                      self_validation=self_validation, resume=resume, model=model, scanner=scanner)
     problem = _preflight(state, run_start)
     if problem:
         return _blocked(state, problem, stage='preflight')
@@ -1643,7 +1645,11 @@ def _model_review(state, inv):
     files = {path: text for path, text in extract.read_migrations(state.manifest['target']['project']).items()
              if text is not None}
     in_scope = {i['item_id'] for i in state.listed.items.values() if not i['out_of_scope']}
-    found = model_review.review(inv, files, in_scope, state.model)
+    project = state.manifest['target']['project']
+    # 〈定義：機密掃描與遮罩〉 鹽值: the project's, so a secret has the same fingerprint in every run of the project
+    salt = hashlib.sha256(b'maz-secret-fingerprint-v1\0' + str(state.manifest.get('id')).encode('utf-8')).digest()
+    scanner = state.scanner if state.scanner is not None else secrets_scan.Scanner(salt)
+    found = model_review.review(inv, files, in_scope, state.model, scanner=scanner, project=project)
     found['tasks'] = [state.records.new('review', **task) for task in found['tasks']]
     return found
 

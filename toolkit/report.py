@@ -291,6 +291,15 @@ def _model_review_problems(doc):
                  for c in candidates if c.get('task_id') not in known]
     if any(t.get('coverage') != 'full' for t in tasks) and doc.get('status') == 'completed':
         problems.append('status: a run with a review task that got no usable answer is not completed (TK-MOD-006)')
+    # TK-SEC-002: a task that was not sent has no answer, and a task whose scan failed is not sent
+    for t in tasks:
+        sent = (t.get('secrets') or {}).get('sent')
+        if (t.get('outcome') == 'secret_scan_failed' and sent and not str(t.get('detail') or '').startswith('the answer was not used')) \
+                or (sent is False and t.get('outcome') != 'secret_scan_failed'):
+            problems.append(f'model_review: task {t.get("task_id")!r} was not sent exactly when its secret scan failed before sending (TK-SEC-002)')
+    listed_unsent = sorted(str(x) for x in (reviewed.get('secrets') or {}).get('not_sent') or [])
+    if listed_unsent != sorted(str(t.get('task_id')) for t in tasks if (t.get('secrets') or {}).get('sent') is False):
+        problems.append('model_review: secrets.not_sent is not the tasks that were not sent')
     version = (reviewed.get('bundle') or {}).get('version')
     problems += [f'model_review: task {t.get("task_id")!r} names another bundle version' for t in tasks if t.get('bundle_version') != version]
     return problems
@@ -845,7 +854,9 @@ def _observations_section(doc):
 
 
 REVIEW_OUTCOME_LABELS = {'answered': '已回答', 'refusal': '拒答', 'empty': '空回應', 'truncated': '截斷',
-                         'rate_limited': '限流', 'timeout': '逾時', 'unavailable': '端點不可用', 'format_error': '格式錯誤'}
+                         'rate_limited': '限流', 'timeout': '逾時', 'unavailable': '端點不可用', 'format_error': '格式錯誤',
+                         'secret_scan_failed': '機密掃描失敗'}
+SECRET_KIND_LABELS = {'source': '原始碼', 'config': '設定檔', 'build_artifact': '建置產物'}
 REVIEW_COVERAGE_LABELS = {'full': '完整審查', 'blocked': '受阻'}
 ITEM_STATE_LABELS = {'candidate': '有候選', 'checked_none': '已檢查未發現', 'undetermined': '無法判定'}
 GATE_LABELS = {'accepted': '進入威脅清單', 'needs_evidence': '進入補證隊列', 'rejected': '拒收'}
@@ -853,6 +864,32 @@ MISSING_LABELS = {'object_link': '連不到盤點到的入口或物件', 'requir
                   'path': '所附的程式路徑在這個提交中無法走通'}
 PATH_LABELS = {'none': '未附程式路徑', 'complete': '附有可走通的程式路徑', 'incomplete': '所附程式路徑無法走通'}
 THREAT_SOURCE_LABELS = {'requirement': '需求', 'model': '模型候選'}
+
+
+def _secrets_lines(found):
+    """〈定義：機密掃描與遮罩〉: what was masked on the way to the model and back, and what the project's files
+    hold. Types, places and keyed hashes only; never a value."""
+    lines = ['', f'- **機密掃描與遮罩（TK-SEC-001～006）**：規則版本 {_code(found["rule_version"] or "—")}。送出前遮罩 '
+             f'{found["input_masked"]} 處；模型輸出再掃描後遮罩 {found["output_masked"]} 處；'
+             + (f'寫入報告前再掃描遮罩 {found["record_masked"]} 處。' if found['record_masked'] is not None else
+                f'寫入報告前的再掃描失敗（{_inline(found.get("record_problem", ""))}），模型與供應商的自由文字不保留。')
+             + (f'因掃描失敗而沒有送出的任務：{_codes(found["not_sent"])}（受阻，未改送原文，TK-SEC-002）。' if found['not_sent'] else '')
+             + '找到的機密一律視為仍然有效，工具不以任何方式拿它去登入或驗證（TK-SEC-006）。',
+             *[f'  - {_inline(x)}' for x in found['limitations']]]
+    project = found['project']
+    if not project['scanned']:
+        return lines + [f'  - 專案檔案的機密掃描沒有完成：{_inline(project["problem"])}。沒有掃描不代表沒有機密。']
+    files = '、'.join(f'{SECRET_KIND_LABELS[k]} {project["files"][k]} 個' for k in ('source', 'config', 'build_artifact'))
+    lines.append(f'  - 專案檔案掃描範圍（TK-SEC-010）：{files}；未掃描 {len(project["not_scanned"])} 個'
+                 + (f'（{"；".join(_code(n["file"]) + "：" + _inline(n["reason"]) for n in project["not_scanned"])}），未掃描不代表乾淨'
+                    if project['not_scanned'] else '') + f'；不進入的目錄：{_codes(project["skipped_directories"])}。')
+    lines.append('  - 忽略規則清單：' + '；'.join(f'{_code(i["pattern"])}（{_inline(i["reason"])}）' for i in project['ignored']))
+    lines.append(f'  - 專案檔案中的機密：{len(project["findings"])} 處' + ('。' if project['findings'] else '（規則沒有命中不代表沒有機密）。'))
+    for f in project['findings']:
+        front = '；**出現在前端產物：瀏覽器可下載，視同資料庫可被任意存取（TK-SEC-011）**' if f['frontend'] else ''
+        lines.append(f'    - {_code(f["type"])}：{_code(f["file"])} 第 {f["line"]} 行（{SECRET_KIND_LABELS[f["kind"]]}），'
+                     f'指紋 {_code(f["fingerprint"])}，視為有效{front}')
+    return lines
 
 
 def _model_review_section(doc):
@@ -902,6 +939,7 @@ def _model_review_section(doc):
         paths = '、'.join(sorted({PATH_LABELS[by_id[i]['path']] for i in q['candidate_ids']}))
         lines.append(f'  - {_code(q["group_id"])}（候選 {_codes(q["candidate_ids"])}）：缺 '
                      + '、'.join(MISSING_LABELS[m] for m in q['missing']) + f'；{paths}；原因：{_inline(q["reason"])}')
+    lines += _secrets_lines(reviewed['secrets'])
     lines += ['', '- **審查模型的儲存庫權限（TK-EVD-011）**：沒有寫入權限、沒有合併權限；審查工作者只收到文字，'
               '收不到路徑、控制代碼或憑證。自動建立修復 PR 是需要另外明確啟用的獨立功能，這個版本沒有。']
     return lines

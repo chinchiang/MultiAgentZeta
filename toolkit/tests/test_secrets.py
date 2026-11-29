@@ -1,0 +1,340 @@
+"""Secret scanning and masking before anything goes to a model (#15; 〈定義：機密掃描與遮罩〉, TK-SEC-001 to
+TK-SEC-006, TK-SEC-010, TK-SEC-011). The model is the replayed one of test_model_review_path; the secrets are
+planted in a copy of the sample. Expected values are written from the requirements."""
+import base64
+import copy
+import json
+import shutil
+import tempfile
+import unittest
+import unittest.mock
+from pathlib import Path
+
+from toolkit import adapters, e1, journal, model_review, report, scan, secrets_scan
+from toolkit.tests.test_model_review import SAMPLES
+from toolkit.tests.test_model_review_path import CANDIDATE, DOCUMENTS, POLICIES, blocks, output, recorded
+from toolkit.tests.test_scan import manifest
+
+
+def jwt(role):
+    part = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b'=').decode()  # noqa: E731
+    return f'{part({"alg": "HS256", "typ": "JWT"})}.{part({"iss": "supabase", "role": role})}.{"s" * 43}'
+
+
+IN_SOURCE = 'sb_secret_PLANTEDinSOURCE0123456789'
+IN_CONFIG = 'planted-config-jwt-secret-0123456789'
+IN_ARTIFACT = 'sb_secret_PLANTEDinARTIFACT0123456'
+IN_MAP = 'sb_secret_PLANTEDinSOURCEMAP012345'
+SERVICE_JWT, ANON_JWT = jwt('service_role'), jwt('anon')
+PUBLISHABLE = 'sb_publishable_PLANTEDpublic0123456789'
+IN_OUTPUT = 'sb_secret_ECHOEDbyTHEmodel0123456789'
+PLANTED = (IN_SOURCE, IN_CONFIG, IN_ARTIFACT, IN_MAP, SERVICE_JWT, IN_OUTPUT)
+SCANNER = secrets_scan.Scanner('test-salt')
+
+
+def planted_project(test):
+    """A copy of the vulnerable sample with a secret in a policy (source, and so in a slice), in the Supabase
+    configuration, and in what a browser would download: a bundle and its source map."""
+    root = Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, root, True)
+    project = root / 'project'
+    shutil.copytree(SAMPLES / 'vulnerable', project)
+    with open(project / POLICIES, 'a', encoding='utf-8') as f:
+        f.write(f'\ncreate policy "service callers read documents" on public.documents\n  for select to authenticated\n'
+                f"  using (current_setting('request.headers', true) = '{IN_SOURCE}');\n")
+    with open(project / 'supabase/config.toml', 'a', encoding='utf-8') as f:
+        f.write(f'\n[auth]\njwt_secret = "{IN_CONFIG}"\n')
+    chunks = project / '.next/static/chunks'
+    chunks.mkdir(parents=True)
+    (chunks / 'main.js').write_text(
+        f'const a="{IN_ARTIFACT}";\nconst legacy="{SERVICE_JWT}";\nconst pub="{PUBLISHABLE}";const anon="{ANON_JWT}";\n')
+    (chunks / 'main.js.map').write_text(json.dumps({'sourcesContent': [f'createClient(url, "{IN_MAP}")']}))
+    (project / '.env.local').write_text(f'NEXT_PUBLIC_SUPABASE_KEY="{PUBLISHABLE}"\n')
+    return project
+
+
+def run_planted(test, responses=None, scanner=None, **options):
+    project = planted_project(test)
+    m = manifest('vulnerable')
+    m['target'] = {'project': str(project), 'source_digest': e1.source_digest(project)}
+    adapter = adapters.Replay(responses if responses is not None else recorded())
+    result = scan.run(m, model=adapter, scanner=scanner, **options)
+    return result, adapter, project
+
+
+def everything(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+class TheScanner(unittest.TestCase):
+    def test_a_placeholder_names_the_type_and_a_fingerprint_and_not_the_value(self):
+        # TK-SEC-003
+        masked, hits = SCANNER.mask(f'key = "{IN_SOURCE}"')
+        self.assertRegex(masked, r'^key = "<SECRET:supabase_secret:fp=[0-9a-f]{16}>"$')
+        self.assertNotIn(IN_SOURCE, masked)
+        self.assertNotIn(IN_SOURCE, everything(hits))
+        self.assertEqual((hits[0]['type'], hits[0]['line'], hits[0]['rule_version']), ('supabase_secret', 1, 'secret-rules-v1'))
+
+    def test_the_fingerprint_is_stable_for_a_project_and_depends_on_its_salt(self):
+        # TK-SEC-005: a hash keyed with the project's salt
+        once, again = SCANNER.scan(IN_SOURCE)[0]['fingerprint'], secrets_scan.Scanner('test-salt').scan(f'x {IN_SOURCE} y')[0]['fingerprint']
+        self.assertEqual(once, again)
+        self.assertNotEqual(once, secrets_scan.Scanner('another-project').scan(IN_SOURCE)[0]['fingerprint'])
+        self.assertNotEqual(once, SCANNER.scan(IN_ARTIFACT)[0]['fingerprint'])
+
+    def test_both_formats_of_the_supabase_secret_key_are_found_and_the_public_ones_are_not(self):
+        # TK-SEC-011 驗收
+        self.assertEqual([h['type'] for h in SCANNER.scan(f'{IN_ARTIFACT}\n{SERVICE_JWT}')],
+                         ['supabase_secret', 'supabase_service_role_jwt'])
+        self.assertEqual(SCANNER.scan(f'{PUBLISHABLE} {ANON_JWT}'), [])
+
+    def test_other_kinds_are_typed(self):
+        text = ('db = "postgresql://postgres:hunter2-password@db.internal:5432/app"\n'
+                'STRIPE_API_KEY = "rk_live_0123456789abcdef"\n'
+                '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n')
+        masked, hits = SCANNER.mask(text)
+        self.assertEqual([(h['type'], h['line']) for h in hits],
+                         [('connection_password', 1), ('assigned_secret', 2), ('private_key', 3)])
+        for value in ('hunter2-password', 'rk_live_0123456789abcdef', 'MIIEow'):
+            self.assertNotIn(value, masked)
+        self.assertIn('postgresql://postgres:<SECRET:connection_password:', masked)  # what is no secret stays
+
+    def test_masked_text_scans_clean_and_masking_again_changes_nothing(self):
+        masked, _ = SCANNER.mask(f'{IN_SOURCE} {SERVICE_JWT}')
+        self.assertEqual(SCANNER.scan(masked), [])
+        self.assertEqual(SCANNER.mask(masked), (masked, []))
+
+    def test_a_found_secret_is_treated_as_valid_and_never_tried(self):
+        # TK-SEC-006: there is no path that calls a service with what was found
+        self.assertEqual({h['validity'] for h in SCANNER.scan(f'{IN_SOURCE} {SERVICE_JWT}')}, {'assumed_valid'})
+        source = Path(secrets_scan.__file__).read_text(encoding='utf-8')
+        for name in ('urllib', 'http', 'socket', 'subprocess', 'requests', 'transport'):
+            self.assertNotRegex(source, rf'(?m)^\s*(import|from)\s+\S*{name}')
+
+    def test_the_ignore_rules_are_a_list_with_reasons(self):
+        # TK-SEC-010 驗收
+        self.assertTrue(secrets_scan.IGNORED)
+        for rule in secrets_scan.IGNORED:
+            self.assertTrue(rule['pattern'].strip() and rule['reason'].strip())
+
+
+class TheProjectsFiles(unittest.TestCase):
+    """TK-SEC-010, TK-SEC-011: source, configuration and build output are all covered."""
+
+    def setUp(self):
+        self.found = secrets_scan.scan_project(SCANNER, planted_project(self))
+
+    def test_a_secret_is_found_in_each_kind_of_file(self):
+        by_kind = {}
+        for f in self.found['findings']:
+            by_kind.setdefault(f['kind'], []).append((f['file'], f['type']))
+        self.assertEqual(by_kind['source'], [(POLICIES, 'supabase_secret')])
+        self.assertEqual(by_kind['config'], [('supabase/config.toml', 'assigned_secret')])
+        self.assertEqual(sorted(by_kind['build_artifact']),
+                         [('.next/static/chunks/main.js', 'supabase_secret'), ('.next/static/chunks/main.js', 'supabase_service_role_jwt'),
+                          ('.next/static/chunks/main.js.map', 'supabase_secret')])
+        self.assertTrue(all(self.found['files'][k] > 0 for k in secrets_scan.KINDS))
+
+    def test_a_secret_in_what_a_browser_downloads_is_marked(self):
+        self.assertEqual({f['frontend'] for f in self.found['findings'] if f['kind'] == 'build_artifact'}, {True})
+        self.assertEqual({f['frontend'] for f in self.found['findings'] if f['kind'] != 'build_artifact'}, {False})
+
+    def test_the_publishable_key_is_no_finding(self):
+        self.assertFalse([f for f in self.found['findings'] if f['file'] == '.env.local'])
+
+    def test_no_value_is_in_the_record(self):
+        text = everything(self.found)
+        for value in PLANTED:
+            self.assertNotIn(value, text)
+
+    def test_a_file_that_cannot_be_scanned_is_listed_not_passed_over(self):
+        project = planted_project(self)
+        (project / 'logo.bin').write_bytes(b'\xff\xfe\x00binary')
+        (project / 'huge.js').write_text('x' * (secrets_scan.FILE_LIMIT + 1))
+        found = secrets_scan.scan_project(SCANNER, project)
+        self.assertEqual(sorted(n['file'] for n in found['not_scanned']), ['huge.js', 'logo.bin'])
+
+
+class BeforeAnythingIsSent(unittest.TestCase):
+    """TK-SEC-001: nothing reaches the model that the scan did not mask."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.result, cls.adapter, cls.project = run_planted(cls, recorded(documents=blocks(output([{
+            **CANDIDATE, 'claim': f'The policy compares a header with the key {IN_OUTPUT}, so any caller holding it reads every row.'}]))))
+        cls.rep = cls.result.report
+
+    @classmethod
+    def addCleanup(cls, *args):  # planted_project() registers its cleanup on the class
+        cls.addClassCleanup(*args)
+
+    def test_the_planted_secret_is_in_no_input_of_the_model(self):
+        # #15 驗收 1
+        self.assertEqual(len(self.adapter.requests), 5)
+        sent = everything(self.adapter.requests)
+        for value in PLANTED:
+            self.assertNotIn(value, sent)
+        documents = next(r for r in self.adapter.requests if r['task']['id'] == DOCUMENTS)
+        leaky = next(p for p in documents['slice']['policies'] if p['name'] == 'service callers read documents')
+        self.assertRegex(leaky['using'], r"= '<SECRET:supabase_secret:fp=[0-9a-f]{16}>'")  # the type survives, the value does not
+        task = next(t for t in self.rep['model_review']['tasks'] if t['task_id'] == DOCUMENTS)
+        self.assertEqual((task['secrets']['sent'], task['secrets']['input_masked'], task['outcome']), (True, 1, 'answered'))
+
+    def test_a_secret_in_the_models_output_is_masked_again(self):
+        # #15 驗收 3, TK-SEC-004
+        (candidate,) = self.rep['model_review']['candidates']
+        self.assertNotIn(IN_OUTPUT, candidate['claim'])
+        self.assertRegex(candidate['claim'], r'the key <SECRET:supabase_secret:fp=[0-9a-f]{16}>, so')
+        self.assertEqual(self.rep['model_review']['secrets']['output_masked'], 1)
+
+    def test_no_value_is_in_the_report_or_its_markdown(self):
+        # #15 驗收 4, TK-SEC-005
+        self.assertEqual(report.validate(self.rep), [])
+        for value in PLANTED:
+            self.assertNotIn(value, everything(self.rep))
+            self.assertNotIn(value, self.result.markdown)
+
+    def test_the_report_lists_what_the_files_hold_without_the_values(self):
+        project = self.rep['model_review']['secrets']['project']
+        self.assertTrue(project['scanned'])
+        self.assertEqual(sorted({(f['kind'], f['type']) for f in project['findings']}),
+                         [('build_artifact', 'supabase_secret'), ('build_artifact', 'supabase_service_role_jwt'),
+                          ('config', 'assigned_secret'), ('source', 'supabase_secret')])
+        self.assertEqual({f['validity'] for f in project['findings']}, {'assumed_valid'})
+        section = self.result.markdown.split('**機密掃描與遮罩', 1)[1].split('\n- **', 1)[0]
+        for part in ('出現在前端產物', '.next/static/chunks/main.js', '忽略規則清單', '視為有效', '建置產物'):
+            self.assertIn(part, section)
+
+    def test_the_same_secret_has_the_same_fingerprint_in_the_slice_and_in_the_file_scan(self):
+        documents = next(r for r in self.adapter.requests if r['task']['id'] == DOCUMENTS)
+        in_slice = everything(documents['slice']).split('<SECRET:supabase_secret:fp=', 1)[1][:16]
+        in_file = next(f['fingerprint'] for f in self.rep['model_review']['secrets']['project']['findings'] if f['kind'] == 'source')
+        self.assertEqual(in_slice, in_file)
+
+
+class Failing:
+    """A scanner that fails where its test says: on scanning, on masking, or by leaving a secret in place."""
+    rule_version = 'failing'
+
+    def __init__(self, how, only=None):
+        self.how, self.only, self.inner = how, only, secrets_scan.Scanner('test-salt')
+
+    def _hit(self, text):
+        return self.only is None or self.only in text
+
+    def scan(self, text):
+        if self.how == 'scan' and self._hit(text):
+            raise RuntimeError(f'scanner crashed on {text[:20]!r}')
+        return self.inner.scan(text)
+
+    def mask(self, text):
+        if self._hit(text):
+            if self.how == 'timeout':
+                raise TimeoutError
+            if self.how == 'mask':
+                raise OSError('scanner binary missing')
+            if self.how == 'leaves':
+                return text, self.inner.scan(text)
+        return self.inner.mask(text)
+
+
+class WhenTheScanFails(unittest.TestCase):
+    """TK-SEC-002: nothing is sent, the task is blocked, and the original is never sent instead."""
+
+    def test_a_failed_or_timed_out_scan_sends_nothing(self):
+        # #15 驗收 2
+        for how in ('mask', 'timeout'):
+            with self.subTest(how=how):
+                result, adapter, _ = run_planted(self, scanner=Failing(how))
+                reviewed = result.report['model_review']
+                self.assertEqual(adapter.requests, [])
+                self.assertEqual({t['outcome'] for t in reviewed['tasks']}, {'secret_scan_failed'})
+                self.assertEqual({t['coverage'] for t in reviewed['tasks']}, {'blocked'})
+                self.assertEqual(len(reviewed['secrets']['not_sent']), 5)
+                self.assertNotEqual(result.report['status'], 'completed')
+                self.assertEqual(report.validate(result.report), [])
+                for value in PLANTED:
+                    self.assertNotIn(value, everything(result.report))
+
+    def test_only_the_slice_that_could_not_be_scanned_is_held_back(self):
+        result, adapter, _ = run_planted(self, scanner=Failing('mask', only=IN_SOURCE))
+        self.assertEqual(sorted(r['task']['id'] for r in adapter.requests),
+                         sorted(f'database:public.{t}' for t in ('tenants', 'memberships', 'document_shares', 'announcements')))
+        blocked = next(t for t in result.report['model_review']['tasks'] if t['task_id'] == DOCUMENTS)
+        self.assertEqual((blocked['outcome'], blocked['secrets']['sent'], blocked['item_states']), ('secret_scan_failed', False, []))
+        self.assertIn('nothing was sent', blocked['detail'])
+        self.assertNotEqual(result.report['status'], 'completed')
+
+    def test_a_masking_that_leaves_a_secret_in_place_is_not_trusted(self):
+        # the masked copy is scanned again; the one slice that still holds a secret is not sent
+        result, adapter, _ = run_planted(self, scanner=Failing('leaves'))
+        self.assertNotIn(DOCUMENTS, [r['task']['id'] for r in adapter.requests])
+        self.assertEqual(result.report['model_review']['secrets']['not_sent'], [DOCUMENTS])
+        for value in PLANTED:
+            self.assertNotIn(value, everything(adapter.requests))
+        task = next(t for t in result.report['model_review']['tasks'] if t['task_id'] == DOCUMENTS)
+        self.assertIn('could not be verified', task['detail'])
+
+    def test_a_slow_scan_is_a_failed_scan(self):
+        with unittest.mock.patch.object(secrets_scan, 'TIME_LIMIT', -1.0):
+            with self.assertRaisesRegex(secrets_scan.ScanFailed, 'longer than'):
+                secrets_scan.mask_text(SCANNER, 'text')
+
+    def test_an_answer_that_cannot_be_scanned_is_not_used(self):
+        answer = blocks(output([{**CANDIDATE, 'claim': f'see {IN_OUTPUT}'}]))
+        result, adapter, _ = run_planted(self, recorded(documents=answer), scanner=Failing('mask', only=IN_OUTPUT))
+        task = next(t for t in result.report['model_review']['tasks'] if t['task_id'] == DOCUMENTS)
+        self.assertEqual((task['outcome'], task['coverage'], task['secrets']['sent']), ('secret_scan_failed', 'blocked', True))
+        self.assertEqual(result.report['model_review']['candidates'], [])
+        self.assertNotIn(IN_OUTPUT, everything(result.report))
+
+    def test_what_a_provider_says_about_a_failure_is_masked_too(self):
+        refusal = {'error': 'unavailable', 'detail': f'upstream rejected key {IN_OUTPUT}'}
+        result, _, _ = run_planted(self, recorded(documents=refusal))
+        task = next(t for t in result.report['model_review']['tasks'] if t['task_id'] == DOCUMENTS)
+        self.assertEqual(task['outcome'], 'unavailable')
+        self.assertNotIn(IN_OUTPUT, task['detail'])
+        self.assertIn('<SECRET:supabase_secret:', task['detail'])
+
+    def test_a_project_scan_that_fails_is_reported_as_not_done(self):
+        result, _, _ = run_planted(self, scanner=Failing('scan', only=IN_ARTIFACT))
+        project = result.report['model_review']['secrets']['project']
+        self.assertEqual(project['scanned'], False)
+        self.assertIn('did not complete', project['problem'])
+        self.assertNotIn(IN_ARTIFACT, everything(result.report))
+        self.assertIn('沒有掃描不代表沒有機密', result.markdown)
+
+
+class NoValueIsKept(unittest.TestCase):
+    """TK-SEC-005: neither the journal nor the report keeps a value."""
+
+    def test_the_journal_of_the_run_holds_no_value(self):
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, True)
+        log = journal.Journal(out)
+        run_planted(self, recorded(documents=blocks(output([{**CANDIDATE, 'claim': f'see {IN_OUTPUT}'}]))), journal=log)
+        log.close()
+        text = (out / journal.FILE).read_text(encoding='utf-8')
+        for value in PLANTED:
+            self.assertNotIn(value, text)
+
+    def test_the_report_cannot_claim_a_task_was_sent_when_its_scan_failed(self):
+        result, _, _ = run_planted(self, scanner=Failing('mask', only=IN_SOURCE))
+        doc = copy.deepcopy(result.report)
+        next(t for t in doc['model_review']['tasks'] if t['task_id'] == DOCUMENTS)['secrets']['sent'] = True
+        self.assertTrue(any('TK-SEC-002' in p or 'not_sent' in p for p in report.validate(doc)))
+        doc = copy.deepcopy(result.report)
+        doc['model_review']['secrets']['validity'] = 'expired'
+        self.assertTrue(report.validate(doc))
+
+    def test_a_review_without_a_scanner_still_scans(self):
+        # TK-SEC-001: no path goes round the scan; the default is the built-in scanner, not none
+        from toolkit.tests.test_model_review_path import files, sample_inventory, REQUIREMENTS
+        adapter = adapters.Replay(recorded())
+        got = model_review.review(sample_inventory(), files(), REQUIREMENTS, adapter)
+        self.assertEqual(got['secrets']['rule_version'], 'secret-rules-v1')
+        self.assertTrue(all(t['secrets']['sent'] for t in got['tasks']))
+
+
+if __name__ == '__main__':
+    unittest.main()
