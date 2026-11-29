@@ -70,7 +70,8 @@ def _cross_record_problems(doc):
                             f'execution_record_ids {ids} do not include one')
     return (problems + _limit_problems(doc) + _requirement_problems(doc) + _approval_problems(doc)
             + _review_problems(doc) + _environment_problems(doc) + _coverage_problems(doc) + _abort_problems(doc)
-            + _resume_problems(doc) + _relaxation_problems(doc) + _threat_problems(doc) + _package_problems(doc))
+            + _resume_problems(doc) + _relaxation_problems(doc) + _threat_problems(doc) + _model_review_problems(doc)
+            + _package_problems(doc))
 
 
 # TK-DAT-009: what every evidence reference carries besides the evidence itself.
@@ -145,7 +146,10 @@ def evidence_package(doc):
              _texts((coverage.get('inventory') or {}).get('rule')) and all(_texts(e.get('template_id')) for e in ran),
              'coverage.inventory.rule, execution_records[].template_id, findings[].fingerprint_version',
              'the extraction rule or a test template is not named'),
-        none('model_and_prompt_versions', 'no model is called in this version'),
+        (held('model_and_prompt_versions', all(isinstance(t, dict) and _texts(t.get('bundle_version')) for t in doc['model_review'].get('tasks') or []),
+              'model_review.bundle (prompt, checklist, output format and adapter under one version), model_review.tasks[].bundle_version',
+              'a review task names no bundle version')
+         if isinstance(doc.get('model_review'), dict) else none('model_and_prompt_versions', 'no model was called in this run')),
         held('identity_references', bool(doc.get('authorization_matrix')), 'authorization_matrix, execution_records[].actor_ref',
              no_env),
         held('synthetic_data_version', bool(env) and _texts(env.get('seed_version')), 'environment.seed_version, environment.test_data',
@@ -163,7 +167,7 @@ def evidence_package(doc):
         held('error_records', bool(execs), 'execution_records[].error', 'no test was recorded'),
         held('timing', bool(execs) and all(_texts(e.get('started_at')) and _texts(e.get('ended_at')) for e in execs),
              'execution_records[].started_at and ended_at, limits.elapsed_seconds', 'a record has no start or end time'),
-        none('cost', 'no model is called: nothing is billed'),
+        none('cost', 'no model provider is called in this version: nothing is billed'),
         none('retries', 'no request is retried in this version'),
         held('cancellation', True, 'abort' if 'abort' in doc else 'no abort was requested; a cancelled case is named in execution_records[].result', ''),
         (held('reproduction_steps', all(any(by_id.get(i, {}).get('evidence') for i in f.get('execution_record_ids') or []) for f in findings),
@@ -196,6 +200,45 @@ def _package_problems(doc):
 
 ABORT_STEPS = ('dispatch_stopped', 'credentials_revoked', 'in_flight_ended', 'evidence_kept', 'in_flight_checked',
                'environment_isolated')  # TK-RUN-005
+
+
+def _model_review_problems(doc):
+    """〈定義：模型審查的最小路徑〉: the stage is completed exactly when the report has a model review; the
+    refusals are counted; a candidate enters the threat list exactly when the gate accepted it; a threat keeps
+    extraction and model apart (TK-DAT-007): one from the model names no extracted entry, one from the
+    requirements names no candidate; a task without a usable answer never leaves the run completed (TK-MOD-006)."""
+    if not isinstance(doc, dict) or 'model_review' not in doc:
+        return []
+    reviewed = doc['model_review'] if isinstance(doc['model_review'], dict) else None
+    problems = []
+    stage = next((s.get('status') for s in _list(doc, 'stages') if isinstance(s, dict) and s.get('stage') == 'model_review'), None)
+    if stage is not None and (stage == 'completed') != (reviewed is not None):
+        problems.append('stages: model_review is completed exactly when the report has a model review')
+    found = [t for t in _list(doc, 'threats') if isinstance(t, dict)]
+    for t in found:
+        from_model = t.get('source') == 'model'
+        if from_model and (t.get('entries') or t.get('state') == 'scheduled' or not t.get('candidate_id')):
+            problems.append(f'threats: {t.get("threat_id")!r} is from the model: it names its candidate, no extracted entry, and is not scheduled')
+        if not from_model and ('candidate_id' in t or 'checklist_item' in t):
+            problems.append(f'threats: {t.get("threat_id")!r} is from the requirements and carries model fields')
+    candidates = [c for c in (reviewed or {}).get('candidates') or [] if isinstance(c, dict)]
+    accepted = sorted(str(c.get('candidate_id')) for c in candidates if c.get('decision') == 'accepted')
+    if accepted != sorted(str(t.get('candidate_id')) for t in found if t.get('source') == 'model'):
+        problems.append('model_review: the threats from the model are not the candidates the gate accepted')
+    if reviewed is None:
+        return problems
+    tasks = [t for t in reviewed.get('tasks') or [] if isinstance(t, dict)]
+    rejected = sum(c.get('decision') == 'rejected' for c in candidates)
+    if sum(r.get('rejected', 0) for r in reviewed.get('rejected_counts') or [] if isinstance(r, dict)) != rejected:
+        problems.append('model_review: rejected_counts does not count the rejected candidates')
+    known = {t.get('task_id') for t in tasks}
+    problems += [f'model_review: candidate {c.get("candidate_id")!r} is of a task that is not listed'
+                 for c in candidates if c.get('task_id') not in known]
+    if any(t.get('coverage') != 'full' for t in tasks) and doc.get('status') == 'completed':
+        problems.append('status: a run with a review task that got no usable answer is not completed (TK-MOD-006)')
+    version = (reviewed.get('bundle') or {}).get('version')
+    problems += [f'model_review: task {t.get("task_id")!r} names another bundle version' for t in tasks if t.get('bundle_version') != version]
+    return problems
 
 
 def _threat_problems(doc):
@@ -723,6 +766,47 @@ def _account(account):
     return f'{_inline(account["login"])}（{_inline(account["id"])}）'
 
 
+REVIEW_OUTCOME_LABELS = {'answered': '已回答', 'refusal': '拒答', 'empty': '空回應', 'truncated': '截斷',
+                         'rate_limited': '限流', 'timeout': '逾時', 'unavailable': '端點不可用', 'format_error': '格式錯誤'}
+REVIEW_COVERAGE_LABELS = {'full': '完整審查', 'blocked': '受阻'}
+ITEM_STATE_LABELS = {'candidate': '有候選', 'checked_none': '已檢查未發現', 'undetermined': '無法判定'}
+GATE_LABELS = {'accepted': '進入威脅清單', 'needs_evidence': '進入補證隊列', 'rejected': '拒收'}
+THREAT_SOURCE_LABELS = {'requirement': '需求', 'model': '模型候選'}
+
+
+def _model_review_section(doc):
+    """〈定義：模型審查的最小路徑〉: what was asked of which model, what each task came to, and where each
+    candidate went. The model's own words are shown as such."""
+    reviewed = doc.get('model_review')
+    lines = ['', '## 模型審查', '']
+    if not reviewed:
+        return lines + ['（本次執行沒有模型審查：沒有設定模型適配器，沒有任何內容送往模型）']
+    full = sum(t['coverage'] == 'full' for t in reviewed['tasks'])
+    lines += [f'- **審查組合版本（TK-REV-014）**：{_code(reviewed["bundle"]["version"])}'
+              f'（檢查清單 {_code(reviewed["bundle"]["checklist_id"])} v{reviewed["bundle"]["checklist_version"]}）',
+              f'- **適配器與模型家族**：{_code(reviewed["adapter"]["adapter_id"])}，家族 {_codes(reviewed["families"])}',
+              '- **單一模型家族的限制（TK-MOD-013）**：',
+              *[f'  - {_inline(x)}' for x in reviewed['limitations']],
+              f'- **審查任務**：{len(reviewed["tasks"])} 個，完整審查 {full} 個、受阻 {len(reviewed["tasks"]) - full} 個。'
+              '拒答、空回應、截斷、限流、逾時、端點不可用與格式錯誤都是受阻，不是未發現（TK-MOD-006）。', '',
+              '| 任務 | 結果 | 審查狀態 | 模型逐項的說法（不計入覆蓋率，不是安全證據） |', '| :--- | :--- | :--- | :--- |']
+    for t in reviewed['tasks']:
+        said = '、'.join(f'{_tcode(i["item_id"])} {ITEM_STATE_LABELS[i["state"]]}' for i in t['item_states']) or '—'
+        outcome = REVIEW_OUTCOME_LABELS[t['outcome']] + (f'：{_cell(t["detail"])}' if t['detail'] else '')
+        lines.append(f'| {_tcode(t["task_id"])} | {outcome} | {REVIEW_COVERAGE_LABELS[t["coverage"]]} | {said} |')
+    counts = '；'.join(f'家族 {_code(r["family"])}、組合 {_code(r["bundle_version"])}：{r["rejected"]} 件' for r in reviewed['rejected_counts'])
+    lines += ['', f'- **候選（TK-REV-020）**：{len(reviewed["candidates"])} 件；拒收件數 {counts}'
+              + ('' if reviewed['candidates'] else '（沒有候選不代表沒有問題）')]
+    for c in reviewed['candidates']:
+        about = f'{_code(c["object_ref"])}、需求 {_code(c["requirement_id"])}、清單項目 {_code(c["checklist_item"])}、根因 {_code(c["root_cause"])}' \
+            if c['decision'] != 'rejected' else '（內容不採用）'
+        lines.append(f'  - {_code(c["candidate_id"])}：{GATE_LABELS[c["decision"]]}；{about}'
+                     + (f'；原因：{_inline(c["reason"])}' if c['reason'] else ''))
+        if c['claim']:
+            lines.append(f'    - 模型的主張（原文，僅供閱讀，不參與任何判定）：{_inline(c["claim"])}')
+    return lines
+
+
 THREAT_STATE_LABELS = {'scheduled': '已排程', 'untested': '未測試', 'unsupported': '不支援（需人工驗證）'}
 THREAT_OPERATION_LABELS = {'read': '讀取', 'create': '新增', 'update': '修改', 'delete': '刪除'}
 CONVERSION_LABELS = {'converted': '成功', 'unsupported': '不支援', 'precondition_insufficient': '前置條件不足',
@@ -754,8 +838,9 @@ def _threats_section(doc):
               '| 威脅 | 需求 | 資源 | 操作 | 狀態 | 測試或原因 |', '| :--- | :--- | :--- | :--- | :--- | :--- |']
     for t in found:
         detail = _codes(t['declarations'], cell=True) if t['state'] == 'scheduled' else _cell(t['reason'])
+        operation = THREAT_OPERATION_LABELS[t['operation']] if t['operation'] else f'（{THREAT_SOURCE_LABELS[t["source"]]}）'
         lines.append(f'| {_tcode(t["threat_id"])} | {_tcode(t["requirement_id"])} v{t["requirement_version"]} | {_tcode(t["resource"])} | '
-                     f'{THREAT_OPERATION_LABELS[t["operation"]]} | {THREAT_STATE_LABELS[t["state"]]} | {detail} |')
+                     f'{operation} | {THREAT_STATE_LABELS[t["state"]]} | {detail} |')
     failed = [c for c in doc.get('conversions') or [] if c['result'] != 'converted']
     lines += ['', f'- **測試宣告的轉換（TK-DAT-010）**：{len(doc.get("conversions") or [])} 筆，其中 {len(failed)} 筆沒有轉成測試'
               + ('：' if failed else '')]
@@ -1174,6 +1259,7 @@ def render_markdown(doc):
     if doc.get('authorization'):
         lines += _authorization_section(doc)
 
+    lines += _model_review_section(doc)
     lines += _threats_section(doc)
     lines += _relaxations_section(doc)
     lines += _environment_section(doc.get('environment'), doc.get('relaxations'))

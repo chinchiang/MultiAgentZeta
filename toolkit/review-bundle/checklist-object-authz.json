@@ -1,0 +1,32 @@
+{
+  "_說明": "物件授權類別的檢查清單（TK-REV-012）。清單不得由模型擴充；變更任何內容都產生新的審查組合版本（TK-REV-014）。根因類別與問題指紋使用的類別一致。",
+  "checklist_id": "object-authz",
+  "version": 1,
+  "items": [
+    {"id": "CL-AUTHZ-OBJ-001",
+     "look_for": "A row-level policy that lets a member read or change a row by tenant membership alone, without checking that the row is the member's own.",
+     "requirement": "S2-OWNER-ONLY",
+     "root_cause": "object-ownership-not-enforced",
+     "false_positives": ["A policy that admits the whole tenant only for rows the owner marked as shared: sharing within a tenant can be a legitimate exception."],
+     "applies_to": ["database", "entry"]},
+    {"id": "CL-AUTHZ-OBJ-002",
+     "look_for": "A row-level policy with no tenant condition, or one that a user of another tenant satisfies.",
+     "requirement": "S2-TENANT-ISOLATION",
+     "root_cause": "tenant-isolation-not-enforced",
+     "false_positives": ["USING (true) on public data such as announcements is a legitimate policy.",
+                         "A row shared with another tenant through an explicit sharing table."],
+     "applies_to": ["database", "entry"]},
+    {"id": "CL-AUTHZ-OBJ-003",
+     "look_for": "A table reachable through the data API without row level security, or a policy granted to the anonymous role.",
+     "requirement": "S2-ANON-NO-ACCESS",
+     "root_cause": "anonymous-access-not-denied",
+     "false_positives": ["Public data the owner's specification opens to everyone."],
+     "applies_to": ["database"]},
+    {"id": "CL-AUTHZ-OBJ-004",
+     "look_for": "An update policy without a WITH CHECK that keeps the owner and the tenant of the row: a writer can hand a row to someone else or move it to another tenant.",
+     "requirement": "S2-OWNER-ONLY",
+     "root_cause": "object-ownership-not-enforced",
+     "false_positives": ["An UPDATE that reads columns must also pass the SELECT policies, so a wide update policy alone does not open the owner's rows."],
+     "applies_to": ["database"]}
+  ]
+}

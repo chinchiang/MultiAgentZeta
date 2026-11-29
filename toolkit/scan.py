@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 
 import toolkit
 from toolkit import (authorization, confirmation, control, coverage, e1, environment, extract, inventory, item_rule,
-                     journal as run_journal, observer, policy, report, review, threats)
+                     journal as run_journal, model_review, observer, policy, report, review, threats)
 
 SOURCE_ID = 'toolkit.scan'
 FINGERPRINT_VERSION = 'fp-authz-v1'
@@ -153,6 +153,7 @@ class _RunState:
     self_validation: bool = False  # 〈定義：故障注入〉: only such a run takes tests with a fault
     # 〈定義：續跑〉 (TK-RUN-003): what the results of this run depend on, each case as a job, and the jobs sent
     relaxations: list = field(default_factory=list)  # 〈定義：第二人核准〉: each with its second approval
+    model: object = None  # the model adapter of the run (toolkit.adapters), or None: no model review
     inputs: dict = field(default_factory=dict)
     jobs: dict = field(default_factory=dict)  # test_id -> {'job_id', 'input_digest'}
     dispatched: set = field(default_factory=set)
@@ -1325,7 +1326,7 @@ def _environment_report(profile):
 
 
 def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None, self_validation=False,
-        journal=None, resume=None):
+        journal=None, resume=None, model=None):
     """Run the manifest's tests against its project and return the report and its Markdown.
 
     A run that cannot start (source digest mismatch, BuildRecipe step blocked) is
@@ -1336,13 +1337,15 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
     (TK-VAL-001): only then may a test carry a fault to inject (〈定義：故障注入〉). It is not a field of the
     ScanManifest, so the plan of a scan cannot turn it on. journal takes an entry before a case is sent and one
     with its result (〈定義：續跑〉); resume is what an earlier run left: its judged cases are carried over
-    instead of being sent again, unless the two runs differ in what their results depend on.
+    instead of being sent again, unless the two runs differ in what their results depend on. model is the
+    model adapter of the run (toolkit.adapters): with one, the review tasks of the inventory are sent to it
+    (〈定義：模型審查的最小路徑〉); without one the model-review stage does not run.
     """
     abort = abort or Abort(clock)
     run_start = datetime.now(timezone.utc)
     run_id = f'run-{run_start:%Y%m%d%H%M%S}-{secrets.token_hex(3)}'
     state = _RunState(manifest, _Records(run_id, _commit(manifest)), clock=clock, started=clock(),
-                      self_validation=self_validation, resume=resume)
+                      self_validation=self_validation, resume=resume, model=model)
     problem = _preflight(state, run_start)
     if problem:
         return _blocked(state, problem, stage='preflight')
@@ -1586,13 +1589,47 @@ def _blocked(state, reason, stage='preflight', measure=None):
 
 
 NOT_IMPLEMENTED = {'status': 'not_run', 'reason': 'stage not implemented in this toolkit version'}
+NO_MODEL = 'no model adapter was given to this run; nothing was sent to a model'
+MODEL_THREAT_REASON = ('raised by the model review: a candidate, not a result; no test declaration is linked to a '
+                       'model candidate in this version')
+
+
+def _model_review(state, inv):
+    """〈定義：模型審查的最小路徑〉: the model-review record of the run, or None when no model was given or the
+    source was not read. Each task's record becomes a record of the run, with the common fields and the review
+    bundle version (TK-REV-014)."""
+    if state.model is None or not state.listed.items or any(u['file'] == '(project)' for u in inv['unresolved']):
+        return None
+    files = {path: text for path, text in extract.read_migrations(state.manifest['target']['project']).items()
+             if text is not None}
+    in_scope = {i['item_id'] for i in state.listed.items.values() if not i['out_of_scope']}
+    found = model_review.review(inv, files, in_scope, state.model)
+    found['tasks'] = [state.records.new('review', **task) for task in found['tasks']]
+    return found
+
+
+def _model_threats(state, reviewed):
+    """The candidates that passed the gate, as threats (TK-REV-020). They say they come from the model and carry
+    nothing of the extraction; the claim is kept for people and decides nothing (TK-PIJ-002, TK-DAT-007)."""
+    out = []
+    for c in (reviewed or {}).get('candidates', []):
+        if c['decision'] != 'accepted':
+            continue
+        item = state.listed.items[c['requirement_id']]
+        out.append({'threat_id': f'THR-M:{c["candidate_id"]}', 'source': 'model', 'rule': c['bundle_version'],
+                    'requirement_id': c['requirement_id'], 'requirement_version': item['version'],
+                    'requirement_status': item['status'], 'resource': c['object_ref'], 'operation': None,
+                    'weakness': c['root_cause'], 'stride': [], 'entries': [], 'state': 'untested',
+                    'reason': MODEL_THREAT_REASON, 'templates': [], 'declarations': [],
+                    'candidate_id': c['candidate_id'], 'checklist_item': c['checklist_item']})
+    return out
 
 
 def _stages(preflight, dynamic_execution):
     """The six stages of 〈定義：工作階段〉 with their outcome in this run."""
     return [{'stage': 'preflight', **preflight},
             {'stage': 'static_analysis', **NOT_IMPLEMENTED},
-            {'stage': 'model_review', **NOT_IMPLEMENTED},
+            {'stage': 'model_review', 'status': 'not_run', 'reason': NO_MODEL},
             {'stage': 'threat_planning', **NOT_IMPLEMENTED},
             {'stage': 'dynamic_execution', **dynamic_execution},
             {'stage': 'judgement_report', 'status': 'completed'}]
@@ -1687,6 +1724,18 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
     if state.resume:
         doc['resume'] = _resume_report(state, executions)
     doc['threats'], doc['conversions'] = _threat_planning(state, inv)
+    doc['model_review'] = _model_review(state, inv)
+    if doc['model_review']:
+        doc['threats'] = doc['threats'] + _model_threats(state, doc['model_review'])
+        blocked = [t['task_id'] for t in doc['model_review']['tasks'] if t['coverage'] != model_review.FULL]
+        for stage in doc['stages']:
+            if stage['stage'] == 'model_review':
+                stage.clear()
+                stage.update({'stage': 'model_review', 'status': 'completed'})
+        if blocked and doc['status'] == 'completed':  # TK-MOD-006: a task without an answer is not a clean run
+            doc['status'] = 'partial'
+            doc['status_reason'] = (f'{len(blocked)} of {len(doc["model_review"]["tasks"])} review tasks got no usable '
+                                    f'answer from the model ({", ".join(blocked)}); that is not "nothing found"')
     doc['threat_summary'] = threats.summary(doc['threats'])
     for stage in doc['stages']:  # 威脅與測試規劃: done whenever the list and the declarations could be read
         if stage['stage'] == 'threat_planning':

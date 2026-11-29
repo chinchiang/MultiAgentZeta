@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import toolkit
-from toolkit import e1, extract, policy, report, scan
+from toolkit import e1, extract, model_review, policy, report, scan
 
 EXPECTED = ('passed', 'failed', 'undetermined')
 SOURCE_FIELDS = ('method', 'evidence', 'labelled_by', 'labelled_at')
@@ -150,6 +150,9 @@ def components(matrix, lock_text, workflows, template):
                             'toolkit/policy-templates', policy.template_digest(template)))
     found.append(_component('rule', extract.RULE, extract.RULE.rpartition('-')[2], 'toolkit/extract.py',
                             _file_digest(extract.__file__)))
+    checklist = model_review.load_checklist()  # TK-REV-012: the review checklist is a rule of the toolkit too
+    found.append(_component('rule', f'checklist-{checklist["checklist_id"]}', str(checklist['version']), 'toolkit/review-bundle',
+                            _file_digest(model_review.BUNDLE_DIR / 'checklist-object-authz.json')))
     return found
 
 
