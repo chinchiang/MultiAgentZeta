@@ -13,7 +13,7 @@ from pathlib import Path
 
 import jsonschema
 
-from toolkit import adapters, extract, inventory as inventory_module
+from toolkit import adapters, extract, inventory as inventory_module, secrets_scan
 
 BUNDLE_DIR = Path(__file__).with_name('review-bundle')
 OUTPUT_SCHEMA = json.loads((Path(__file__).with_name('schemas') / 'review-output-v1.json').read_text(encoding='utf-8'))
@@ -135,8 +135,15 @@ def _parsed(answer, items):
     return output, None
 
 
-def review_task(task, slice_, review_bundle, adapter):
+SCAN_FAILED = 'secret_scan_failed'  # TK-SEC-002: the content was not sent, or the answer was not used
+
+
+def review_task(task, slice_, review_bundle, adapter, scanner):
     """Send one task to the model and read its answer. Returns the task's record and its raw candidates.
+
+    Everything that is sent is first scanned for secrets and masked, and the masked copy is verified; when the
+    scan fails nothing is sent and the task is blocked (TK-SEC-001, TK-SEC-002). The answer is scanned and
+    masked again before it is read (TK-SEC-004), and so is what the provider said about a failure.
 
     The record says what the task came to from facts only: 'full' when an answer in the internal format came
     back for the whole slice, 'blocked' for anything else, with the worker's outcome (TK-MOD-006). The item
@@ -146,10 +153,24 @@ def review_task(task, slice_, review_bundle, adapter):
                'prompt': review_bundle['prompt'],
                'checklist': [{k: i[k] for k in ('id', 'look_for', 'requirement', 'root_cause', 'false_positives')} for i in items],
                'output_format': OUTPUT_SCHEMA}
-    answer = adapter.review(copy.deepcopy(request))  # the worker gets a copy: nothing it does to it reaches the run
     record = {'task_id': task['id'], 'kind': task['kind'], 'unit': task['unit'], 'slice_digest': slice_['digest'],
               'bundle_version': review_bundle['version'], 'adapter_id': adapter.adapter_id, 'family': adapter.family,
-              'outcome': answer.outcome, 'detail': answer.detail or None, 'coverage': BLOCKED, 'item_states': []}
+              'outcome': SCAN_FAILED, 'detail': None, 'coverage': BLOCKED, 'item_states': [],
+              'secrets': {'sent': False, 'input_masked': 0, 'output_masked': 0}}
+    try:
+        sent, hits = secrets_scan.mask_tree(scanner, request)  # a masked copy: nothing the worker does reaches the run
+    except secrets_scan.ScanFailed as e:
+        return {**record, 'detail': f'nothing was sent: {e}'}, []
+    record['secrets'].update(sent=True, input_masked=len(hits))
+    answer = adapter.review(sent)
+    try:
+        detail, in_detail = secrets_scan.mask_text(scanner, answer.detail or '')
+        content, in_content = secrets_scan.mask_text(scanner, answer.content) if answer.content is not None else (None, [])
+    except secrets_scan.ScanFailed as e:
+        return {**record, 'detail': f'the answer was not used: {e}'}, []
+    record['secrets']['output_masked'] = len(in_detail) + len(in_content)
+    record.update(outcome=answer.outcome, detail=detail or None)
+    answer = adapters.Answer(answer.outcome, content, detail)
     if answer.outcome != 'answered':
         return record, []
     output, problem = _parsed(answer, items)
@@ -304,9 +325,23 @@ def refuse_write_access(adapter):
                          'no write or merge permission (TK-EVD-011)')
 
 
-def review(inventory, files, requirements, adapter, checklist=None):
+def _project_secrets(scanner, project):
+    """What the project's files hold (TK-SEC-010, TK-SEC-011), or why that is not known."""
+    if project is None:
+        return {'scanned': False, 'problem': 'no project directory was given to the review'}
+    try:
+        return {'scanned': True, 'problem': None, **secrets_scan.scan_project(scanner, project)}
+    except secrets_scan.ScanFailed as e:
+        return {'scanned': False, 'problem': str(e)}
+
+
+def review(inventory, files, requirements, adapter, checklist=None, scanner=None, project=None):
     """Review every task of the inventory with one model (#13). files is the project's text by path; requirements
-    the identifiers of the confirmation items in scope. Returns the model-review record of a report:
+    the identifiers of the confirmation items in scope; scanner the secret scanner (the built-in one with an
+    empty salt when none is given); project the project directory, whose files are scanned for secrets.
+    Returns the model-review record of a report:
+
+      secrets       the scan of the project's files and what was masked on the way out and back (TK-SEC-001..006)
 
       bundle        the version of the review bundle and the digests of its parts (TK-REV-014)
       adapter, families, limitations   which model family was asked, and what one family cannot give (TK-MOD-013)
@@ -318,10 +353,11 @@ def review(inventory, files, requirements, adapter, checklist=None):
       rejected_counts  refusals by model family and bundle version; none is dropped silently
     """
     refuse_write_access(adapter)
+    scanner = scanner if scanner is not None else secrets_scan.Scanner(b'')
     review_bundle = bundle(adapter, checklist)
     tasks, candidates = [], []
     for task in review_tasks(inventory):
-        record, raw = review_task(task, slice_of(task, inventory), review_bundle, adapter)
+        record, raw = review_task(task, slice_of(task, inventory), review_bundle, adapter, scanner)
         tasks.append(record)
         for n, candidate in enumerate(raw, 1):
             decision, reason = gate(candidate, task, files, inventory, requirements, review_bundle['checklist'])
@@ -341,12 +377,41 @@ def review(inventory, files, requirements, adapter, checklist=None):
                                'missing': missing, 'path': path_state(candidate, files) if kept else None})
     found = groups(candidates)
     rejected = sum(c['decision'] == 'rejected' for c in candidates)
+    secrets = {'rule_version': getattr(scanner, 'rule_version', None), 'validity': secrets_scan.VALIDITY,
+               'input_masked': sum(t['secrets']['input_masked'] for t in tasks),
+               'output_masked': sum(t['secrets']['output_masked'] for t in tasks),
+               'not_sent': [t['task_id'] for t in tasks if not t['secrets']['sent']],
+               'project': _project_secrets(scanner, project), 'limitations': list(SCAN_LIMITS)}
+    record = _reviewed(review_bundle, adapter, tasks, candidates, found, rejected, secrets)
+    try:  # TK-SEC-004: what goes into the report is scanned once more, whatever path it came by
+        record, late = secrets_scan.mask_tree(scanner, record)
+        record['secrets']['record_masked'] = len(late)
+    except secrets_scan.ScanFailed as e:  # then no free text of the model or the provider is kept
+        for c in record['candidates']:
+            c['claim'] = None
+        for t in record['tasks']:
+            t['detail'] = None if t['outcome'] == 'answered' else 'withheld: the record could not be scanned for secrets'
+            t['item_states'] = [{k: v for k, v in i.items() if k != 'reason'} for i in t['item_states']]
+        record['secrets']['record_masked'] = None
+        record['secrets']['record_problem'] = str(e)
+    return record
+
+
+# TK-SEC-004, TK-SEC-006, TK-SEC-010: what the scan does not give, said in every report that has one.
+SCAN_LIMITS = (
+    'a scanner finds what its rules describe: masked content may still hold a secret no rule matches, so masking does not make content fit to send anywhere (TK-SEC-004)',
+    'no secret that was found was tried against any service; every one is treated as still valid (TK-SEC-006)',
+    'only the model review path is scanned: this version sends nothing else to a model or an external service',
+)
+
+
+def _reviewed(review_bundle, adapter, tasks, candidates, found, rejected, secrets):
     return {'bundle': {'version': review_bundle['version'], 'parts': review_bundle['parts'],
                        'checklist_id': review_bundle['checklist'].get('checklist_id'),
                        'checklist_version': review_bundle['checklist'].get('version')},
             'adapter': review_bundle['adapter'], 'families': [adapter.family],
             'limitations': list(SINGLE_FAMILY),
-            'permissions': dict(PERMISSIONS),
+            'permissions': dict(PERMISSIONS), 'secrets': secrets,
             'tasks': tasks, 'candidates': candidates, 'groups': found,
             'evidence_queue': evidence_queue(candidates, found),
             'rejected_counts': [{'family': adapter.family, 'bundle_version': review_bundle['version'], 'rejected': rejected}]}
