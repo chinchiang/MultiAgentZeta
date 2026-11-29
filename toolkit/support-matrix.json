@@ -25,5 +25,13 @@
   "build_images": {
     "busybox": {"image": "public.ecr.aws/docker/library/busybox:1.37.0",
                 "digest": "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"}
-  }
+  },
+  "_changes": "固定內容的變更紀錄（TK-SUP-002，〈定義：v0.1 驗收〉 供應鏈固定）。每次變更一筆：日期、涉及的元件（名稱，或 kind:<種類> 表示該種類全部）、測試紀錄（變更後通過的 CI 執行）與回復方式。變更只經由 PR 進入，PR 上的 CI 即測試紀錄；回復是還原該次提交，前一版的固定內容在版本歷史中。",
+  "changes": [
+    {"date": "2026-11-28",
+     "components": ["supabase-cli", "docker-engine", "db", "auth", "rest", "kong", "busybox",
+                    "kind:python_package", "kind:ci_action", "kind:rule"],
+     "test_record": "GitHub Actions env-tests run 46201339483 and docs-check run 46201339465 on pull request 96 (2026-11-28): every environment test passed with these pins, and the EnvironmentProfile listed nothing outside the support matrix",
+     "rollback": "revert the commit that changed the pinned file (toolkit/support-matrix.json, toolkit/requirements.lock, .github/workflows/*.yml, toolkit/policy-templates/*, toolkit/extract.py); the earlier pins are in the version history"}
+  ]
 }
