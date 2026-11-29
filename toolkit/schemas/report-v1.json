@@ -25,7 +25,7 @@
   ],
   "required": ["status", "manifest", "stages", "requirements", "authorization_matrix", "execution_records", "findings",
                "coverage", "limits", "source_changes", "review_record", "review_summary", "toolkit_version",
-               "evidence_package", "relaxations", "threats", "conversions", "threat_summary"],
+               "evidence_package", "relaxations", "threats", "conversions", "threat_summary", "model_review"],
   "unevaluatedProperties": false,
   "properties": {
     "limits": {
@@ -325,10 +325,11 @@
         "required": ["threat_id", "source", "rule", "requirement_id", "requirement_version", "requirement_status", "resource",
                      "operation", "weakness", "stride", "entries", "state", "reason", "templates", "declarations"],
         "properties": {
-          "threat_id": {"$ref": "#/$defs/text"}, "source": {"enum": ["requirement"]}, "rule": {"$ref": "#/$defs/text"},
+          "threat_id": {"$ref": "#/$defs/text"}, "source": {"enum": ["requirement", "model"]}, "rule": {"$ref": "#/$defs/text"},
+          "candidate_id": {"$ref": "#/$defs/text"}, "checklist_item": {"$ref": "#/$defs/text"},
           "requirement_id": {"$ref": "#/$defs/text"}, "requirement_version": {"type": "integer", "minimum": 1},
           "requirement_status": {"enum": ["pending", "accepted", "modified", "not_applicable"]},
-          "resource": {"$ref": "#/$defs/text"}, "operation": {"enum": ["read", "create", "update", "delete"]},
+          "resource": {"$ref": "#/$defs/text"}, "operation": {"enum": ["read", "create", "update", "delete", null]},
           "weakness": {"$ref": "#/$defs/text"},
           "stride": {"type": "array", "items": {"enum": ["spoofing", "tampering", "repudiation", "information_disclosure", "denial_of_service", "elevation_of_privilege"]}},
           "entries": {"type": "array", "items": {"$ref": "#/$defs/text"}},
@@ -341,6 +342,77 @@
         "then": {"properties": {"declarations": {"minItems": 1}, "reason": {"type": "null"}}},
         "else": {"properties": {"declarations": {"maxItems": 0}, "reason": {"type": "string", "minLength": 1}}}
       }
+    },
+    "model_review": {
+      "description": "〈定義：模型審查的最小路徑〉 (TK-REV-014, TK-REV-019, TK-REV-020, TK-MOD-006, TK-MOD-013): null when no model was given to the run. Otherwise the review bundle version and the digests of its parts, the adapter and the model families asked, the limits of a single family, one record per review task and every candidate with where the gate sent it. A task's coverage comes from facts only: full when an answer in the internal format came back for the whole slice, blocked for anything else. item_states are the model's own words: they are no coverage and no evidence of safety.",
+      "oneOf": [{"type": "null"}, {
+        "type": "object", "additionalProperties": false,
+        "required": ["bundle", "adapter", "families", "limitations", "tasks", "candidates", "rejected_counts"],
+        "properties": {
+          "bundle": {"type": "object", "additionalProperties": false,
+                     "required": ["version", "parts", "checklist_id", "checklist_version"],
+                     "properties": {"version": {"type": "string", "pattern": "^rb-[0-9a-f]{12}$"},
+                                    "parts": {"type": "object", "additionalProperties": false,
+                                              "required": ["prompt", "checklist", "output_format", "adapter"],
+                                              "patternProperties": {"^.*$": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}},
+                                    "checklist_id": {"$ref": "#/$defs/text"}, "checklist_version": {"type": "integer", "minimum": 1}}},
+          "adapter": {"type": "object", "additionalProperties": false, "required": ["adapter_id", "family"],
+                      "properties": {"adapter_id": {"$ref": "#/$defs/text"}, "family": {"$ref": "#/$defs/text"}}},
+          "families": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}},
+          "limitations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}},
+          "tasks": {
+            "type": "array",
+            "items": {
+              "allOf": [{"$ref": "#/$defs/common"}],
+              "type": "object", "unevaluatedProperties": false,
+              "required": ["task_id", "kind", "unit", "slice_digest", "bundle_version", "adapter_id", "family", "outcome",
+                           "detail", "coverage", "item_states"],
+              "properties": {
+                "task_id": {"$ref": "#/$defs/text"}, "kind": {"enum": ["entry", "database"]}, "unit": {"$ref": "#/$defs/text"},
+                "slice_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+                "bundle_version": {"type": "string", "pattern": "^rb-[0-9a-f]{12}$"},
+                "adapter_id": {"$ref": "#/$defs/text"}, "family": {"$ref": "#/$defs/text"},
+                "outcome": {"enum": ["answered", "refusal", "empty", "truncated", "rate_limited", "timeout", "unavailable", "format_error"]},
+                "detail": {"type": ["string", "null"]},
+                "coverage": {"enum": ["full", "blocked"]},
+                "item_states": {"type": "array", "items": {
+                  "type": "object", "additionalProperties": false, "required": ["item_id", "state"],
+                  "properties": {"item_id": {"$ref": "#/$defs/text"}, "state": {"enum": ["candidate", "checked_none", "undetermined"]},
+                                 "reason": {"type": "string"}}}}
+              },
+              "if": {"properties": {"outcome": {"const": "answered"}}},
+              "then": {"properties": {"coverage": {"const": "full"}}},
+              "else": {"properties": {"coverage": {"const": "blocked"}, "item_states": {"maxItems": 0}}}
+            }
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["candidate_id", "task_id", "bundle_version", "family", "decision", "reason", "checklist_item",
+                           "root_cause", "object_ref", "requirement_id", "suggested_template", "location", "preconditions",
+                           "claim", "confidence"],
+              "properties": {
+                "candidate_id": {"$ref": "#/$defs/text"}, "task_id": {"$ref": "#/$defs/text"},
+                "bundle_version": {"$ref": "#/$defs/text"}, "family": {"$ref": "#/$defs/text"},
+                "decision": {"enum": ["accepted", "needs_evidence", "rejected"]},
+                "reason": {"type": ["string", "null"]},
+                "checklist_item": {}, "root_cause": {}, "object_ref": {}, "requirement_id": {}, "suggested_template": {},
+                "location": {}, "preconditions": {}, "claim": {"type": ["string", "null"]}, "confidence": {"type": ["number", "null"]}
+              },
+              "if": {"properties": {"decision": {"const": "accepted"}}},
+              "then": {"properties": {"reason": {"type": "null"}}},
+              "else": {"properties": {"reason": {"type": "string", "minLength": 1}}}
+            }
+          },
+          "rejected_counts": {
+            "type": "array",
+            "items": {"type": "object", "additionalProperties": false, "required": ["family", "bundle_version", "rejected"],
+                      "properties": {"family": {"$ref": "#/$defs/text"}, "bundle_version": {"$ref": "#/$defs/text"},
+                                     "rejected": {"type": "integer", "minimum": 0}}}
+          }
+        }
+      }]
     },
     "conversions": {
       "description": "〈定義：威脅清單與受控轉換〉 (TK-THR-004, TK-DAT-010): one record per test declaration of the ScanManifest: what its conversion into a test came to, the precondition that did not hold, the threat it is about, the rule version and the digests of the declaration and of the test made from it.",

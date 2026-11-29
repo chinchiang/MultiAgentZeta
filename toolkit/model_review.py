@@ -8,8 +8,17 @@ finds none, so only hand-written inventories have them.
 """
 import hashlib
 import json
+from pathlib import Path
 
-from toolkit import extract, inventory as inventory_module
+import jsonschema
+
+from toolkit import adapters, extract, inventory as inventory_module
+
+BUNDLE_DIR = Path(__file__).with_name('review-bundle')
+OUTPUT_SCHEMA = json.loads((Path(__file__).with_name('schemas') / 'review-output-v1.json').read_text(encoding='utf-8'))
+OUTSIDE = 'outside_checklist'
+# 〈定義：覆蓋面向〉 模型審查: what a task comes to, from facts only (TK-REV-019).
+FULL, BLOCKED = 'full', 'blocked'
 
 
 def review_tasks(inventory):
@@ -52,3 +61,192 @@ def slice_of(task, inventory):
     content |= {'rule': inventory['rule'], 'supported_version': extract.SUPPORTED_VERSION}
     canonical = json.dumps(content, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
     return {**content, 'digest': 'sha256:' + hashlib.sha256(canonical.encode('utf-8')).hexdigest()}
+
+
+# --- review bundle (TK-REV-012, TK-REV-014) ---------------------------------------------------------------------
+
+def _sha(text):
+    return 'sha256:' + hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def load_checklist(path=None):
+    return json.loads((path or BUNDLE_DIR / 'checklist-object-authz.json').read_text(encoding='utf-8'))
+
+
+def checklist_problems(checklist):
+    """TK-REV-012: every item has an identifier, what to look for, the requirement it is about, its root cause
+    and its common false positives."""
+    problems = []
+    seen = set()
+    for i, item in enumerate(checklist.get('items') if isinstance(checklist, dict) else [] or []):
+        where = f'items[{i}]'
+        for name in ('id', 'look_for', 'requirement', 'root_cause'):
+            if not isinstance(item.get(name), str) or not item[name].strip():
+                problems.append(f'{where}: {name} must be a non-empty text')
+        if not isinstance(item.get('false_positives'), list) or not item['false_positives']:
+            problems.append(f'{where}: false_positives must list at least one')
+        if not isinstance(item.get('applies_to'), list) or not set(item['applies_to']) <= set(TASK_KINDS):
+            problems.append(f'{where}: applies_to must name task kinds')
+        if item.get('id') in seen:
+            problems.append(f'{where}: {item.get("id")!r} is listed twice')
+        seen.add(item.get('id'))
+    if not seen:
+        problems.append('the checklist has no item')
+    return problems
+
+
+def bundle(adapter, checklist=None, prompt=None):
+    """The review bundle (TK-REV-014): the prompt template, the checklist, the output format, the applicability
+    rules (each item's applies_to, part of the checklist) and the adapter, with one version over all of them.
+    A change of any part gives another version."""
+    checklist = checklist if checklist is not None else load_checklist()
+    prompt = prompt if prompt is not None else (BUNDLE_DIR / 'prompt.md').read_text(encoding='utf-8')
+    parts = {'prompt': _sha(prompt),
+             'checklist': _sha(json.dumps(checklist, sort_keys=True, ensure_ascii=False)),
+             'output_format': _sha(json.dumps(OUTPUT_SCHEMA, sort_keys=True, ensure_ascii=False)),
+             'adapter': _sha(f'{adapter.adapter_id}\n{adapter.family}')}
+    version = 'rb-' + hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:12]
+    return {'version': version, 'parts': parts, 'checklist': checklist, 'prompt': prompt,
+            'adapter': {'adapter_id': adapter.adapter_id, 'family': adapter.family}}
+
+
+def applicable(checklist, task):
+    return [item for item in checklist['items'] if task['kind'] in item['applies_to']]
+
+
+# --- one task (TK-MOD-003, TK-MOD-006, TK-REV-019) -----------------------------------------------------------------
+
+def _parsed(answer, items):
+    """(output, None), or (None, why the answer is not in the internal format)."""
+    try:
+        output = json.loads(answer.content)
+    except (ValueError, RecursionError):
+        return None, 'the final content is not JSON'
+    errors = sorted(jsonschema.Draft202012Validator(OUTPUT_SCHEMA).iter_errors(output), key=lambda e: list(e.absolute_path))
+    structural = [e for e in errors if list(e.absolute_path)[:1] != ['candidates'] or len(e.absolute_path) < 2]
+    if structural:  # a candidate that is not well formed is refused on its own, further on (TK-REV-020)
+        e = structural[0]
+        return None, f'{"/".join(map(str, e.absolute_path)) or "(output)"}: {e.message}'[:300]
+    stated = [i['item_id'] for i in output['items']]
+    wanted = [i['id'] for i in items]
+    if sorted(stated) != sorted(wanted):  # TK-REV-019: a state for every applicable item, and for no other
+        return None, f'the item states are for {sorted(stated)}, not for the applicable items {sorted(wanted)}'
+    return output, None
+
+
+def review_task(task, slice_, review_bundle, adapter):
+    """Send one task to the model and read its answer. Returns the task's record and its raw candidates.
+
+    The record says what the task came to from facts only: 'full' when an answer in the internal format came
+    back for the whole slice, 'blocked' for anything else, with the worker's outcome (TK-MOD-006). The item
+    states are kept as the model's words: they are no coverage and no evidence of safety (TK-REV-019)."""
+    items = applicable(review_bundle['checklist'], task)
+    request = {'bundle_version': review_bundle['version'], 'task': dict(task), 'slice': slice_,
+               'prompt': review_bundle['prompt'],
+               'checklist': [{k: i[k] for k in ('id', 'look_for', 'requirement', 'root_cause', 'false_positives')} for i in items],
+               'output_format': OUTPUT_SCHEMA}
+    answer = adapter.review(request)
+    record = {'task_id': task['id'], 'kind': task['kind'], 'unit': task['unit'], 'slice_digest': slice_['digest'],
+              'bundle_version': review_bundle['version'], 'adapter_id': adapter.adapter_id, 'family': adapter.family,
+              'outcome': answer.outcome, 'detail': answer.detail or None, 'coverage': BLOCKED, 'item_states': []}
+    if answer.outcome != 'answered':
+        return record, []
+    output, problem = _parsed(answer, items)
+    if problem:  # TK-MOD-003: fine for the provider is not fine for the toolkit
+        return {**record, 'outcome': 'format_error', 'detail': problem}, []
+    record.update(coverage=FULL, item_states=[{'item_id': i['item_id'], 'state': i['state'], **(
+        {'reason': i['reason']} if 'reason' in i else {})} for i in output['items']])
+    return record, output['candidates']
+
+
+# --- the gate into ThreatIR (TK-REV-013, TK-REV-020) --------------------------------------------------------------
+
+def _candidate_errors(candidate):
+    validator = jsonschema.Draft202012Validator(OUTPUT_SCHEMA['properties']['candidates']['items'])
+    return [f'{"/".join(map(str, e.absolute_path)) or "(candidate)"}: {e.message}'[:200]
+            for e in sorted(validator.iter_errors(candidate), key=lambda e: list(e.absolute_path))]
+
+
+def _location_problem(location, files):
+    """Why a location is not in this commit, or None: the file is one of the project's, the lines are in it and
+    the symbol, when given, is written in it."""
+    text = files.get(location['file'])
+    if text is None:
+        return f'file {location["file"]!r} is not in this commit'
+    first, last = location['lines']
+    if first > last or last > len(text.splitlines()):
+        return f'lines {first}-{last} are not in {location["file"]}'
+    if location.get('symbol') and location['symbol'] not in text:
+        return f'symbol {location["symbol"]!r} is not in {location["file"]}'
+    return None
+
+
+def gate(candidate, task, files, inventory, requirements, checklist):
+    """Where a candidate goes (TK-REV-020): ('accepted' | 'needs_evidence' | 'rejected', reason). This is a
+    validity gate, not a confidence gate: the claim and the confidence are not read.
+
+      rejected        not in the format (including no checklist item, TK-REV-013), a checklist item that does
+                      not exist, or a location that is not in this commit
+      needs_evidence  the location exists, and the object or the requirement it names is not one the run knows
+      accepted        everything above holds: it enters ThreatIR
+    """
+    errors = _candidate_errors(candidate)
+    if errors:
+        return 'rejected', 'not in the candidate format: ' + '; '.join(errors[:3])
+    known_items = {i['id'] for i in checklist['items']}
+    if candidate['checklist_item'] != OUTSIDE and candidate['checklist_item'] not in known_items:
+        return 'rejected', f'checklist item {candidate["checklist_item"]!r} is not in the checklist'
+    problem = _location_problem(candidate['location'], files)
+    if problem:
+        return 'rejected', problem
+    objects = {i['ref'] for i in inventory['items'] if i['state'] == 'inventoried'}
+    if candidate['object_ref'] not in objects:
+        return 'needs_evidence', f'object {candidate["object_ref"]!r} is not an inventoried entry or object'
+    if candidate['requirement_id'] not in requirements:
+        return 'needs_evidence', f'requirement {candidate["requirement_id"]!r} is not in the confirmation list'
+    return 'accepted', None
+
+
+def review(inventory, files, requirements, adapter, checklist=None):
+    """Review every task of the inventory with one model (#13). files is the project's text by path; requirements
+    the identifiers of the confirmation items in scope. Returns the model-review record of a report:
+
+      bundle        the version of the review bundle and the digests of its parts (TK-REV-014)
+      adapter, families, limitations   which model family was asked, and what one family cannot give (TK-MOD-013)
+      tasks         one record per task (review_task)
+      candidates    every candidate with where the gate sent it and why (TK-REV-020)
+      rejected_counts  refusals by model family and bundle version; none is dropped silently
+    """
+    review_bundle = bundle(adapter, checklist)
+    tasks, candidates = [], []
+    for task in review_tasks(inventory):
+        record, raw = review_task(task, slice_of(task, inventory), review_bundle, adapter)
+        tasks.append(record)
+        for n, candidate in enumerate(raw, 1):
+            decision, reason = gate(candidate, task, files, inventory, requirements, review_bundle['checklist'])
+            shown = candidate if isinstance(candidate, dict) else {}
+            candidates.append({'candidate_id': f'{task["id"]}#{n}', 'task_id': task['id'],
+                               'bundle_version': review_bundle['version'], 'family': adapter.family,
+                               'decision': decision, 'reason': reason,
+                               **{k: shown.get(k) for k in ('checklist_item', 'root_cause', 'object_ref', 'requirement_id',
+                                                            'suggested_template')},
+                               'location': shown.get('location') if decision != 'rejected' else None,
+                               'preconditions': shown.get('preconditions') if decision != 'rejected' else None,
+                               'claim': shown.get('claim') if decision != 'rejected' and isinstance(shown.get('claim'), str) else None,
+                               'confidence': shown.get('confidence') if decision != 'rejected' else None})
+    rejected = sum(c['decision'] == 'rejected' for c in candidates)
+    return {'bundle': {'version': review_bundle['version'], 'parts': review_bundle['parts'],
+                       'checklist_id': review_bundle['checklist'].get('checklist_id'),
+                       'checklist_version': review_bundle['checklist'].get('version')},
+            'adapter': review_bundle['adapter'], 'families': [adapter.family],
+            'limitations': list(SINGLE_FAMILY),
+            'tasks': tasks, 'candidates': candidates,
+            'rejected_counts': [{'family': adapter.family, 'bundle_version': review_bundle['version'], 'rejected': rejected}]}
+
+
+# TK-MOD-013: what a review by one model family cannot give, said in every report that has one.
+SINGLE_FAMILY = (
+    'one model family reviewed the slices: nothing here was cross-checked by a model of another family',
+    'a task the model answered "checked, nothing found" for is not evidence of safety and is not coverage (TK-REV-019)',
+    "a candidate's root cause may be unknown and its confidence, when given, is only an order, not a probability (TK-DAT-002)",
+)

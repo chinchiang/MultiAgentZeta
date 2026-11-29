@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/chinchiang/MultiAgentZeta/toolkit/schemas/review-output-v1.json",
+  "title": "Review output, internal format (〈定義：候選問題欄位〉, TK-REV-018, TK-REV-019, TK-MOD-003)",
+  "description": "What a review task's answer must be after the adapter took the final content out of the provider's response. Every field is limited by type or enumeration except claim, which is free text for people and decides nothing (TK-PIJ-002). An unknown field is refused.",
+  "type": "object",
+  "required": ["items", "candidates"],
+  "additionalProperties": false,
+  "properties": {
+    "items": {
+      "description": "TK-REV-019: one state for each checklist item that applies to the task.",
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["item_id", "state"],
+        "properties": {
+          "item_id": {"type": "string", "pattern": "^CL-[A-Z0-9-]+$"},
+          "state": {"enum": ["candidate", "checked_none", "undetermined"]},
+          "reason": {"type": "string", "maxLength": 500}
+        },
+        "if": {"properties": {"state": {"const": "undetermined"}}},
+        "then": {"required": ["reason"], "properties": {"reason": {"minLength": 1}}}
+      }
+    },
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["checklist_item", "root_cause", "object_ref", "location", "requirement_id", "preconditions", "suggested_template", "claim"],
+        "properties": {
+          "checklist_item": {"description": "TK-REV-013: the item it comes from, or outside_checklist.",
+                             "type": "string", "pattern": "^(CL-[A-Z0-9-]+|outside_checklist)$"},
+          "root_cause": {"description": "TK-DAT-002: unknown is a valid answer; a classification is never made up.",
+                         "enum": ["object-ownership-not-enforced", "tenant-isolation-not-enforced", "anonymous-access-not-denied", "unknown"]},
+          "cwe_id": {"description": "TK-DAT-002: optional, and null when not known.", "type": ["string", "null"], "pattern": "^CWE-[0-9]+$"},
+          "object_ref": {"type": "string", "minLength": 1, "maxLength": 200},
+          "location": {
+            "type": "object", "additionalProperties": false, "required": ["file", "lines"],
+            "properties": {"file": {"type": "string", "minLength": 1, "maxLength": 300},
+                           "symbol": {"type": ["string", "null"], "maxLength": 200},
+                           "lines": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 1}}}
+          },
+          "requirement_id": {"type": "string", "minLength": 1, "maxLength": 200},
+          "preconditions": {"type": "array", "uniqueItems": true,
+                            "items": {"enum": ["authenticated", "same_tenant_member", "other_tenant_user", "anonymous", "knows_resource_id"]}},
+          "suggested_template": {"description": "TK-REV-018: a suggestion only; the template of a test is chosen by the controlled conversion (TK-THR-004).",
+                                 "enum": ["cross-user-read-v1", "cross-user-update-v1", "cross-user-delete-v1", "cross-user-create-v1", null]},
+          "claim": {"type": "string", "minLength": 1, "maxLength": 1000},
+          "confidence": {"description": "TK-DAT-002: only ever used to order candidates.", "type": "number", "minimum": 0, "maximum": 1}
+        }
+      }
+    }
+  }
+}
