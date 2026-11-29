@@ -1078,7 +1078,7 @@ class WhatEveryReportContains(unittest.TestCase):
         doc['environment']['test_data']['domain_exceptions'] = [
             {'account': 'billing@partner.io', 'reason': 'sandbox', 'confirmed_by': 'app-owner', 'confirmed_at': '2026-11-04T00:00:00Z'}]
         section = report.render_markdown(doc).split('## 例外', 1)[1].split('\n## ', 1)[0]
-        self.assertIn('網域例外 `billing@partner.io`（單人核准）', section)
+        self.assertIn('網域例外 `billing@partner.io`（單人核准，尚無第二人核准）', section)
 
 
 class ClaimsNoReportMakes(unittest.TestCase):

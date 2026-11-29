@@ -25,7 +25,7 @@
   ],
   "required": ["status", "manifest", "stages", "requirements", "authorization_matrix", "execution_records", "findings",
                "coverage", "limits", "source_changes", "review_record", "review_summary", "toolkit_version",
-               "evidence_package"],
+               "evidence_package", "relaxations"],
   "unevaluatedProperties": false,
   "properties": {
     "limits": {
@@ -274,7 +274,7 @@
           "minimum": 0
         },
         "single_approval": {
-          "description": "〈定義：確認清單〉 單人核准: modified and not applicable items in scope, approved by one person until a second approval exists (TK-REQ-014).",
+          "description": "〈定義：第二人核准〉 單人核准: the S2 items in scope whose relaxation (not applicable, or a 合法例外) no second person has approved or rejected (TK-REQ-014). validate() requires it to be the single approvals of relaxations.",
           "type": "array",
           "items": {"$ref": "#/$defs/text"}
         }
@@ -315,6 +315,44 @@
         "test_data": {"$ref": "#/$defs/attempts"}, "health": {"$ref": "#/$defs/attempts"},
         "recovery": {"$ref": "#/$defs/attempts"},
         "authentication": {"type": "object", "additionalProperties": {"$ref": "#/$defs/attempts"}}
+      }
+    },
+    "relaxations": {
+      "description": "〈定義：第二人核准〉 (TK-REQ-014, TK-SBX-012): every relaxation of the run and its second approval. kind confirmation_item: an S2 item in scope set aside as not applicable or made a 合法例外, by item id and version; kind domain_exception: a test account let out of the reserved domains, by its address. content_digest covers what the relaxation says: a change of it is another relaxation. approval.state: single_approval (it applies; no second person decided), approved, rejected (it is not applied). The accounts are the ones the platform reported (TK-HRV-004).",
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["kind", "subject", "version", "content_digest", "approval"],
+        "properties": {
+          "kind": {"enum": ["confirmation_item", "domain_exception"]},
+          "subject": {"$ref": "#/$defs/text"},
+          "version": {"type": ["integer", "null"], "minimum": 1},
+          "content_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+          "approval": {
+            "type": "object", "additionalProperties": false,
+            "required": ["state", "issue", "opened_at", "review_due", "overdue", "proposed_by"],
+            "properties": {
+              "state": {"enum": ["single_approval", "approved", "rejected"]},
+              "issue": {"type": ["integer", "null"]},
+              "opened_at": {"type": ["string", "null"]},
+              "review_due": {"type": ["string", "null"]},
+              "overdue": {"type": "boolean"},
+              "proposed_by": {"type": "array", "items": {"type": "object", "required": ["id", "login"], "additionalProperties": false, "properties": {"id": {"type": "integer"}, "login": {"$ref": "#/$defs/text"}}}},
+              "decision": {
+                "type": "object", "additionalProperties": false, "required": ["option", "by", "at", "reason"],
+                "properties": {"option": {"enum": ["approve", "reject"]}, "by": {"type": "object", "required": ["id", "login"], "additionalProperties": false, "properties": {"id": {"type": "integer"}, "login": {"$ref": "#/$defs/text"}}},
+                               "at": {"$ref": "#/$defs/text"}, "reason": {"$ref": "#/$defs/text"}}
+              }
+            },
+            "allOf": [
+              {"if": {"properties": {"state": {"const": "single_approval"}}}, "then": {"not": {"required": ["decision"]}},
+               "else": {"required": ["decision"], "properties": {"overdue": {"const": false}}}},
+              {"if": {"properties": {"state": {"const": "approved"}}}, "then": {"properties": {"decision": {"properties": {"option": {"const": "approve"}}}}}},
+              {"if": {"properties": {"state": {"const": "rejected"}}}, "then": {"properties": {"decision": {"properties": {"option": {"const": "reject"}}}}}},
+              {"if": {"properties": {"issue": {"type": "null"}}}, "then": {"properties": {"opened_at": {"type": "null"}, "review_due": {"type": "null"}, "overdue": {"const": false}, "proposed_by": {"maxItems": 0}, "state": {"const": "single_approval"}}}}
+            ]
+          }
+        }
       }
     },
     "resume": {

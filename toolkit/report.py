@@ -70,7 +70,7 @@ def _cross_record_problems(doc):
                             f'execution_record_ids {ids} do not include one')
     return (problems + _limit_problems(doc) + _requirement_problems(doc) + _approval_problems(doc)
             + _review_problems(doc) + _environment_problems(doc) + _coverage_problems(doc) + _abort_problems(doc)
-            + _resume_problems(doc) + _package_problems(doc))
+            + _resume_problems(doc) + _relaxation_problems(doc) + _package_problems(doc))
 
 
 # TK-DAT-009: what every evidence reference carries besides the evidence itself.
@@ -195,6 +195,35 @@ def _package_problems(doc):
 
 ABORT_STEPS = ('dispatch_stopped', 'credentials_revoked', 'in_flight_ended', 'evidence_kept', 'in_flight_checked',
                'environment_isolated')  # TK-RUN-005
+
+
+def _relaxation_problems(doc):
+    """〈定義：第二人核准〉: each relaxation is listed once; the list's single approvals are the relaxations of
+    the list nobody else decided on; a rejected one is not applied, so no test on its item has a verdict; an
+    approval is never by an account that proposed it."""
+    if not isinstance(doc, dict) or not isinstance(doc.get('relaxations'), list):
+        return []
+    found = [r for r in doc['relaxations'] if isinstance(r, dict) and isinstance(r.get('approval'), dict)]
+    problems = []
+    keys = [(r.get('kind'), r.get('subject')) for r in found]
+    problems += [f'relaxations: {subject!r} is listed twice' for (kind, subject) in set(keys) if keys.count((kind, subject)) > 1]
+    listed = doc.get('confirmation_list')
+    if isinstance(listed, dict) and isinstance(listed.get('single_approval'), list):
+        single = [r.get('subject') for r in found if r.get('kind') == 'confirmation_item'
+                  and r['approval'].get('state') == 'single_approval']
+        if sorted(map(str, single)) != sorted(map(str, listed['single_approval'])):
+            problems.append('confirmation_list.single_approval is not the single approvals of relaxations')
+    rejected = {r.get('subject') for r in found if r.get('kind') == 'confirmation_item' and r['approval'].get('state') == 'rejected'}
+    for e in _list(doc, 'execution_records'):
+        if (isinstance(e, dict) and isinstance(e.get('requirement_id'), str) and e['requirement_id'] in rejected
+                and e.get('result') in ('passed', 'failed')):
+            problems.append(f'execution_records {e.get("id")}: judged on item {e["requirement_id"]}, whose relaxation was rejected')
+    for r in found:
+        decision = r['approval'].get('decision')
+        proposers = {a.get('id') for a in r['approval'].get('proposed_by') or [] if isinstance(a, dict)}
+        if isinstance(decision, dict) and isinstance(decision.get('by'), dict) and decision['by'].get('id') in proposers:
+            problems.append(f'relaxations: {r.get("subject")!r} was decided by an account that proposed it')
+    return problems
 
 
 def _resume_problems(doc):
@@ -580,7 +609,7 @@ def _confirmation_summary(listed):
         lines.append(f'| {_cell(source)} | ' + ' | '.join(_cell(counts[s]) for s in REVIEW_LABELS) + ' |')
     lines += ['', f'- 範圍外 {_inline(listed["out_of_scope"])} 項（不是處理狀態，不計入上表）']
     if listed['single_approval']:
-        lines.append('- 單人核准（修改與不適用，尚無第二人核准，TK-REQ-014）：'
+        lines.append('- 單人核准（放寬預設的不適用與合法例外，尚無第二人核准，TK-REQ-014）：'
                      + _codes(listed['single_approval']))
     return lines
 
@@ -644,14 +673,73 @@ OUTBOUND_LABELS = {'blocked': '已阻擋'}
 ISOLATION_METHOD_LABELS = {'internal-network': '內部網路：不與其他網路互通，不解析外部名稱，不發布連接埠'}
 
 
-def _test_data_lines(test_data):
-    """TK-SBX-011, TK-SBX-012: who states the test data is synthetic, and each domain exception, marked as
-    approved by one person (TK-REQ-014 is not implemented)."""
+APPROVAL_LABELS = {'single_approval': '單人核准，尚無第二人核准', 'approved': '第二人已核准', 'rejected': '第二人已退回，不套用'}
+RELAXATION_KIND_LABELS = {'confirmation_item': '確認項目', 'domain_exception': '網域例外'}
+RELAXATION_OPTION_LABELS = {'propose': '提出', 'approve': '核准', 'reject': '退回'}
+
+
+def _approval_label(relaxations, kind, subject):
+    """The second approval of a relaxation in words; a relaxation the report does not list has none."""
+    for r in relaxations or []:
+        if (r['kind'], r['subject']) == (kind, subject):
+            return APPROVAL_LABELS[r['approval']['state']]
+    return APPROVAL_LABELS['single_approval']
+
+
+def _account(account):
+    return f'{_inline(account["login"])}（{_inline(account["id"])}）'
+
+
+def _relaxations_section(doc):
+    """〈定義：第二人核准〉 (TK-REQ-014): each relaxation with who proposed and who decided, and the single
+    approvals as the list for periodic review."""
+    found = doc.get('relaxations') or []
+    lines = ['', '## 放寬預設的核准', '']
+    if not found:
+        return lines + ['（本次執行沒有放寬預設的項目）']
+    lines += ['| 種類 | 對象 | 版本 | 核准狀態 | 提出者 | 決定者 | 工單 |', '| :--- | :--- | ---: | :--- | :--- | :--- | ---: |']
+    for r in found:
+        a = r['approval']
+        decision = a.get('decision')
+        lines.append(f'| {RELAXATION_KIND_LABELS[r["kind"]]} | {_tcode(r["subject"])} | {_cell(r["version"] if r["version"] else "—")} | '
+                     f'{APPROVAL_LABELS[a["state"]]} | {"、".join(_account(p) for p in a["proposed_by"]) or "—"} | '
+                     f'{_account(decision["by"]) + "，" + _tcode(decision["at"]) if decision else "—"} | '
+                     f'{_cell(a["issue"] if a["issue"] is not None else "未開立")} |')
+    single = [r for r in found if r['approval']['state'] == 'single_approval']
+    lines += ['', f'- **定期覆核清單（單人核准，{len(single)} 項）**：' + ('' if single else '（無）')]
+    for r in single:
+        a = r['approval']
+        when = ('尚未開立工單，未開始計期' if a['issue'] is None else
+                f'{_code(a["opened_at"])} 起，覆核期限 {_code(a["review_due"])}' + ('，**已逾期**' if a['overdue'] else ''))
+        lines.append(f'  - {RELAXATION_KIND_LABELS[r["kind"]]} {_code(r["subject"])}：{when}')
+    for r in found:
+        if r['approval']['state'] == 'rejected':
+            lines.append(f'- **已退回、不套用**：{RELAXATION_KIND_LABELS[r["kind"]]} {_code(r["subject"])}；'
+                         f'理由：{_inline(r["approval"]["decision"]["reason"])}')
+    return lines
+
+
+def render_relaxation_issue(r, doc, option_of_label):
+    """Title and body of the issue a relaxation is proposed and approved on (〈定義：第二人核准〉 工單)."""
+    title = f'放寬預設的核准：{RELAXATION_KIND_LABELS[r["kind"]]} {_inline(r["subject"])}'
+    options = '、'.join(f'`{label}`（{RELAXATION_OPTION_LABELS[option]}）' for label, option in option_of_label.items())
+    body = (f'- 對象：{RELAXATION_KIND_LABELS[r["kind"]]} {_code(r["subject"])}'
+            + (f' 第 {r["version"]} 版' if r['version'] else '') + '\n'
+            f'- 內容摘要：{_code(r["content_digest"])}（內容改動後須重新提出與核准）\n'
+            f'- 提交：{_code(doc["commit"])}，執行：{_code(doc["run_id"])}\n\n'
+            f'處理方式：先留言寫下理由，再加上標籤：{options}。應用負責人提出，資安人員或指定的第二人核准或退回；'
+            f'核准者不得是提出者。留言本身不算決定。')
+    return title, body
+
+
+def _test_data_lines(test_data, relaxations=None):
+    """TK-SBX-011, TK-SBX-012: who states the test data is synthetic, and each domain exception with its second
+    approval (TK-REQ-014)."""
     st = test_data['synthetic_statement']
     lines = [f'- **合成資料來源聲明（TK-SBX-011）**：{_inline(st["method"])}；確認者 {_inline(st["confirmed_by"])}，'
              f'{_code(st["confirmed_at"])}（資料是否為合成資料以此聲明為準，工具不自行推定）']
     for e in test_data['domain_exceptions']:
-        lines.append(f'- **網域例外（TK-SBX-012，單人核准，尚無第二人核准）**：{_code(e["account"])}；理由：{_inline(e["reason"])}；'
+        lines.append(f'- **網域例外（TK-SBX-012，{_approval_label(relaxations, "domain_exception", e["account"])}）**：{_code(e["account"])}；理由：{_inline(e["reason"])}；'
                      f'確認者 {_inline(e["confirmed_by"])}，{_code(e["confirmed_at"])}')
     return lines
 
@@ -783,7 +871,7 @@ def _cleanup_section(doc):
     return lines
 
 
-def _environment_section(env):
+def _environment_section(env, relaxations=None):
     """〈定義：核心資料物件與相依紀錄〉 EnvironmentProfile: support-matrix warnings (TK-SCP-001) and known
     differences from E2 or production (TK-ENV-007, TK-EVD-005)."""
     lines = ['', '## 測試環境與差異', '']
@@ -799,7 +887,7 @@ def _environment_section(env):
         lines += [f'  - {_inline(d)}' for d in env['known_differences']]
     else:
         lines.append('- **環境差異**：（無宣告差異）')
-    return (lines + _test_data_lines(env['test_data']) + _build_lines(env['build_sandbox'])
+    return (lines + _test_data_lines(env['test_data'], relaxations) + _build_lines(env['build_sandbox'])
             + _isolation_lines(env['isolation']))
 
 
@@ -936,7 +1024,8 @@ def _exceptions_section(doc):
     approvals = sorted({e['approval_id'] for e in doc['execution_records'] if e.get('approval_id')})
     items += [f'額外核准 {_code(a)}（測試授權紀錄）' for a in approvals]
     env = doc.get('environment') or {}
-    items += [f'網域例外 {_code(e["account"])}（單人核准）' for e in (env.get('test_data') or {}).get('domain_exceptions', [])]
+    items += [f'網域例外 {_code(e["account"])}（{_approval_label(doc.get("relaxations"), "domain_exception", e["account"])}）'
+              for e in (env.get('test_data') or {}).get('domain_exceptions', [])]
     items += [f'覆蓋排除項 {_code(x["ref"])}' for x in doc['coverage'].get('excluded', [])]
     return lines + ([f'- {i}' for i in items] if items else ['（無）'])
 
@@ -1009,7 +1098,8 @@ def render_markdown(doc):
     if doc.get('authorization'):
         lines += _authorization_section(doc)
 
-    lines += _environment_section(doc.get('environment'))
+    lines += _relaxations_section(doc)
+    lines += _environment_section(doc.get('environment'), doc.get('relaxations'))
     lines += _build_measure_section(doc.get('environment_build'))
     lines += _cleanup_section(doc)
     lines += _resume_section(doc)

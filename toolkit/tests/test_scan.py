@@ -1201,7 +1201,7 @@ class ConfirmationListInScan(unittest.TestCase):
                          {'allowed_tests': [SHARED_READ['test_id']], 'expiry': EXPIRY})
 
     def test_the_report_summarises_review_states_by_source(self):
-        # TK-REQ-003 報告列出各類待確認數量; 〈定義：確認清單〉 單人核准 for modified and not applicable items.
+        # TK-REQ-003 報告列出各類待確認數量; 〈定義：第二人核准〉 單人核准 for the items that relax S2 (TK-REQ-014).
         from toolkit import confirmation
         ref = self.m['confirmation_list']
         doc = json.loads(Path(ref['path']).read_text(encoding='utf-8'))
@@ -1219,7 +1219,8 @@ class ConfirmationListInScan(unittest.TestCase):
             'S2': {'pending': 0, 'accepted': 1, 'modified': 4, 'not_applicable': 1}})
         self.assertEqual(listed['out_of_scope'], 0)
         # In the list's order: high-impact items first, S2-TENANT-ISOLATION@announcements by its clause's cross_tenant.
-        self.assertEqual(listed['single_approval'], [ANON_ITEM, 'S2-TENANT-ISOLATION@announcements', TENANT_ITEM,
+        # ANON_ITEM is modified without relaxing anything (deny stays deny): it needs no second approval.
+        self.assertEqual(listed['single_approval'], ['S2-TENANT-ISOLATION@announcements', TENANT_ITEM,
                                                      'S2-ANON-NO-ACCESS@announcements', 'S2-OWNER-ONLY@announcements'])
         self.assertEqual(listed['s2_template'], doc['s2_template'])
         self.assertEqual(listed['list_version'], doc['list_version'])
