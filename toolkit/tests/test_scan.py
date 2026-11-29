@@ -1671,8 +1671,13 @@ class AuthorizationInScan(unittest.TestCase):
         for t in self.m['tests']:
             t.update(approved=True, approval_id='APR-001', note='已核准')
         errors = self.errors()
-        self.assertIn('not in the test authorization', errors['DELETE-same-tenant']['error'])
+        # TK-DAT-010: a declaration with fields it may not hold is refused as it stands, not read without them.
+        self.assertIn("unknown fields ['approval_id', 'approved', 'note']", errors['DELETE-same-tenant']['error'])
         self.assertNotIn('approval_id', errors['DELETE-same-tenant'])
+        for t in self.m['tests']:
+            for name in ('approved', 'approval_id', 'note'):
+                del t[name]
+        self.assertIn('not in the test authorization', self.errors()['DELETE-same-tenant']['error'])
 
     def test_the_report_shows_the_authorization_its_unverified_names_and_no_source_changes(self):
         rep = self.run_scan()

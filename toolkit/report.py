@@ -70,7 +70,7 @@ def _cross_record_problems(doc):
                             f'execution_record_ids {ids} do not include one')
     return (problems + _limit_problems(doc) + _requirement_problems(doc) + _approval_problems(doc)
             + _review_problems(doc) + _environment_problems(doc) + _coverage_problems(doc) + _abort_problems(doc)
-            + _resume_problems(doc) + _relaxation_problems(doc) + _package_problems(doc))
+            + _resume_problems(doc) + _relaxation_problems(doc) + _threat_problems(doc) + _package_problems(doc))
 
 
 # TK-DAT-009: what every evidence reference carries besides the evidence itself.
@@ -138,7 +138,8 @@ def evidence_package(doc):
              and all(i in by_id for f in findings for i in f.get('execution_record_ids') or []),
              'execution_records[].requirement_id, findings[].execution_record_ids',
              'no test was recorded' if not execs else 'a record or a finding names nothing that is in the report'),
-        none('threat_links', 'threat modelling is not part of this version (stage threat_planning is not_run)'),
+        held('threat_links', bool(doc.get('threats')), 'threats[].requirement_id and entries, conversions[].threat_id, threats[].declarations',
+             'no threat list was made'),
         held('toolkit_version', _texts(doc.get('toolkit_version')), 'toolkit_version', 'the report names no toolkit version'),
         held('rule_and_template_versions',
              _texts((coverage.get('inventory') or {}).get('rule')) and all(_texts(e.get('template_id')) for e in ran),
@@ -195,6 +196,38 @@ def _package_problems(doc):
 
 ABORT_STEPS = ('dispatch_stopped', 'credentials_revoked', 'in_flight_ended', 'evidence_kept', 'in_flight_checked',
                'environment_isolated')  # TK-RUN-005
+
+
+def _threat_problems(doc):
+    """〈定義：威脅清單與受控轉換〉: the counts are those of the list; a conversion names a threat of the list or
+    none; a scheduled threat rests on converted denial declarations that have an execution record; the stage is
+    completed exactly when there is something to show for it."""
+    if not isinstance(doc, dict) or not isinstance(doc.get('threats'), list) or not isinstance(doc.get('conversions'), list):
+        return []
+    found = [t for t in doc['threats'] if isinstance(t, dict)]
+    conversions = [c for c in doc['conversions'] if isinstance(c, dict)]
+    problems = []
+    ids = [t.get('threat_id') for t in found]
+    problems += [f'threats: {i!r} is listed twice' for i in sorted({str(i) for i in ids if ids.count(i) > 1})]
+    counts = {'total': len(found), **{s: sum(t.get('state') == s for t in found) for s in ('scheduled', 'untested', 'unsupported')}}
+    if isinstance(doc.get('threat_summary'), dict) and doc['threat_summary'] != counts:
+        problems.append('threat_summary does not count the threats')
+    known = {i for i in ids if isinstance(i, str)}
+    problems += [f'conversions: {c.get("declaration")!r} names the threat {c["threat_id"]!r}, which is not in the list'
+                 for c in conversions if c.get('threat_id') is not None and c['threat_id'] not in known]
+    converted = {(c.get('threat_id'), c.get('declaration')) for c in conversions
+                 if c.get('result') == 'converted' and c.get('case_kind') != 'allowed'}
+    recorded = {e.get('test_id') for e in _list(doc, 'execution_records') if isinstance(e, dict) and isinstance(e.get('test_id'), str)}
+    for t in found:
+        mine = sorted(d for (threat, d) in converted if threat == t.get('threat_id') and isinstance(d, str))
+        if sorted(t.get('declarations') or []) != mine:
+            problems.append(f'threats: the declarations of {t.get("threat_id")!r} are not its converted denial declarations')
+        problems += [f'threats: declaration {d!r} of {t.get("threat_id")!r} has no execution record'
+                     for d in t.get('declarations') or [] if d not in recorded]
+    stage = next((s.get('status') for s in _list(doc, 'stages') if isinstance(s, dict) and s.get('stage') == 'threat_planning'), None)
+    if stage is not None and (stage == 'completed') != bool(found or conversions):
+        problems.append('stages: threat_planning is completed exactly when the report has threats or conversions')
+    return problems
 
 
 def _relaxation_problems(doc):
@@ -690,6 +723,49 @@ def _account(account):
     return f'{_inline(account["login"])}（{_inline(account["id"])}）'
 
 
+THREAT_STATE_LABELS = {'scheduled': '已排程', 'untested': '未測試', 'unsupported': '不支援（需人工驗證）'}
+THREAT_OPERATION_LABELS = {'read': '讀取', 'create': '新增', 'update': '修改', 'delete': '刪除'}
+CONVERSION_LABELS = {'converted': '成功', 'unsupported': '不支援', 'precondition_insufficient': '前置條件不足',
+                     'format_error': '格式或語意錯誤'}
+PRECONDITION_LABELS = {'requirement_confirmed': '需求可用', 'target_in_scope': '目標在範圍內',
+                       'identities_and_data': '身分與資料可用', 'template_applies': '範本適用',
+                       'observable': '判定器可觀測', 'limits_and_cleanup': '限制與清理策略'}
+
+
+def _threats_note(doc):
+    """What the threat list leaves untried, for the note of a completed run (TK-RUN-007)."""
+    counts = doc.get('threat_summary') or {}
+    if not counts.get('untested') and not counts.get('unsupported'):
+        return ''
+    return (f'威脅清單中另有 {counts.get("untested", 0)} 個威脅未測試、{counts.get("unsupported", 0)} 個不支援，'
+            f'未測試與不支援都不代表安全（TK-THR-005、TK-RUN-007）。')
+
+
+def _threats_section(doc):
+    """〈定義：威脅清單與受控轉換〉: every threat with its state, then the declarations that did not become tests."""
+    found = doc.get('threats') or []
+    lines = ['', '## 威脅清單與測試規劃', '']
+    if not found and not doc.get('conversions'):
+        return lines + ['（沒有讀到確認清單或測試宣告，未產生威脅清單）']
+    counts = doc['threat_summary']
+    lines += [f'- **威脅數**：{counts["total"]} 個；已排程 {counts["scheduled"]}、未測試 {counts["untested"]}、'
+              f'不支援 {counts["unsupported"]}。威脅由確認項目與盤點產生，不依賴模型告警（TK-THR-003）；'
+              f'已排程只表示有測試，結果見各測試；未測試與不支援都不代表安全（TK-THR-005、TK-RUN-007）。', '',
+              '| 威脅 | 需求 | 資源 | 操作 | 狀態 | 測試或原因 |', '| :--- | :--- | :--- | :--- | :--- | :--- |']
+    for t in found:
+        detail = _codes(t['declarations'], cell=True) if t['state'] == 'scheduled' else _cell(t['reason'])
+        lines.append(f'| {_tcode(t["threat_id"])} | {_tcode(t["requirement_id"])} v{t["requirement_version"]} | {_tcode(t["resource"])} | '
+                     f'{THREAT_OPERATION_LABELS[t["operation"]]} | {THREAT_STATE_LABELS[t["state"]]} | {detail} |')
+    failed = [c for c in doc.get('conversions') or [] if c['result'] != 'converted']
+    lines += ['', f'- **測試宣告的轉換（TK-DAT-010）**：{len(doc.get("conversions") or [])} 筆，其中 {len(failed)} 筆沒有轉成測試'
+              + ('：' if failed else '')]
+    for c in failed:
+        unmet = next((PRECONDITION_LABELS[name] for name, held in c['preconditions'].items() if held is False), None)
+        lines.append(f'  - {_code(c["declaration"])}：{CONVERSION_LABELS[c["result"]]}' + (f'（{unmet}）' if unmet else '')
+                     + f'；{_inline(c["reason"])}')
+    return lines
+
+
 def _relaxations_section(doc):
     """〈定義：第二人核准〉 (TK-REQ-014): each relaxation with who proposed and who decided, and the single
     approvals as the list for periodic review."""
@@ -1076,7 +1152,7 @@ def render_markdown(doc):
         lines.append(f'- **環境模式**：{_inline(doc["environment"].get("mode", ""))}')
     lines.append(f'- **工具版本**：{_code(doc["toolkit_version"])}')
     if doc['status'] == 'completed':
-        lines += ['', f'> {COMPLETED_NOTE}']
+        lines += ['', f'> {COMPLETED_NOTE}{_threats_note(doc)}']
     lines += _scope_section(doc.get('scope'))
 
     if doc.get('requirements'):
@@ -1098,6 +1174,7 @@ def render_markdown(doc):
     if doc.get('authorization'):
         lines += _authorization_section(doc)
 
+    lines += _threats_section(doc)
     lines += _relaxations_section(doc)
     lines += _environment_section(doc.get('environment'), doc.get('relaxations'))
     lines += _build_measure_section(doc.get('environment_build'))

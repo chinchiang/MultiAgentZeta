@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 
 import toolkit
 from toolkit import (authorization, confirmation, control, coverage, e1, environment, extract, inventory, item_rule,
-                     journal as run_journal, observer, policy, report, review)
+                     journal as run_journal, observer, policy, report, review, threats)
 
 SOURCE_ID = 'toolkit.scan'
 FINGERPRINT_VERSION = 'fp-authz-v1'
@@ -111,6 +111,10 @@ class _Precheck:
     result: str | None = None
     reason: str | None = None
     approval_id: str | None = None
+    # 〈定義：威脅清單與受控轉換〉 (TK-DAT-010): what the conversion of the declaration came to, and the
+    # precondition that did not hold
+    conversion: str = 'converted'
+    unmet: str | None = None
 
     @property
     def runnable(self):
@@ -592,23 +596,32 @@ class _TestChecks:
 
     def precheck(self, test):
         """The _Precheck of a test."""
-        reason = _plan_problem(test) or _item_problem(test, self.items, self.plan)
+        reason = _plan_problem(test)
+        if reason:  # a template outside the allow-list is no verified method; anything else is malformed
+            unlisted = reason.startswith('template_id ')
+            return _Precheck('blocked', reason, conversion='unsupported' if unlisted else 'format_error',
+                             unmet='template_applies' if unlisted else None)
+        insufficient = {'conversion': 'precondition_insufficient'}
+        reason = _item_problem(test, self.items, self.plan)
         if reason:
-            return _Precheck('blocked', reason)
+            return _Precheck('blocked', reason, unmet='requirement_confirmed', **insufficient)
         item = report.listed_item(self.items, test)
         if item['item_id'] in self.rejected:  # 〈定義：第二人核准〉 退回: the relaxation is not applied
             return _Precheck('blocked', f'the relaxation of confirmation item {item["item_id"]} was rejected by the '
                                         f'second approver (TK-REQ-014): it is not applied, and the item is not '
-                                        f'judged by the rule it replaced either')
+                                        f'judged by the rule it replaced either', unmet='requirement_confirmed', **insufficient)
         approval, reason = self._authorize(test)
         if reason:
-            return _Precheck('blocked', reason)
+            return _Precheck('blocked', reason, unmet='target_in_scope', **insufficient)
         if not self.restorable and DENIAL_TEMPLATES.get(test['template_id'], {}).get('writes'):
             # An extra approval never lets a test that cannot be restored run (〈定義：測試授權紀錄〉).
             return _Precheck('blocked', 'the BuildRecipe declares no reset (snapshot_reset.reset_scope "none"): '
-                                        'a write case cannot be restored safely and is not run (復原方式)', approval)
+                                        'a write case cannot be restored safely and is not run (復原方式)', approval,
+                             unmet='limits_and_cleanup', **insufficient)
         reason = self._identity_problem(test)
-        return _Precheck('unsupported', reason, approval) if reason else _Precheck(approval_id=approval)
+        if reason:
+            return _Precheck('unsupported', reason, approval, unmet='identities_and_data', **insufficient)
+        return _Precheck(approval_id=approval)
 
     def _authorize(self, test):
         """(approval_id, reason) of 〈定義：測試授權紀錄〉: the test's method must be in the scope of the run,
@@ -839,7 +852,59 @@ def _plan_problem(test):
     for name in _typed_params(template, 'uuid'):
         if not isinstance(test.get(name), str) or not UUID.match(test[name]):
             return f'{name} must be a UUID'
+    unknown = sorted(set(test) - set(DECLARATION_FIELDS))
+    if unknown:  # TK-DAT-010: an unknown field is refused, never ignored
+        return f'unknown fields {unknown}: a test declaration holds only {sorted(DECLARATION_FIELDS)}'
     return None
+
+
+# 〈定義：威脅清單與受控轉換〉: the fields a test declaration may hold (TK-DAT-010 拒絕未知欄位).
+DECLARATION_FIELDS = ('test_id', 'requirement_id', 'template_id', 'actor_ref', 'owner_ref', 'observation_ref',
+                      'resource_ref', 'control_ref', 'claimed_owner_id', 'tenant_id', 'api_key', 'limits',
+                      'fault', 'fault_api_key')
+OPERATION_OF_METHOD = {'GET': 'read', 'POST': 'create', 'PATCH': 'update', 'DELETE': 'delete'}
+# The order _TestChecks.precheck checks the preconditions of TK-DAT-010 in: the template and its observation
+# with the format, then the requirement, the scope, the clean-up and the identities.
+CHECK_ORDER = ('template_applies', 'observable', 'requirement_confirmed', 'target_in_scope', 'limits_and_cleanup',
+               'identities_and_data')
+
+
+def _threat_templates():
+    """(resource, operation) -> the denial templates that try it (〈定義：威脅清單與受控轉換〉 範本)."""
+    found = {}
+    for name, template in DENIAL_TEMPLATES.items():
+        found.setdefault((DENIAL_RESOURCE, OPERATION_OF_METHOD[template['method']]), []).append(name)
+    return found
+
+
+def _threat_planning(state, inv):
+    """The threat list of the run and the conversion of each declaration (TK-THR-003, TK-THR-004, TK-DAT-010).
+    Returns (threats, conversions); both empty when the confirmation list was not read."""
+    tests = _planned_tests(state.manifest)
+    if not state.listed.items or len(state.prechecks) != len(tests):
+        return [], []
+    found = threats.generate(list(state.listed.items.values()), inv)
+    known = {t['threat_id'] for t in found}
+    conversions = []
+    for test, precheck in zip(tests, state.prechecks):
+        kind = _case_kind(test)
+        about = None
+        if kind and isinstance(test.get('requirement_id'), str):
+            resource, method = test_operation(test)
+            candidate = threats.threat_id(test['requirement_id'], resource, OPERATION_OF_METHOD[method])
+            about = candidate if candidate in known else None
+        order = CHECK_ORDER
+        held = {name: None for name in order}
+        if precheck.conversion == 'converted':
+            held = {name: True for name in order}
+        elif precheck.unmet:  # the checks run in order: the ones before the unmet one held
+            at = order.index(precheck.unmet)
+            held = {name: (True if i < at else False if i == at else None) for i, name in enumerate(order)}
+        test_ir = {**test, 'threat_id': about, 'rule': threats.RULE} if precheck.conversion == 'converted' else None
+        conversions.append(threats.conversion(test, precheck.conversion,
+                                              None if precheck.conversion == 'converted' else precheck.reason,
+                                              about, test_ir, held, kind))
+    return threats.settle(found, conversions, _threat_templates()), conversions
 
 
 def _is_positive_int(v):
@@ -1621,6 +1686,14 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
         doc['abort'] = abort
     if state.resume:
         doc['resume'] = _resume_report(state, executions)
+    doc['threats'], doc['conversions'] = _threat_planning(state, inv)
+    doc['threat_summary'] = threats.summary(doc['threats'])
+    for stage in doc['stages']:  # 威脅與測試規劃: done whenever the list and the declarations could be read
+        if stage['stage'] == 'threat_planning':
+            stage.clear()
+            stage.update({'stage': 'threat_planning', 'status': 'completed'} if doc['threats'] or doc['conversions'] else
+                         {'stage': 'threat_planning', 'status': 'not_run',
+                          'reason': 'the confirmation list or the test declarations were not read; no threat list was made'})
     doc['relaxations'] = [dict(r) for r in state.relaxations]
     if listed.ref:
         doc['confirmation_list'] = dict(listed.ref)

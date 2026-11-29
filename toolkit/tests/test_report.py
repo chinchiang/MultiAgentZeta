@@ -960,7 +960,8 @@ class TheMinimumEvidencePackage(unittest.TestCase):
     def test_a_run_with_findings_holds_everything_but_the_fix_suggestion(self):
         status = self.status(valid_report())
         self.assertEqual([k for k, v in status.items() if v == 'missing'], ['fix_and_regression'])
-        for item in ('threat_links', 'model_and_prompt_versions', 'cost', 'retries', 'random_seed', 'build_artifact_digest'):
+        self.assertEqual(status['threat_links'], 'present')  # the threat list is made without a model
+        for item in ('model_and_prompt_versions', 'cost', 'retries', 'random_seed', 'build_artifact_digest'):
             self.assertEqual(status[item], 'not_applicable', item)  # nothing this version has
 
     # What to take out of the example report for each item that it holds, and so can lose.
@@ -970,6 +971,7 @@ class TheMinimumEvidencePackage(unittest.TestCase):
         'environment_differences': lambda d: d.pop('environment'),
         'requirement_test_finding_links': lambda d: d['findings'][0].update(execution_record_ids=['no-such-record']),
         'toolkit_version': lambda d: d.pop('toolkit_version'),
+        'threat_links': lambda d: d.update(threats=[], conversions=[]),
         'rule_and_template_versions': lambda d: d['coverage']['inventory'].update(rule=''),
         'identity_references': lambda d: d.update(authorization_matrix=[]),
         'synthetic_data_version': lambda d: d['environment'].update(seed_version=''),
@@ -1116,9 +1118,10 @@ class ClaimsNoReportMakes(unittest.TestCase):
         # TK-SCP-006: no capability that is 可延後 is presented as covered.
         md = report.render_markdown(valid_report())
         stages = {s['stage']: s['status'] for s in valid_report()['stages']}
-        self.assertEqual({stages[x] for x in ('static_analysis', 'model_review', 'threat_planning')}, {'not_run'})
+        self.assertEqual({stages[x] for x in ('static_analysis', 'model_review')}, {'not_run'})
+        self.assertEqual(stages['threat_planning'], 'completed')  # the threat list is made without a model
         self.assertIn('not implemented in this toolkit version', json.dumps(valid_report()['stages']))
-        self.assertIn('| 威脅的關聯 | 不適用 |', md)
+        self.assertIn('| 威脅的關聯 | 具備 |', md)
         self.assertIn('| 適配器、模型與提示範本版本 | 不適用 |', md)
 
 
