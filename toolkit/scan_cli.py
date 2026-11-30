@@ -1,0 +1,247 @@
+"""Command-line entry, report sealing, and resume loading for scan runs (〈定義：命令列入口〉)."""
+import argparse
+import hashlib
+import json
+import os
+import signal
+import socket
+from pathlib import Path
+
+from toolkit import control, environment, journal as run_journal, report
+
+# --- command line (〈定義：命令列入口〉) -----------------------------------------------
+
+REPORT_JSON, REPORT_MARKDOWN, SEAL = 'report.json', 'report.md', 'seal.json'
+
+
+def _seal(directory):
+    """TK-DAT-009 封存: record the digest of each file of the report and make the files read-only. The seal lets
+    a later change of bytes be noticed; who may write to the directory is for the control area to settle, and
+    the directory is never inside the source under test (TK-SBX-005)."""
+    names = [REPORT_JSON, REPORT_MARKDOWN] + [n for n in (run_journal.FILE,) if (directory / n).exists()]
+    digests = {name: 'sha256:' + hashlib.sha256((directory / name).read_bytes()).hexdigest() for name in names}
+    with open(directory / SEAL, 'x', encoding='utf-8', newline='\n') as f:
+        f.write(json.dumps({'sealed_at': __import__("toolkit.scan", fromlist=["_now"])._now(), 'files': digests}, indent=2) + '\n')
+    for name in (*names, SEAL):
+        (directory / name).chmod(0o444)
+
+
+def seal_problems(directory):
+    """What no longer matches the seal of a report directory: a missing seal, a missing file, changed bytes."""
+    directory = Path(directory)
+    try:
+        sealed = json.loads((directory / SEAL).read_text(encoding='utf-8'))['files']
+    except (OSError, ValueError, KeyError, TypeError):
+        return [f'{SEAL} is missing or unreadable']
+    problems = []
+    for name, digest in sealed.items():
+        try:
+            actual = 'sha256:' + hashlib.sha256((directory / name).read_bytes()).hexdigest()
+        except OSError:
+            problems.append(f'{name} is missing')
+            continue
+        if actual != digest:
+            problems.append(f'{name} was changed after it was sealed')
+    return problems
+# Exit status of main(): a report was written, whatever the run's status; the command line, the ScanManifest
+# or the output directory was refused before anything was started; the toolkit itself failed.
+EXIT_REPORT, EXIT_REFUSED, EXIT_TOOL_ERROR = 0, 2, 3
+
+
+class _Refused(Exception):
+    """An input the command line does not act on: nothing was started and nothing was written."""
+
+
+def _read_manifest(path):
+    """The ScanManifest in the file at path, or _Refused when there is no such file, it is not JSON or it is
+    not an object. What the object lacks is for run()'s preflight to say, in a report (TK-SCP-002)."""
+    try:
+        manifest = json.loads(Path(path).read_text(encoding='utf-8'))
+    except OSError as e:
+        raise _Refused(f'the ScanManifest {path} cannot be read: {e.strerror or e}') from e
+    except (ValueError, RecursionError) as e:
+        raise _Refused(f'the ScanManifest {path} is not valid JSON: {e}') from e
+    if not isinstance(manifest, dict):
+        raise _Refused(f'the ScanManifest {path} must be a JSON object')
+    return manifest
+
+
+def _output_directory(path, manifest):
+    """The directory the report goes to, created and checked before the run so that a run is never made
+    whose report cannot be written: outside the source under test, which the code under test could write
+    to (TK-SBX-005), and holding no earlier report, which is never overwritten."""
+    target = manifest.get('target')
+    project = target.get('project') if isinstance(target, dict) else None
+    try:
+        if isinstance(project, str) and bool(project.strip()):
+            control.outside_source(path, project, 'report')
+        directory = Path(path)
+        directory.mkdir(parents=True, exist_ok=True)
+    except control.RecordUnusable as e:
+        raise _Refused(str(e)) from e
+    except OSError as e:
+        raise _Refused(f'the output directory {path} cannot be used: {e.strerror or e}') from e
+    existing = [name for name in (REPORT_JSON, REPORT_MARKDOWN, SEAL, run_journal.FILE) if (directory / name).exists()]
+    if existing:
+        raise _Refused(f'{directory} already holds {" and ".join(existing)}; a report is not overwritten, '
+                       f'give another directory')
+    return directory
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # it is there and belongs to someone else
+        return True
+    return True
+
+
+def load_resume(directory):
+    """〈定義：續跑〉 續跑前的確認: what the run in `directory` left, or _Refused when it cannot be relied on: no
+    journal, a journal whose entries do not follow one another, a report that no longer matches its seal, or a
+    run that may still be going."""
+    directory = Path(directory)
+    entries, problem = run_journal.read(directory)
+    if problem:
+        raise _Refused(f'cannot resume: {problem}')
+    sealed = [name for name in (REPORT_JSON, REPORT_MARKDOWN, SEAL) if (directory / name).exists()]
+    if sealed:
+        changed = seal_problems(directory)
+        if changed:
+            raise _Refused(f'cannot resume: the report in {directory} does not match its seal: ' + '; '.join(changed))
+    head = entries[0] if entries else {}
+    results = [e for e in entries if e['kind'] == 'completed']
+    sent = [e for e in entries if e['kind'] == 'dispatched']
+    shaped = (head.get('kind') == 'run' and isinstance(head.get('run_id'), str) and isinstance(head.get('inputs'), dict)
+              and isinstance(head.get('jobs'), dict) and all(isinstance(j, dict) for j in head['jobs'].values())
+              and all(isinstance(e.get('test_id'), str) for e in results + sent)
+              and all(isinstance(e.get('execution'), dict) and isinstance(e['execution'].get('id'), str)
+                      and isinstance(e.get('finding'), (dict, type(None))) for e in results))
+    if not shaped:
+        raise _Refused(f'cannot resume: the journal in {directory} does not record a run that got as far as its tests')
+    if (not sealed and not any(e['kind'] == 'ended' for e in entries) and head.get('host') == socket.gethostname()
+            and isinstance(head.get('pid'), int) and head['pid'] != os.getpid() and _alive(head['pid'])):
+        raise _Refused(f'cannot resume: run {head["run_id"]} has not ended and process {head["pid"]} is still '
+                       f'there; resuming would remove the environment it is using')
+    from toolkit.scan import Resume
+    return Resume(run_id=head['run_id'], inputs=head['inputs'], jobs=head['jobs'],
+                  completed={e['test_id']: e for e in results}, dispatched={e['test_id'] for e in sent},
+                  source='report' if sealed else 'journal', journal_digest=__import__("toolkit.control", fromlist=["file_digest"]).file_digest(directory / run_journal.FILE),
+                  report_digest=__import__("toolkit.control", fromlist=["file_digest"]).file_digest(directory / REPORT_JSON) if sealed else None)
+
+
+ABORT_SIGNALS = ('SIGINT', 'SIGTERM')
+
+
+def _abort_on_signals(abort, err):
+    """〈定義：中止與清理〉 操作者中止: the first SIGINT or SIGTERM asks the run to abort, and the run ends with a
+    report; a second one forces it to stop at once, without a report (the stack is still stopped). Returns
+    the function that puts the earlier handlers back. Outside the main thread no handler can be set."""
+    asked = []
+
+    def handle(number, frame):
+        name = signal.Signals(number).name
+        asked.append(name)
+        if len(asked) == 1:
+            abort.request(f'stopped by the operator ({name})', source='operator')  # keeps an earlier request, if any
+            print(f'abort requested ({name}): no further case is dispatched; the report follows. '
+                  f'Send it again to force the run to stop without a report.', file=err)
+        else:
+            raise KeyboardInterrupt
+    earlier = {}
+    for name in ABORT_SIGNALS:
+        try:
+            earlier[name] = signal.signal(getattr(signal, name), handle)
+        except (ValueError, OSError, AttributeError):
+            pass
+
+    def restore():
+        for name, handler in earlier.items():
+            signal.signal(getattr(signal, name), handler)
+    return restore
+
+
+def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
+    """The command line of one scan run (〈定義：命令列入口〉): read the ScanManifest, run it, and write the
+    JSON report and the Markdown made from it (TK-EVD-003) to the output directory. Everything about the run
+    is run()'s; this only reads, writes and reports. The run's status goes to out, why nothing was done or
+    what failed goes to err; no credential is printed or written (TK-IDN-005). Returns the exit status."""
+    parser = argparse.ArgumentParser(prog='scan_run.py', description='Run one scan from a ScanManifest.')
+    parser.add_argument('--manifest', required=True, help='the ScanManifest, a JSON file')
+    parser.add_argument('--self-validation', action='store_true',
+                        help="a run of the toolkit's own acceptance: only such a run takes tests with a fault to inject")
+    parser.add_argument('--out', required=True, help='directory for report.json and report.md, outside the '
+                                                     'source under test; an earlier report is not overwritten')
+    parser.add_argument('--resume', help='the output directory of an earlier run of the same ScanManifest inputs: '
+                                         'its judged cases are carried over, the others run again')
+    parser.add_argument('--model', help='optional model id from toolkit/model-registry.json (TK-MOD-001)')
+    args = parser.parse_args(argv)
+    resume = None
+    model_adapter = None
+    try:
+        if args.model:
+            from toolkit import adapters, model_registry
+            entry = model_registry.find_model(model_registry.load_registry(), args.model)
+            if entry is None:
+                raise _Refused(f'model {args.model!r} is not in toolkit/model-registry.json (TK-MOD-010)')
+            if entry.get('provider') == 'google-gemini':
+                model_adapter = adapters.GeminiAdapter(model_id=entry['model_id'], endpoint=entry['endpoint'])
+            else:
+                raise _Refused(f'provider {entry.get("provider")!r} has no CLI adapter enabled in this version')
+        manifest = _read_manifest(args.manifest)
+        if args.resume:
+            resume = load_resume(args.resume)
+        directory = _output_directory(args.out, manifest)
+        if resume:  # 〈定義：續跑〉 續跑前的確認: what the earlier run left of its environment goes first
+            try:
+                target = manifest.get('target')
+                resume.previous_environment = clear(target['project'])
+            except (RuntimeError, OSError, KeyError, TypeError) as e:
+                raise _Refused(f'cannot resume: what run {resume.run_id} left of its environment could not be '
+                               f'removed: {e}') from e
+            unfinished = sorted(resume.dispatched - set(resume.completed))
+            print(f'resuming run {resume.run_id} (from its {resume.source}): {len(resume.completed)} cases have a '
+                  f'recorded result, {len(unfinished)} were sent without one'
+                  + (f' ({", ".join(unfinished)})' if unfinished else '')
+                  + f'; its environment: {resume.previous_environment}', file=err)
+        log = run_journal.Journal(directory)
+    except _Refused as e:
+        print(f'not started: {e}', file=err)
+        return EXIT_REFUSED
+    except OSError as e:
+        print(f'not started: the journal cannot be written in {args.out}: {e.strerror or e}', file=err)
+        return EXIT_REFUSED
+    from toolkit import scan
+    abort = scan.Abort()
+    restore = _abort_on_signals(abort, err)
+    try:
+        done = scan.run(manifest, prepare=prepare, abort=abort, self_validation=args.self_validation, journal=log,
+                        resume=resume, model=model_adapter)
+        log.write('ended', status=done.report['status'])
+        log.close()
+        # Exclusive creation: a report that appeared during the run is not overwritten either.
+        with open(directory / REPORT_JSON, 'x', encoding='utf-8', newline='\n') as f:
+            f.write(json.dumps(done.report, ensure_ascii=False, indent=2) + '\n')
+        with open(directory / REPORT_MARKDOWN, 'x', encoding='utf-8', newline='\n') as f:
+            f.write(done.markdown)
+        _seal(directory)
+    except (RuntimeError, OSError) as e:
+        print(f'failed: {type(e).__name__}: {e}', file=err)
+        return EXIT_TOOL_ERROR
+    except KeyboardInterrupt:  # the second signal: the stack was stopped on the way out, no report is made
+        print(f'interrupted: the run was forced to stop; no report was written. Its journal is in {directory}: '
+              f'give that directory to --resume to carry over the cases it judged', file=err)
+        return EXIT_TOOL_ERROR
+    finally:
+        log.close()
+        restore()
+    status = done.report['status']
+    print(f'run {done.report["run_id"]}: {status} ({report.RUN_LABELS[status]})', file=out)
+    if done.report.get('status_reason'):
+        print(f'reason: {done.report["status_reason"]}', file=out)
+    print(f'report: {directory / REPORT_JSON}', file=out)
+    print(f'markdown: {directory / REPORT_MARKDOWN}', file=out)
+    print(f'seal: {directory / SEAL}', file=out)
+    return EXIT_REPORT

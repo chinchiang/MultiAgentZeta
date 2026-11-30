@@ -12,6 +12,10 @@ This version has one adapter: Replay, which gives recorded responses back. It is
 model seam; no provider is called.
 """
 from dataclasses import dataclass
+import json
+import os
+import urllib.error
+import urllib.request
 
 # TK-MOD-006: what a worker can come back with besides an answer. None of them is "nothing found".
 FAILURES = ('refusal', 'empty', 'truncated', 'rate_limited', 'timeout', 'unavailable', 'format_error')
@@ -35,8 +39,13 @@ def final_content(response):
     response ended: 'refusal' and 'max_tokens' are not answers."""
     if not isinstance(response, dict):
         return Answer('format_error', detail='the response is not an object')
-    if response.get('error') in ('rate_limited', 'timeout', 'unavailable'):
-        return Answer(response['error'], detail=str(response.get('detail') or ''))
+    err = response.get('error')
+    if err in ('rate_limited', 'timeout', 'unavailable'):
+        return Answer(err, detail=str(response.get('detail') or ''))
+    if err == 'stream_interrupted':
+        return Answer('truncated', detail=str(response.get('detail') or 'stream interrupted before completion'))
+    if err == 'unsupported_parameter':
+        return Answer('format_error', detail=str(response.get('detail') or 'provider rejected an unsupported parameter'))
     stop = response.get('stop_reason')
     if stop == 'refusal':
         return Answer('refusal', detail='the model declined to answer')
@@ -71,3 +80,83 @@ class Replay:
         if request['task']['id'] not in self.responses:
             return Answer('unavailable', detail='no response was recorded for this task')
         return final_content(self.responses[request['task']['id']])
+
+
+class GeminiAdapter:
+    """Real provider adapter for Google Gemini generateContent REST API (TK-MOD-003, TK-MOD-008, #22).
+
+    Uses native structured output (`responseMimeType: application/json`, `responseJsonSchema`) without
+    forced tool calling (`TK-MOD-008`). Credentials come from the control zone / environment, never from
+    the project under test.
+    """
+    adapter_id = 'gemini-rest-v1'
+    family = 'gemini'
+    repository_access = 'none'
+
+    def __init__(self, model_id='gemini-2.5-flash', *, api_key=None, endpoint=None, timeout=60.0):
+        self.model_id = model_id
+        self._api_key = api_key if api_key is not None else os.environ.get('GEMINI_API_KEY', '')
+        self.endpoint = endpoint or f'https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent'
+        self.timeout = timeout
+
+    def _build_payload(self, request):
+        prompt = (
+            f"{request['prompt']}\n\n"
+            f"Checklist:\n{json.dumps(request['checklist'], ensure_ascii=False)}\n\n"
+            f"Slice:\n{json.dumps(request['slice'], ensure_ascii=False)}"
+        )
+        return {
+            'contents': [{'role': 'user', 'parts': [{'text': prompt}]}],
+            'generationConfig': {
+                'responseMimeType': 'application/json',
+                'responseJsonSchema': request['output_format'],
+            },
+        }
+
+    @staticmethod
+    def parse_provider_response(body):
+        """Translate a Gemini generateContent JSON response into an Answer (TK-MOD-004, TK-MOD-006)."""
+        if not isinstance(body, dict):
+            return Answer('format_error', detail='provider body is not a JSON object')
+        candidates = body.get('candidates')
+        if not isinstance(candidates, list) or not candidates:
+            feedback = body.get('promptFeedback') or {}
+            if feedback.get('blockReason'):
+                return Answer('refusal', detail=f"prompt blocked: {feedback['blockReason']}")
+            return Answer('empty', detail='provider returned no candidates')
+        cand = candidates[0]
+        finish = cand.get('finishReason')
+        if finish in ('SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII'):
+            return Answer('refusal', detail=f'finishReason={finish}')
+        parts = (cand.get('content') or {}).get('parts') or []
+        text = ''.join(p.get('text', '') for p in parts if isinstance(p, dict) and not p.get('thought'))
+        if finish == 'MAX_TOKENS':
+            return Answer('truncated', detail='response stopped at MAX_TOKENS')
+        if not text.strip():
+            return Answer('empty', detail='provider response contained no text')
+        return Answer('answered', text)
+
+    def review(self, request):
+        if not self._api_key:
+            return Answer('unavailable', detail='GEMINI_API_KEY is not configured in the control zone')
+        payload = json.dumps(self._build_payload(request)).encode('utf-8')
+        req = urllib.request.Request(
+            self.endpoint,
+            data=payload,
+            headers={'Content-Type': 'application/json', 'x-goog-api-key': self._api_key},
+            method='POST',
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                body = json.loads(resp.read().decode('utf-8'))
+            return self.parse_provider_response(body)
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                return Answer('rate_limited', detail='HTTP 429 from provider')
+            if e.code == 400:
+                return Answer('format_error', detail='HTTP 400: unsupported parameter or invalid request')
+            return Answer('unavailable', detail=f'HTTP {e.code} from provider')
+        except TimeoutError:
+            return Answer('timeout', detail='provider request timed out')
+        except (urllib.error.URLError, ValueError, OSError) as e:
+            return Answer('unavailable', detail=f'provider error: {type(e).__name__}')

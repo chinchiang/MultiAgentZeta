@@ -335,6 +335,44 @@ class NoValueIsKept(unittest.TestCase):
         self.assertEqual(got['secrets']['rule_version'], 'secret-rules-v1')
         self.assertTrue(all(t['secrets']['sent'] for t in got['tasks']))
 
+    def test_scan_uses_control_zone_salt_not_manifest_id_and_blocks_when_missing(self):
+        # 〈定義：機密掃描與遮罩〉 佔位符, TK-SEC-003, TK-SEC-005
+        from toolkit import control
+        from toolkit.tests.test_scan import project_salt
+        project = planted_project(self)
+        m1 = manifest('vulnerable')
+        m1['target'] = {'project': str(project), 'source_digest': e1.source_digest(project)}
+        m2 = copy.deepcopy(m1)
+        m2['id'] = 'completely-different-manifest-id'
+        r1 = scan.run(m1, model=adapters.Replay(recorded())).report
+        r2 = scan.run(m2, model=adapters.Replay(recorded())).report
+        fp1 = next(f['fingerprint'] for f in r1['model_review']['secrets']['project']['findings'] if f['kind'] == 'source')
+        fp2 = next(f['fingerprint'] for f in r2['model_review']['secrets']['project']['findings'] if f['kind'] == 'source')
+        self.assertEqual(fp1, fp2)
+        m3 = copy.deepcopy(m1)
+        m3['secret_salt'] = project_salt(project, 'another-project-secret-salt-0123456789')
+        r3 = scan.run(m3, model=adapters.Replay(recorded())).report
+        fp3 = next(f['fingerprint'] for f in r3['model_review']['secrets']['project']['findings'] if f['kind'] == 'source')
+        self.assertNotEqual(fp1, fp3)
+
+        # Missing secret_salt blocks preflight and sends nothing to the model
+        m_missing = copy.deepcopy(m1)
+        del m_missing['secret_salt']
+        adapter = adapters.Replay(recorded())
+        blocked = scan.run(m_missing, model=adapter).report
+        self.assertEqual(blocked['status'], 'blocked')
+        self.assertEqual(adapter.requests, [])
+
+        # Short salt (< 16 bytes) or salt inside sample source is refused
+        bad_path = Path(tempfile.mkdtemp()) / 'short-salt.json'
+        self.addCleanup(shutil.rmtree, bad_path.parent, True)
+        m_short = copy.deepcopy(m1)
+        m_short['secret_salt'] = {'path': str(bad_path), 'digest': control.write(bad_path, {'salt': 'too-short'}, project, what='secret salt')}
+        adapter = adapters.Replay(recorded())
+        blocked_short = scan.run(m_short, model=adapter).report
+        self.assertEqual(blocked_short['status'], 'blocked')
+        self.assertEqual(adapter.requests, [])
+
 
 if __name__ == '__main__':
     unittest.main()

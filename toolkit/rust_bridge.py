@@ -1,0 +1,111 @@
+"""Python-to-Rust JSON stdio bridge (ADR-0002, ADR-0003).
+
+Keeps subprocess execution outside `secrets_scan.py` (so `secrets_scan.py` stays free of subprocess/network
+imports per TK-SEC-006) while providing OS-enforced hard timeouts for the Rust binaries under `rust/`.
+"""
+import json
+import os
+import subprocess
+from pathlib import Path
+
+from toolkit import secrets_scan
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def find_binary(name):
+    """Locate a compiled Rust binary (env override, release build, or debug build), or None."""
+    env_key = f'MAZ_{name.upper().replace("-", "_")}_BIN'
+    if os.environ.get(env_key):
+        p = Path(os.environ[env_key])
+        if p.is_file():
+            return p
+    for profile in ('release', 'debug'):
+        cand = REPO / 'rust' / 'target' / profile / name
+        if cand.is_file():
+            return cand
+    return None
+
+
+class RustScanner:
+    """Drop-in secret scanner backed by `rust/maz-secrets` (O(n) ReDoS-proof, zero unsafe, hard OS timeout)."""
+    rule_version = secrets_scan.RULE_VERSION
+
+    def __init__(self, salt, *, binary=None, timeout=None):
+        self._salt = salt if isinstance(salt, bytes) else str(salt).encode('utf-8')
+        self.binary = Path(binary) if binary is not None else find_binary('maz-secrets')
+        if self.binary is None or not self.binary.is_file():
+            raise FileNotFoundError('maz-secrets binary not built; run `cargo build --manifest-path rust/Cargo.toml`')
+        self.timeout = timeout
+
+    def _call_payload(self, payload_obj):
+        limit = self.timeout if self.timeout is not None else secrets_scan.TIME_LIMIT
+        if limit <= 0:
+            raise secrets_scan.ScanFailed(f'the secret scan took longer than {limit:g} seconds')
+        payload = json.dumps(payload_obj, ensure_ascii=False)
+        try:
+            proc = subprocess.run(
+                [str(self.binary)],
+                input=payload,
+                capture_output=True,
+                text=True,
+                timeout=limit,
+            )
+        except subprocess.TimeoutExpired:
+            raise secrets_scan.ScanFailed(f'the secret scan took longer than {limit:g} seconds') from None
+        except OSError as e:
+            raise secrets_scan.ScanFailed(f'the secret scan did not complete: {type(e).__name__}') from None
+        if proc.returncode != 0:
+            raise secrets_scan.ScanFailed(f'maz-secrets exited with {proc.returncode}')
+        try:
+            return json.loads(proc.stdout)
+        except ValueError as e:
+            raise secrets_scan.ScanFailed(f'maz-secrets returned invalid JSON: {e}') from None
+
+    def scan(self, text):
+        return self._call_payload({'op': 'scan', 'salt_hex': self._salt.hex(), 'text': text})['hits']
+
+    def mask(self, text):
+        res = self._call_payload({'op': 'mask', 'salt_hex': self._salt.hex(), 'text': text})
+        return res['masked'], res['hits']
+
+    def mask_batch(self, texts):
+        """Mask a list of strings in a single Rust subprocess invocation."""
+        if not texts:
+            return []
+        res = self._call_payload({'op': 'mask_batch', 'salt_hex': self._salt.hex(), 'texts': list(texts)})
+        return [(item['masked'], item['hits']) for item in res['results']]
+
+
+def run_extract(project_dir, *, binary=None, timeout=30.0):
+    """Run `rust/maz-extract` on `project_dir` and return parsed JSON {'rule', 'facts', 'unresolved'}."""
+    bin_path = Path(binary) if binary is not None else find_binary('maz-extract')
+    if bin_path is None or not bin_path.is_file():
+        raise FileNotFoundError('maz-extract binary not built; run `cargo build --manifest-path rust/Cargo.toml`')
+    proc = subprocess.run([str(bin_path), str(project_dir)], capture_output=True, text=True, timeout=timeout, check=True)
+    return json.loads(proc.stdout)
+
+
+class RelayProcess:
+    """Managed subprocess for `rust/maz-relay` loopback TCP relay (TK-ENV-008, ADR-0003)."""
+
+    def __init__(self, listen_addr, upstream_addr, *, binary=None):
+        bin_path = Path(binary) if binary is not None else find_binary('maz-relay')
+        if bin_path is None or not bin_path.is_file():
+            raise FileNotFoundError('maz-relay binary not built; run `cargo build --manifest-path rust/Cargo.toml`')
+        self.proc = subprocess.Popen(
+            [str(bin_path), '--listen', listen_addr, '--upstream', upstream_addr],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        if self.proc.stderr is not None:
+            self.proc.stderr.close()

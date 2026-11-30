@@ -8,6 +8,11 @@
       "archive_sha256": "59ed066847b98d7461c60e9109d40cab6b9756177ce06ebb05b51338519f5136",
       "binary_sha256": "cb6a371c6ca17c3d2e2fc382348762f570cef2cb94a6da3c69735925adb7a0d0"
     },
+    "rustc": {
+      "version": "1.93.1",
+      "source": "https://packages.ubuntu.com/resolute/rustc",
+      "binary_sha256": "8e509606d3aa8a69e7dd2c935c78a0c7a8803148cc80e8936812630b1b115ab0"
+    },
     "docker-engine": {"version": "29.1.3"}
   },
   "_services": "supabase-cli 2.122.0 所使用的服務映像，2026-10-31 於 E1 實際啟動後記錄。",
@@ -29,7 +34,7 @@
   "_changes": "固定內容的變更紀錄（TK-SUP-002，〈定義：v0.1 驗收〉 供應鏈固定）。每次變更一筆：日期、涉及的元件（名稱，或 kind:<種類> 表示該種類全部）、測試紀錄（變更後通過的 CI 執行）與回復方式。變更只經由 PR 進入，PR 上的 CI 即測試紀錄；回復是還原該次提交，前一版的固定內容在版本歷史中。",
   "changes": [
     {"date": "2026-11-28",
-     "components": ["supabase-cli", "docker-engine", "db", "auth", "rest", "kong", "busybox",
+     "components": ["supabase-cli", "rustc", "docker-engine", "db", "auth", "rest", "kong", "busybox",
                     "kind:python_package", "kind:ci_action", "kind:rule"],
      "test_record": "GitHub Actions env-tests run 46201339483 and docs-check run 46201339465 on pull request 96 (2026-11-28): every environment test passed with these pins, and the EnvironmentProfile listed nothing outside the support matrix",
      "rollback": "revert the commit that changed the pinned file (toolkit/support-matrix.json, toolkit/requirements.lock, .github/workflows/*.yml, toolkit/policy-templates/*, toolkit/extract.py); the earlier pins are in the version history"}

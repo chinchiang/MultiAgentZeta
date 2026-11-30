@@ -406,14 +406,15 @@
                             "type": "object", "additionalProperties": false, "required": ["sent", "input_masked", "output_masked"],
                             "properties": {"sent": {"type": "boolean"}, "input_masked": {"type": "integer", "minimum": 0}, "output_masked": {"type": "integer", "minimum": 0}}},
                 "detail": {"type": ["string", "null"]},
-                "coverage": {"enum": ["full", "blocked"]},
+                "coverage": {"enum": ["full", "partial", "blocked"]},
+                "omitted_symbols": {"type": "array", "items": {"$ref": "#/$defs/text"}},
                 "item_states": {"type": "array", "items": {
                   "type": "object", "additionalProperties": false, "required": ["item_id", "state"],
                   "properties": {"item_id": {"$ref": "#/$defs/text"}, "state": {"enum": ["candidate", "checked_none", "undetermined"]},
                                  "reason": {"type": "string"}}}}
               },
               "if": {"properties": {"outcome": {"const": "answered"}}},
-              "then": {"properties": {"coverage": {"const": "full"}}},
+              "then": {"properties": {"coverage": {"enum": ["full", "partial"]}}},
               "else": {"properties": {"coverage": {"const": "blocked"}, "item_states": {"maxItems": 0}}}
             }
           },
@@ -537,6 +538,15 @@
             "items": {"type": "object", "additionalProperties": false, "required": ["family", "bundle_version", "rejected"],
                       "properties": {"family": {"$ref": "#/$defs/text"}, "bundle_version": {"$ref": "#/$defs/text"},
                                      "rejected": {"type": "integer", "minimum": 0}}}
+          },
+          "governance": {
+            "description": "Pre-dispatch governance checks (TK-MOD-010, TK-MOD-011, TK-RTE-001..005, TK-BUD-001).",
+            "type": "object", "additionalProperties": false,
+            "properties": {
+              "registry_check": {"type": ["object", "null"]},
+              "route": {"type": ["object", "null"]},
+              "cost_ledger": {"type": ["object", "null"]}
+            }
           }
         }
       }]

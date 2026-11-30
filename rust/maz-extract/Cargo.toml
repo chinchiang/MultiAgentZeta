@@ -1,0 +1,7 @@
+[package]
+name = "maz-extract"
+version = "0.1.0"
+edition = "2021"
+description = "Deterministic, zero-unsafe SQL RLS fact extractor (TK-ARC-004, TK-DAT-007, ADR-0003)"
+
+[dependencies]

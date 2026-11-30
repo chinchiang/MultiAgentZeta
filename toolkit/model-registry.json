@@ -1,0 +1,166 @@
+{
+  "_說明": "模型登錄表（TK-MOD-001, TK-MOD-010）。缺必要欄位或非 active 狀態的模型不得派送。",
+  "registry_version": "1",
+  "models": [
+    {
+      "id": "replay-v1",
+      "provider": "replay",
+      "model_id": "replay-v1",
+      "endpoint": "local://replay",
+      "allowed_data_classes": ["public_approved_sample", "internal_allow_external", "restricted"],
+      "processing_region": "local",
+      "retention_policy": "zero_retention",
+      "context_limit": 128000,
+      "max_output_tokens": 8192,
+      "pricing": {
+        "input_per_1m_usd": 0.0,
+        "output_per_1m_usd": 0.0,
+        "effective_date": "2026-11-01"
+      },
+      "structured_output": {
+        "supported": true,
+        "method": "json_schema"
+      },
+      "tool_calling": {
+        "supported": false,
+        "forced_tool_choice_supported": false
+      },
+      "prompt_cache": {
+        "enabled_by_default": false,
+        "can_disable": true,
+        "retention_policy": "none",
+        "disclosed": true
+      },
+      "adapter_version": "replay-v1",
+      "status": "active",
+      "deprecation": {
+        "announced": false,
+        "sunset_date": null,
+        "note": ""
+      },
+      "provider_origin": "local-test-double",
+      "supports_per_call_cap": true,
+      "capability_verified_at": "2099-01-01T00:00:00Z"
+    },
+    {
+      "id": "gemini-flash",
+      "provider": "google-gemini",
+      "model_id": "gemini-2.5-flash",
+      "endpoint": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+      "allowed_data_classes": ["public_approved_sample", "internal_allow_external"],
+      "processing_region": "us-central1",
+      "retention_policy": "abuse_monitoring_limited",
+      "context_limit": 1000000,
+      "max_output_tokens": 8192,
+      "pricing": {
+        "input_per_1m_usd": 0.15,
+        "output_per_1m_usd": 0.60,
+        "effective_date": "2026-11-01"
+      },
+      "structured_output": {
+        "supported": true,
+        "method": "response_json_schema"
+      },
+      "tool_calling": {
+        "supported": true,
+        "forced_tool_choice_supported": true
+      },
+      "prompt_cache": {
+        "enabled_by_default": true,
+        "can_disable": false,
+        "retention_policy": "provider_managed_implicit_cache",
+        "disclosed": true
+      },
+      "adapter_version": "gemini-rest-v1",
+      "status": "active",
+      "deprecation": {
+        "announced": false,
+        "sunset_date": null,
+        "note": "Gemini API (not Vertex AI)"
+      },
+      "provider_origin": "us-google",
+      "supports_per_call_cap": true,
+      "capability_verified_at": null
+    },
+    {
+      "id": "anthropic-sonnet",
+      "provider": "anthropic",
+      "model_id": "claude-sonnet-4-5",
+      "endpoint": "https://api.anthropic.com/v1/messages",
+      "allowed_data_classes": ["public_approved_sample", "internal_allow_external"],
+      "processing_region": "us",
+      "retention_policy": "zero_data_retention_eligible",
+      "context_limit": 200000,
+      "max_output_tokens": 8192,
+      "pricing": {
+        "input_per_1m_usd": 3.0,
+        "output_per_1m_usd": 15.0,
+        "effective_date": "2026-11-01"
+      },
+      "structured_output": {
+        "supported": true,
+        "method": "output_config_json_schema"
+      },
+      "tool_calling": {
+        "supported": true,
+        "forced_tool_choice_supported": false
+      },
+      "prompt_cache": {
+        "enabled_by_default": false,
+        "can_disable": true,
+        "retention_policy": "5m_or_1h_memory_only_org_isolated",
+        "disclosed": true
+      },
+      "adapter_version": "anthropic-messages-v1",
+      "status": "active",
+      "deprecation": {
+        "announced": false,
+        "sunset_date": null,
+        "note": ""
+      },
+      "provider_origin": "us-anthropic",
+      "supports_per_call_cap": true,
+      "capability_verified_at": null
+    },
+    {
+      "id": "local-vllm",
+      "provider": "local-vllm",
+      "model_id": "local-served-model",
+      "endpoint": "http://127.0.0.1:8000/v1/chat/completions",
+      "allowed_data_classes": ["public_approved_sample", "internal_allow_external", "restricted"],
+      "processing_region": "local",
+      "retention_policy": "zero_retention",
+      "context_limit": 32768,
+      "max_output_tokens": 4096,
+      "pricing": {
+        "input_per_1m_usd": 0.0,
+        "output_per_1m_usd": 0.0,
+        "effective_date": "2026-11-01"
+      },
+      "structured_output": {
+        "supported": true,
+        "method": "json_schema"
+      },
+      "tool_calling": {
+        "supported": false,
+        "forced_tool_choice_supported": false
+      },
+      "prompt_cache": {
+        "enabled_by_default": false,
+        "can_disable": true,
+        "retention_policy": "local_memory_only",
+        "disclosed": true
+      },
+      "adapter_version": "openai-compat-v1",
+      "status": "active",
+      "deprecation": {
+        "announced": false,
+        "sunset_date": null,
+        "note": ""
+      },
+      "provider_origin": "local-self-hosted",
+      "supports_per_call_cap": true,
+      "capability_verified_at": null
+    }
+  ]
+}

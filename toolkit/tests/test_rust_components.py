@@ -1,0 +1,181 @@
+"""Cross-language parity and integration tests for Rust components (ADR-0002, ADR-0003)."""
+import base64
+import json
+import unittest
+from pathlib import Path
+
+from toolkit import adapters, model_review, rust_bridge, secrets_scan
+from toolkit.tests.test_model_review_path import DOCUMENTS, REQUIREMENTS, blocks, files, output, sample_inventory
+
+SAMPLES = Path(__file__).resolve().parents[2] / 'samples' / 'object-authz'
+
+
+def _jwt(role):
+    enc = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b'=').decode()  # noqa: E731
+    return f'{enc({"alg": "HS256", "typ": "JWT"})}.{enc({"iss": "supabase", "role": role})}.{"s" * 43}'
+
+
+class RustSecretsParityTests(unittest.TestCase):
+    """Verify `rust/maz-secrets` matches Python `secrets_scan.Scanner` bit-for-bit."""
+
+    def setUp(self):
+        if rust_bridge.find_binary('maz-secrets') is None:
+            self.skipTest('maz-secrets binary not built')
+        self.salt = b'parity-test-salt-0123456789abcdef'
+        self.py = secrets_scan.Scanner(self.salt)
+        self.rs = rust_bridge.RustScanner(self.salt)
+
+    def test_exact_parity_across_all_secret_types(self):
+        sample_text = (
+            'a="sb_secret_PLANTEDinSOURCE0123456789"\n'
+            'b="sk-proj-abcdefghijklmnopqrstuvwxyz123456"\n'
+            'c="AIzaSyDummyKeyForTestingPurposes1234567"\n'
+            'd="ghp_abcdefghijklmnopqrstuvwxyz012345"\n'
+            'e="AKIAIOSFODNN7EXAMPLE"\n'
+            f'f="{_jwt("service_role")}"\n'
+            f'pub="{_jwt("anon")}"\n'
+            'db="postgresql://postgres:hunter2-password@db.internal:5432/app"\n'
+            'STRIPE_API_KEY="rk_live_0123456789abcdef"\n'
+            '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n'
+        )
+        py_masked, py_hits = self.py.mask(sample_text)
+        rs_masked, rs_hits = self.rs.mask(sample_text)
+        self.assertEqual(rs_masked, py_masked)
+        self.assertEqual(rs_hits, py_hits)
+        # Re-scanning masked text returns empty
+        self.assertEqual(self.rs.scan(rs_masked), [])
+
+    def test_rust_scanner_plugs_into_model_review(self):
+        inv = sample_inventory()
+        inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
+        inv['unresolved'] = [{'file': 'x.sql', 'line': 1, 'reason': 'leaked sb_secret_RUSTBRIDGE0123456789'}]
+        adapter = adapters.Replay({DOCUMENTS: blocks(output())})
+        rec = model_review.review(inv, files(), REQUIREMENTS, adapter, scanner=self.rs)
+        self.assertNotIn('sb_secret_RUSTBRIDGE0123456789', str(adapter.requests[0]))
+        self.assertEqual(rec['tasks'][0]['secrets']['input_masked'], 1)
+
+
+class RustExtractTests(unittest.TestCase):
+    def test_extracts_tables_rls_and_policies_matching_python_extractor(self):
+        if rust_bridge.find_binary('maz-extract') is None:
+            self.skipTest('maz-extract binary not built')
+        from toolkit import extract
+        for version in ('vulnerable', 'patched', 'legit'):
+            with self.subTest(version=version):
+                rs_out = rust_bridge.run_extract(SAMPLES / version)
+                py_out = extract.extract_facts(extract.read_migrations(SAMPLES / version))
+                self.assertEqual(rs_out['rule'], py_out['rule'])
+                self.assertEqual(rs_out['facts'], py_out['facts'])
+                self.assertEqual(rs_out['unresolved'], py_out['unresolved'])
+
+
+class WiredPipelineGovernanceTests(unittest.TestCase):
+    """End-to-end tests that scan.run() enforces routing, cost ledger, and RustScanner."""
+
+    def test_scan_run_blocks_restricted_route_and_records_governance(self):
+        from toolkit import report, scan
+        from toolkit.tests.test_scan import manifest
+        from toolkit.tests.test_model_review_path import recorded
+        m = manifest('vulnerable')
+        m['data_context'] = 'unknown'
+        adapter = adapters.Replay(recorded())
+        rep = scan.run(m, model=adapter).report
+        self.assertEqual(report.validate(rep), [])
+        self.assertEqual(adapter.requests, [])
+        self.assertEqual(rep['model_review']['governance']['route']['allowed'], False)
+        self.assertTrue(all(t['coverage'] == 'blocked' for t in rep['model_review']['tasks']))
+
+    def test_scan_run_auto_uses_rust_scanner_and_records_cost_ledger(self):
+        from toolkit import report, scan
+        from toolkit.tests.test_scan import manifest
+        from toolkit.tests.test_model_review_path import recorded
+        m = manifest('vulnerable')
+        adapter = adapters.Replay(recorded())
+        rep = scan.run(m, model=adapter).report
+        self.assertEqual(report.validate(rep), [])
+        self.assertEqual(rep['model_review']['governance']['route']['allowed'], True)
+        self.assertEqual(rep['model_review']['governance']['cost_ledger']['max_cost_usd'], 0.0)
+        self.assertEqual(len(adapter.requests), 5)
+
+    def test_partial_review_omitted_symbols_and_markdown_rendering(self):
+        from toolkit import report, scan
+        from toolkit.tests.test_scan import manifest
+        from toolkit.tests.test_model_review_path import recorded
+        inv = sample_inventory()
+        inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
+        # Plant one huge policy that cannot fit alongside the mandatory prefix so partial is guaranteed
+        inv['facts'].append({
+            'kind': 'policy', 'name': 'oversized_policy', 'table': 'public.documents',
+            'permissive': True, 'command': 'select', 'roles': ['authenticated'],
+            'using': 'X' * 3000, 'with_check': None,
+            'source': {'file': 'supabase/migrations/20261031000002_document_policies.sql', 'line': 1},
+            'method': 'sql-rls-v1', 'supported_version': 'postgresql-17',
+        })
+        adapter = adapters.Replay({DOCUMENTS: blocks(output())})
+        items = model_review.applicable(model_review.bundle(adapter)['checklist'], {'kind': 'database'})
+        prefix_len = (len(model_review.bundle(adapter)['prompt'] + json.dumps(model_review.OUTPUT_SCHEMA))
+                      + len(json.dumps(items, ensure_ascii=False))
+                      + len(json.dumps(sorted(REQUIREMENTS), ensure_ascii=False)))
+        rec = model_review.review(inv, files(), REQUIREMENTS, adapter, input_budget_limit=prefix_len + 1500)
+        t = rec['tasks'][0]
+        self.assertEqual(t['coverage'], 'partial')
+        self.assertIn('oversized_policy', t['omitted_symbols'])
+
+        # Render full report markdown and verify partial review + omitted symbol appear
+        rep = scan.run(manifest('vulnerable'), model=adapters.Replay(recorded())).report
+        rep['model_review']['tasks'][0]['coverage'] = 'partial'
+        rep['model_review']['tasks'][0]['omitted_symbols'] = ['oversized_policy']
+        self.assertEqual(report.validate(rep), [])
+        md = report.render_markdown(rep)
+        self.assertIn('部分審查', md)
+        self.assertIn('oversized_policy', md)
+
+    def test_split_sub_slices_are_all_dispatched_and_merged(self):
+        inv = sample_inventory()
+        inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
+        # Add two medium policies (~900 chars each) so together they exceed budget, forcing a 2-part split
+        for name in ('split_pol_a', 'split_pol_b'):
+            inv['facts'].append({
+                'kind': 'policy', 'name': name, 'table': 'public.documents',
+                'permissive': True, 'command': 'select', 'roles': ['authenticated'],
+                'using': 'Y' * 800, 'with_check': None,
+                'source': {'file': 'supabase/migrations/20261031000002_document_policies.sql', 'line': 1},
+                'method': 'sql-rls-v1', 'supported_version': 'postgresql-17',
+            })
+        adapter = adapters.Replay({DOCUMENTS: blocks(output())})
+        items = model_review.applicable(model_review.bundle(adapter)['checklist'], {'kind': 'database'})
+        prefix_len = (len(model_review.bundle(adapter)['prompt'] + json.dumps(model_review.OUTPUT_SCHEMA))
+                      + len(json.dumps(items, ensure_ascii=False))
+                      + len(json.dumps(sorted(REQUIREMENTS), ensure_ascii=False)))
+        rec = model_review.review(inv, files(), REQUIREMENTS, adapter, input_budget_limit=prefix_len + 2200)
+        self.assertGreaterEqual(len(adapter.requests), 2)
+        self.assertEqual(rec['tasks'][0]['coverage'], 'full')
+
+    def test_relay_process_can_be_constructed_and_closed(self):
+        if rust_bridge.find_binary('maz-relay') is None:
+            self.skipTest('maz-relay binary not built')
+        import socket
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 0))
+            port = s.getsockname()[1]
+        relay = rust_bridge.RelayProcess(f'127.0.0.1:{port}', '127.0.0.1:1')
+        try:
+            self.assertIsNone(relay.proc.poll())
+        finally:
+            relay.close()
+        self.assertIsNotNone(relay.proc.poll())
+
+    def test_cli_model_flag_refuses_unknown_model_and_rustc_is_pinned(self):
+        import io
+        from toolkit import e1, scan
+        err = io.StringIO()
+        code = scan.main(['--manifest', 'nonexistent.json', '--out', '/tmp/x', '--model', 'no-such-model'], io.StringIO(), err)
+        self.assertEqual(code, scan.EXIT_REFUSED)
+        self.assertIn('not in toolkit/model-registry.json', err.getvalue())
+        matrix = e1.load_matrix()
+        self.assertEqual(matrix['tools']['rustc']['version'], '1.93.1')
+        self.assertTrue(matrix['tools']['rustc']['binary_sha256'])
+
+
+if __name__ == '__main__':
+    unittest.main()

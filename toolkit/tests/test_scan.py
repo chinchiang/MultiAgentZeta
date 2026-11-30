@@ -143,6 +143,13 @@ def authorized(source, doc=AUTHORIZATION):
     return {'path': str(path), 'digest': control.write(path, doc, source)}
 
 
+def project_salt(source, value='test-project-secret-salt-0123456789abcdef'):
+    """A project-level secret salt written to the control zone (〈定義：機密掃描與遮罩〉)."""
+    from toolkit import control
+    path = Path(tempfile.mkdtemp(dir=CONTROL)) / 'secret-salt.json'
+    return {'path': str(path), 'digest': control.write(path, {'salt': value}, source, what='secret salt')}
+
+
 def manifest(version):
     from toolkit import e1
     project = SAMPLES / version
@@ -154,6 +161,7 @@ def manifest(version):
         'requirements': [copy.deepcopy(S1_PUBLIC)],
         'confirmation_list': reviewed_list(project),
         'authorization': authorized(project),
+        'secret_salt': project_salt(project),
         'scope': copy.deepcopy(SCOPE),
         'limits': copy.deepcopy(LIMITS),
         'tests': copy.deepcopy(TESTS),

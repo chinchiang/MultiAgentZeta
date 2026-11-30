@@ -20,9 +20,13 @@ import hashlib
 import hmac
 import json
 import re
+import threading
 import time
 from pathlib import Path
 
+from toolkit import control
+
+MIN_SALT_BYTES = 16  # minimum length of a project-level secret salt in the control zone
 RULE_VERSION = 'secret-rules-v1'
 VALIDITY = 'assumed_valid'  # TK-SEC-006: never verified, so never taken as expired
 TIME_LIMIT = 10.0  # seconds one scan may take before its result is not used (TK-SEC-002)
@@ -33,6 +37,10 @@ _JWT = r'eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{10,}'
 RULES = (
     ('private_key', re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----', re.S), 0),
     ('supabase_secret', re.compile(r'sb_secret_[A-Za-z0-9_-]{16,}'), 0),
+    ('openai_key', re.compile(r'\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}'), 0),
+    ('google_api_key', re.compile(r'\bAIza[0-9A-Za-z_-]{35}\b'), 0),
+    ('github_token', re.compile(r'\bgh[pousr]_[A-Za-z0-9]{20,}'), 0),
+    ('aws_access_key', re.compile(r'\bAKIA[0-9A-Z]{16}\b'), 0),
     ('jwt', re.compile(_JWT), 0),  # typed further by its payload, see _jwt_type
     ('connection_password', re.compile(r'\b[a-z][a-z0-9+.-]*://[^\s:/@\'"]+:([^\s@/\'"]{4,})@'), 1),
     ('assigned_secret', re.compile(
@@ -57,6 +65,19 @@ KINDS = ('source', 'config', 'build_artifact')
 
 class ScanFailed(Exception):
     """The scan did not complete, took too long, or what it produced still holds a secret (TK-SEC-002)."""
+
+
+def read_salt(path, digest, source_root):
+    """The project-level secret salt from a control-zone file (〈定義：機密掃描與遮罩〉 佔位符, TK-SEC-003,
+    TK-SEC-005). Returns the salt bytes (>= MIN_SALT_BYTES); raises control.RecordUnusable when the file is
+    inside the sample source, missing, tampered with, malformed, or shorter than MIN_SALT_BYTES."""
+    doc = control.read(path, digest, source_root, 'secret salt')
+    if not isinstance(doc, dict) or set(doc) != {'salt'} or not isinstance(doc['salt'], str):
+        raise control.RecordUnusable('secret salt must be an object {"salt": "<secret string>"}')
+    salt = doc['salt'].encode('utf-8')
+    if len(salt) < MIN_SALT_BYTES:
+        raise control.RecordUnusable(f'secret salt must be at least {MIN_SALT_BYTES} bytes')
+    return salt
 
 
 def _jwt_type(token):
@@ -112,17 +133,29 @@ class Scanner:
 
 def _checked(scanner, call, *args):
     """A call of the scanner that either completed in time or failed as ScanFailed. The scanner is a seam: one
-    that raises, or takes longer than it may, has not scanned (TK-SEC-002)."""
-    started = time.monotonic()
-    try:
-        result = call(*args)
-    except ScanFailed:
-        raise
-    except Exception as e:  # whatever a scanner raises, the content is not sent
-        raise ScanFailed(f'the secret scan did not complete: {type(e).__name__}') from None
-    if time.monotonic() - started > TIME_LIMIT:
+    that raises, or takes longer than TIME_LIMIT, has not scanned (TK-SEC-002)."""
+    if TIME_LIMIT <= 0:
         raise ScanFailed(f'the secret scan took longer than {TIME_LIMIT:g} seconds')
-    return result
+    box = {}
+
+    def _run():
+        try:
+            box['result'] = call(*args)
+        except BaseException as exc:  # whatever a scanner raises, the content is not sent
+            box['error'] = exc
+
+    started = time.monotonic()
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    worker.join(timeout=TIME_LIMIT)
+    if worker.is_alive() or time.monotonic() - started > TIME_LIMIT:
+        raise ScanFailed(f'the secret scan took longer than {TIME_LIMIT:g} seconds')
+    if 'error' in box:
+        exc = box['error']
+        if isinstance(exc, ScanFailed):
+            raise exc
+        raise ScanFailed(f'the secret scan did not complete: {type(exc).__name__}') from None
+    return box['result']
 
 
 def mask_text(scanner, text):
@@ -136,6 +169,41 @@ def mask_text(scanner, text):
 def mask_tree(scanner, value):
     """(value with every text in it masked, all hits): the keys of objects as well as the values. The value is
     not changed; a masked copy is returned. Raises ScanFailed, and then nothing of the value may be sent."""
+    if hasattr(scanner, 'mask_batch'):
+        strings = []
+
+        def collect(node):
+            if isinstance(node, str):
+                strings.append(node)
+            elif isinstance(node, list):
+                for n in node:
+                    collect(n)
+            elif isinstance(node, dict):
+                for k, v in node.items():
+                    if isinstance(k, str):
+                        strings.append(k)
+                    collect(v)
+
+        collect(value)
+        first = _checked(scanner, scanner.mask_batch, strings)
+        masked_strings = [m for m, _ in first]
+        hits = [h for _, found in first for h in found]
+        verify = _checked(scanner, scanner.mask_batch, masked_strings)
+        if any(found for _, found in verify):
+            raise ScanFailed('the masked content could not be verified: a scan of it still finds a secret')
+        it = iter(masked_strings)
+
+        def rebuild(node):
+            if isinstance(node, str):
+                return next(it)
+            if isinstance(node, list):
+                return [rebuild(n) for n in node]
+            if isinstance(node, dict):
+                return {next(it) if isinstance(k, str) else k: rebuild(v) for k, v in node.items()}
+            return node
+
+        return rebuild(value), hits
+
     hits = []
 
     def walk(node):

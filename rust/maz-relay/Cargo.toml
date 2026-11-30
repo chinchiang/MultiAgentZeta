@@ -1,0 +1,7 @@
+[package]
+name = "maz-relay"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-unsafe loopback TCP relay for E1 internal network (TK-ENV-008, ADR-0003)"
+
+[dependencies]

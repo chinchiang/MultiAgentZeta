@@ -32,5 +32,9 @@ jobs:
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r toolkit/requirements.lock
+      - name: Build and test Rust components (ADR-0003)
+        run: |
+          cargo test --manifest-path rust/Cargo.toml
+          cargo build --manifest-path rust/Cargo.toml
       - name: Test toolkit (fast tests; environment tests need MAZ_ENV_TESTS=1 and Docker)
         run: .venv/bin/python -I -m unittest discover -s toolkit/tests -t . -v

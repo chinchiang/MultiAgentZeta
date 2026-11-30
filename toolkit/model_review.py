@@ -9,17 +9,18 @@ finds none, so only hand-written inventories have them.
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import jsonschema
 
-from toolkit import adapters, extract, injection, inventory as inventory_module, secrets_scan
+from toolkit import adapters, budget, extract, injection, inventory as inventory_module, model_registry, routing, secrets_scan
 
 BUNDLE_DIR = Path(__file__).with_name('review-bundle')
 OUTPUT_SCHEMA = json.loads((Path(__file__).with_name('schemas') / 'review-output-v1.json').read_text(encoding='utf-8'))
 OUTSIDE = 'outside_checklist'
-# 〈定義：覆蓋面向〉 模型審查: what a task comes to, from facts only (TK-REV-019).
-FULL, BLOCKED = 'full', 'blocked'
+# 〈定義：覆蓋面向〉 模型審查: what a task comes to, from facts only (TK-REV-019, TK-REV-008).
+FULL, PARTIAL, BLOCKED = 'full', 'partial', 'blocked'
 
 
 def review_tasks(inventory):
@@ -345,29 +346,138 @@ def _project_secrets(scanner, project):
         return {'scanned': False, 'problem': str(e)}
 
 
-def review(inventory, files, requirements, adapter, checklist=None, scanner=None, project=None):
-    """Review every task of the inventory with one model (#13). files is the project's text by path; requirements
-    the identifiers of the confirmation items in scope; scanner the secret scanner (the built-in one with an
-    empty salt when none is given); project the project directory, whose files are scanned for secrets.
-    Returns the model-review record of a report:
+def _estimate_task_cost(sent, entry):
+    """Conservative pre-dispatch USD estimate for one task from registry pricing (TK-BUD-001)."""
+    if not isinstance(entry, dict) or not isinstance(entry.get('pricing'), dict):
+        return 0.0
+    pricing = entry['pricing']
+    in_rate = float(pricing.get('input_per_1m_usd', 0.0))
+    out_rate = float(pricing.get('output_per_1m_usd', 0.0))
+    if in_rate == 0.0 and out_rate == 0.0:
+        return 0.0
+    est_in_tokens = max(1, len(json.dumps(sent, ensure_ascii=False)) // 4)
+    est_out_tokens = int(entry.get('max_output_tokens', 4096))
+    return (est_in_tokens / 1_000_000.0) * in_rate + (est_out_tokens / 1_000_000.0) * out_rate
 
-      secrets       the scan of the project's files and what was masked on the way out and back (TK-SEC-001..006)
 
-      bundle        the version of the review bundle and the digests of its parts (TK-REV-014)
-      adapter, families, limitations   which model family was asked, and what one family cannot give (TK-MOD-013)
-      tasks         one record per task (review_task)
-      permissions   what the review worker may do to the repository: nothing (TK-EVD-011)
-      candidates    every candidate with where the gate sent it and why (TK-REV-020)
-      groups        the candidates that were not refused, deduplicated; each keeps its originals (TK-DAT-005)
-      evidence_queue  the groups that lack evidence, with what they lack (TK-DAT-006)
-      rejected_counts  refusals by model family and bundle version; none is dropped silently
+def _blocked_task(task, slice_, review_bundle, adapter, outcome, detail):
+    return {'task_id': task['id'], 'kind': task['kind'], 'unit': task['unit'], 'slice_digest': slice_['digest'],
+            'bundle_version': review_bundle['version'], 'adapter_id': adapter.adapter_id, 'family': adapter.family,
+            'outcome': outcome, 'detail': detail, 'coverage': BLOCKED, 'item_states': [],
+            'secrets': {'sent': False, 'input_masked': 0, 'output_masked': 0},
+            'input_digest': None, 'injection_signals': []}
+
+
+def review(inventory, files, requirements, adapter, checklist=None, scanner=None, project=None, *,
+           registry_entry=None, data_context='public_approved_sample', legal_isolation=False,
+           allowlist=None, ledger=None, input_budget_limit=None, now=None):
+    """Review every task of the inventory with one model (#13, #14, #16, #17, #18).
+
+    Enforces model registry & capability check (TK-MOD-010, TK-MOD-011), data routing & allowlist
+    (TK-RTE-001..005, TK-REV-010), input budget (TK-REV-006..009), atomic pre-dispatch cost ledger
+    (TK-BUD-001, TK-BUD-002), secret scanning & masking (TK-SEC-001..006), and prompt-injection
+    provenance/signals (TK-PIJ-001..005).
     """
     refuse_write_access(adapter)
-    scanner = scanner if scanner is not None else secrets_scan.Scanner(b'')
+    scanner = scanner if scanner is not None else secrets_scan.Scanner(os.urandom(32))
     review_bundle = bundle(adapter, checklist)
+    entry = registry_entry
+    if entry is None:
+        try:
+            entry = model_registry.find_model(model_registry.load_registry(), adapter.adapter_id)
+        except OSError:
+            entry = None
+
+    pre_block_detail = None
+    reg_check = None
+    route_dec = None
+    if entry is not None:
+        ok_cap, reg_check = model_registry.check_capabilities(entry, now=now, ledger=ledger)
+        if not ok_cap:
+            pre_block_detail = 'model capability check failed: ' + '; '.join(reg_check['problems'])
+        else:
+            route_dec = routing.decide_route(
+                data_context, entry, legal_isolation=legal_isolation, allowlist=allowlist,
+            )
+            if not route_dec['allowed']:
+                pre_block_detail = f'route blocked: {route_dec["reason"]}'
+
+    eff_input_budget = input_budget_limit
+    if eff_input_budget is None and entry is not None and isinstance(entry.get('context_limit'), int):
+        eff_input_budget = budget.input_budget(entry['context_limit']) * 4  # conservative char budget
+
     tasks, candidates = [], []
     for task in review_tasks(inventory):
-        record, raw = review_task(task, slice_of(task, inventory), review_bundle, adapter, scanner)
+        sl = slice_of(task, inventory)
+        if pre_block_detail is not None:
+            tasks.append(_blocked_task(task, sl, review_bundle, adapter, 'unavailable', pre_block_detail))
+            continue
+        omitted_symbols = []
+        sub_slices = [sl]
+        if eff_input_budget is not None:
+            items = applicable(review_bundle['checklist'], task)
+            policy_items = [
+                {'symbol': p.get('name') or f'policy[{idx}]', 'content': json.dumps(p, ensure_ascii=False)}
+                for idx, p in enumerate(sl.get('policies') or [])
+            ]
+            prefix_sections = {
+                'instructions_and_schema': review_bundle['prompt'] + json.dumps(OUTPUT_SCHEMA),
+                'checklist': json.dumps(items, ensure_ascii=False),
+                'requirements': json.dumps(sorted(requirements), ensure_ascii=False),
+                'schema_and_policies': policy_items,
+            }
+            assembled = budget.assemble_slices(prefix_sections, eff_input_budget)
+            if assembled['status'] == 'blocked':
+                tasks.append(_blocked_task(task, sl, review_bundle, adapter, 'unavailable',
+                                           f'input budget exceeded: {assembled["reason"]}'))
+                continue
+            if assembled['status'] in ('split', 'partial'):
+                omitted_symbols = list(assembled['omitted_symbols'])
+                sub_slices = []
+                for part in assembled['slices']:
+                    kept_names = {x['symbol'] for x in part['schema_and_policies']}
+                    sub_slices.append({**sl, 'policies': [
+                        p for idx, p in enumerate(sl.get('policies') or [])
+                        if (p.get('name') or f'policy[{idx}]') in kept_names
+                    ]})
+
+        raw = []
+        record = None
+        for part_idx, sub_sl in enumerate(sub_slices, 1):
+            job_key = task['id'] if len(sub_slices) == 1 else f'{task["id"]}#part{part_idx}'
+            if ledger is not None:
+                est_cost = _estimate_task_cost(sub_sl, entry)
+                supports_cap = bool(entry.get('supports_per_call_cap', True)) if isinstance(entry, dict) else True
+                ok_cost, why_cost = ledger.reserve(job_key, est_cost, provider_supports_cap=supports_cap)
+                if not ok_cost:
+                    part_rec = _blocked_task(task, sl, review_bundle, adapter, 'unavailable',
+                                             f'cost budget blocked: {why_cost}')
+                    part_raw = []
+                else:
+                    part_rec, part_raw = review_task(task, sub_sl, review_bundle, adapter, scanner)
+                    uncertain = part_rec['outcome'] in ('timeout', 'unavailable') and part_rec['secrets']['sent']
+                    actual = est_cost if part_rec['secrets']['sent'] else 0.0
+                    ledger.settle(job_key, actual, uncertain=uncertain)
+            else:
+                part_rec, part_raw = review_task(task, sub_sl, review_bundle, adapter, scanner)
+
+            if record is None:
+                record = part_rec
+            else:
+                record['secrets']['input_masked'] += part_rec['secrets']['input_masked']
+                record['secrets']['output_masked'] += part_rec['secrets']['output_masked']
+                record['secrets']['sent'] = record['secrets']['sent'] and part_rec['secrets']['sent']
+                record['injection_signals'] += part_rec['injection_signals']
+                if part_rec['coverage'] != FULL:
+                    record['outcome'] = part_rec['outcome']
+                    record['detail'] = part_rec['detail']
+                    record['coverage'] = BLOCKED
+                    record['item_states'] = []
+            raw.extend(part_raw)
+
+        if omitted_symbols and record['coverage'] == FULL:
+            record['coverage'] = PARTIAL
+            record['omitted_symbols'] = omitted_symbols
         tasks.append(record)
         for n, candidate in enumerate(raw, 1):
             decision, reason = gate(candidate, task, files, inventory, requirements, review_bundle['checklist'])
@@ -402,6 +512,12 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                'project': _project_secrets(scanner, project), 'limitations': list(SCAN_LIMITS)}
     record = _reviewed(review_bundle, adapter, tasks, candidates, found, rejected, secrets)
     record['injection'] = guard
+    if reg_check is not None or route_dec is not None or ledger is not None:
+        record['governance'] = {
+            'registry_check': reg_check,
+            'route': route_dec,
+            'cost_ledger': ledger.snapshot() if ledger is not None else None,
+        }
     try:  # TK-SEC-004: what goes into the report is scanned once more, whatever path it came by
         record, late = secrets_scan.mask_tree(scanner, record)
         record['secrets']['record_masked'] = len(late)

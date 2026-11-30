@@ -5,6 +5,7 @@ docs/research/*.pdf
 **/supabase/.temp/
 **/supabase/.branches/
 .venv/
+rust/target/
 # Agent skills installed by the skills tool: a vendored copy and its lock file, not this project's sources
 .agents/
 skills-lock.json
