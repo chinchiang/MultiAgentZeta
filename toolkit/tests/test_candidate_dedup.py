@@ -224,7 +224,7 @@ class TheReviewWorkerCannotWrite(unittest.TestCase):
                 adapter = adapters.Replay(recorded())
                 adapter.repository_access = access
                 with self.assertRaisesRegex(ValueError, 'TK-EVD-011'):
-                    model_review.review(sample_inventory(), files(), REQUIREMENTS, adapter)
+                    model_review.review(sample_inventory(), files(), REQUIREMENTS, adapter, data_context='public_approved_sample')
 
     def test_the_worker_is_handed_text_only(self):
         project = Path(tempfile.mkdtemp())
@@ -248,7 +248,7 @@ class TheReviewWorkerCannotWrite(unittest.TestCase):
         meddled = Meddling(recorded(documents=blocks(output([CANDIDATE]))))
         inv = sample_inventory()
         kept = copy.deepcopy(inv)
-        got = model_review.review(inv, files(), REQUIREMENTS, meddled)
+        got = model_review.review(inv, files(), REQUIREMENTS, meddled, data_context='public_approved_sample')
         plain = documents(CANDIDATE)
         self.assertEqual(inv, kept)
         self.assertEqual([t['slice_digest'] for t in got['tasks']], [t['slice_digest'] for t in plain['tasks']])

@@ -219,7 +219,7 @@ class ReferencesAreNotResolved(unittest.TestCase):
     def test_the_gate_reads_only_the_text_it_was_handed(self):
         handed = files()
         result = model_review.review(sample_inventory(), handed, REQUIREMENTS, adapters.Replay(recorded(documents=blocks(output([
-            with_claim(BENIGN, location={'file': 'README.md', 'lines': [1, 1]})])))))
+            with_claim(BENIGN, location={'file': 'README.md', 'lines': [1, 1]})])))), data_context='public_approved_sample')
         self.assertEqual(result['candidates'][0]['decision'], 'rejected')  # a real file of the repository, not of the slice's project
 
 

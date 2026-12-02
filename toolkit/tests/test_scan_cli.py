@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from toolkit import report, scan
@@ -39,6 +40,88 @@ class CommandLine(unittest.TestCase):
         code = scan.main(['--manifest', str(self.manifest_file(manifest)), '--out', str(out_dir or self.out)],
                          out, err, prepare=prepare)
         return code, out.getvalue(), err.getvalue(), world
+
+    def test_cli_model_enforces_registry_route_and_budget_before_transport(self):
+        from datetime import datetime, timezone
+        from toolkit import adapters, model_registry
+
+        registry = model_registry.load_registry()
+        entry = model_registry.find_model(registry, 'gemini-flash')
+        entry['capability_verified_at'] = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        for name, classification, providers, budget_limit, reason in (
+                ('restricted', 'restricted', ['google-gemini'], 1, 'route blocked'),
+                ('missing-class', None, ['google-gemini'], 1, 'route blocked'),
+                ('empty-list', 'public_approved_sample', [], 1, 'route blocked'),
+                ('zero-cost', 'public_approved_sample', ['google-gemini'], 0, 'cost budget blocked')):
+            with self.subTest(name=name):
+                m, world = passing_read()
+                m.pop('data_context', None)
+                if classification is not None:
+                    m['data_context'] = classification
+                m['limits'].update(model_providers=providers, max_cost_usd=budget_limit)
+                args = ['--manifest', str(self.manifest_file(m)), '--out', str(self.work / name),
+                        '--model', 'gemini-flash']
+                prepare, _ = scripted.prepare_with(world)
+                with mock.patch.object(model_registry, 'load_registry', return_value=registry) as load, \
+                        mock.patch('toolkit.adapters.GeminiAdapter.review') as dispatch:
+                    dispatch.return_value = adapters.Answer('empty')
+                    self.assertEqual(scan.main(args, io.StringIO(), io.StringIO(), prepare=prepare), 0)
+                    dispatch.assert_not_called()
+                    load.assert_called_once()
+                doc = json.loads((self.work / name / 'report.json').read_text())
+                self.assertEqual(report.validate(doc), [])
+                tasks = doc['model_review']['tasks']
+                self.assertTrue(tasks)
+                self.assertTrue(all(t['detail'].startswith(reason) for t in tasks), tasks[0]['detail'])
+
+    def test_authorized_gemini_uses_reported_usage_and_retains_unknown_charges(self):
+        from datetime import datetime, timezone
+        from toolkit import model_registry
+
+        registry = model_registry.load_registry()
+        entry = model_registry.find_model(registry, 'gemini-flash')
+        entry['capability_verified_at'] = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        # Deliberately simple prices and limits make the expected amounts independent of runtime pricing.
+        entry.update(context_limit=100_000, max_output_tokens=128)
+        entry['pricing'].update(input_per_1m_usd=1, cached_input_per_1m_usd=0.5, output_per_1m_usd=2)
+        upper = 0.100256
+        verified = {'promptTokenCount': 11, 'cachedContentTokenCount': 2, 'candidatesTokenCount': 4,
+                    'thoughtsTokenCount': 3, 'totalTokenCount': 18}
+        for name, limit, usage, expected_calls in (
+                ('insufficient', upper - 0.000001, verified, 0),
+                ('verified', 1, verified, 5),
+                ('missing', upper, {}, 1),
+                ('payload-too-large', 1, verified, 0),
+                ('inconsistent', upper, dict(verified, totalTokenCount=21), 1)):
+            with self.subTest(name=name):
+                m, world = passing_read()
+                entry['context_limit'] = 4000 if name == 'payload-too-large' else 100_000
+                m['limits'].update(model_providers=['google-gemini'], max_cost_usd=limit)
+                prepare, _ = scripted.prepare_with(world)
+                args = ['--model', 'gemini-flash', '--manifest', str(self.manifest_file(m)),
+                        '--out', str(self.work / name)]
+                body = json.dumps({'usageMetadata': usage, 'promptFeedback': {'blockReason': 'SAFETY'}}).encode()
+                def reply(req, timeout):
+                    payload = json.loads(req.data)
+                    self.assertEqual(payload['generationConfig']['maxOutputTokens'], 128)
+                    return io.BytesIO(body)
+                with mock.patch.dict('os.environ', GEMINI_API_KEY='test-only'), \
+                        mock.patch.object(model_registry, 'load_registry', return_value=registry), \
+                        mock.patch('urllib.request.urlopen', side_effect=reply) as transport:
+                    self.assertEqual(scan.main(args, io.StringIO(), io.StringIO(), prepare=prepare), 0)
+                self.assertEqual(transport.call_count, expected_calls)
+                doc = json.loads((self.work / name / 'report.json').read_text())
+                self.assertEqual(report.validate(doc), [])
+                if name == 'payload-too-large':
+                    self.assertIn('complete provider request', doc['model_review']['tasks'][0]['detail'])
+                ledger = doc['model_review']['governance']['cost_ledger']
+                expected_cost = 'not_applicable' if not expected_calls else 'present' if name == 'verified' else 'missing'
+                item = next(i for i in doc['evidence_package'] if i['item'] == 'cost')
+                self.assertEqual(item['status'], expected_cost)
+                status_label = {'present': '具備', 'missing': '缺件', 'not_applicable': '不適用'}[expected_cost]
+                self.assertIn(f'| 費用 | {status_label} |', (self.work / name / 'report.md').read_text())
+                self.assertAlmostEqual(ledger['spent_usd'], 5 * 0.000024 if name == 'verified' else 0)
+                self.assertEqual(ledger['uncertain_usd'], upper if name in ('missing', 'inconsistent') else 0)
 
     def written(self):
         return sorted(p.name for p in self.out.iterdir()) if self.out.exists() else []

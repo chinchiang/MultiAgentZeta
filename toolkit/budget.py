@@ -7,7 +7,9 @@ Interface:
   CostLedger(max_cost_usd, strict=True)
   reject_model_limit_extension(requested) -> dict
 """
+import math
 import threading
+from decimal import Decimal
 
 PRIORITY_ORDER = (
     'instructions_and_schema',  # (1)
@@ -141,12 +143,13 @@ class CostLedger:
     """Atomic pre-dispatch cost budget ledger (TK-BUD-001, TK-BUD-002)."""
 
     def __init__(self, max_cost_usd, *, strict=True):
-        if isinstance(max_cost_usd, bool) or not isinstance(max_cost_usd, (int, float)) or max_cost_usd < 0:
+        if (isinstance(max_cost_usd, bool) or not isinstance(max_cost_usd, (int, float))
+                or not math.isfinite(max_cost_usd) or max_cost_usd < 0):
             raise ValueError('max_cost_usd must be a non-negative number')
         self.max_cost_usd = float(max_cost_usd)
         self.strict = bool(strict)
         self._lock = threading.Lock()
-        self._spent = 0.0
+        self._spent = Decimal(0)
         self._reserved = {}   # job_id -> amount
         self._uncertain = {}  # job_id -> amount (TK-BUD-001 #4: never released early)
 
@@ -154,29 +157,30 @@ class CostLedger:
         with self._lock:
             reserved = sum(self._reserved.values())
             uncertain = sum(self._uncertain.values())
-            available = max(0.0, self.max_cost_usd - self._spent - reserved - uncertain)
+            available = max(0, Decimal(str(self.max_cost_usd)) - self._spent - reserved - uncertain)
             return {
                 'max_cost_usd': self.max_cost_usd,
                 'strict': self.strict,
-                'spent_usd': round(self._spent, 8),
-                'reserved_usd': round(reserved, 8),
-                'uncertain_usd': round(uncertain, 8),
-                'available_usd': round(available, 8),
+                'spent_usd': float(self._spent),
+                'reserved_usd': float(reserved),
+                'uncertain_usd': float(uncertain),
+                'available_usd': float(available),
             }
 
     def reserve(self, job_id, estimated_max_cost, *, provider_supports_cap=True):
         """Atomically reserve `estimated_max_cost` for `job_id` before dispatch."""
         if self.strict and not provider_supports_cap:
             return False, 'strict cost cap cannot be claimed when provider cannot cap per-call cost (TK-BUD-002)'
-        if estimated_max_cost < 0:
-            return False, 'estimated cost cannot be negative'
+        if not math.isfinite(estimated_max_cost) or estimated_max_cost < 0:
+            return False, 'estimated cost must be finite and non-negative'
+        estimated_max_cost = Decimal(str(estimated_max_cost))
         with self._lock:
-            if job_id in self._reserved:
+            if job_id in self._reserved or job_id in self._uncertain:
                 return False, f'job {job_id!r} already has an active reservation'
             used = self._spent + sum(self._reserved.values()) + sum(self._uncertain.values())
-            if used + estimated_max_cost > self.max_cost_usd + 1e-12:
+            if used + estimated_max_cost > Decimal(str(self.max_cost_usd)):
                 return False, f'budget exceeded: used+reserved={used:.6f}, needed={estimated_max_cost:.6f}, max={self.max_cost_usd:.6f}'
-            self._reserved[job_id] = float(estimated_max_cost)
+            self._reserved[job_id] = estimated_max_cost
             return True, None
 
     def settle(self, job_id, actual_cost=0.0, *, uncertain=False):
@@ -188,7 +192,7 @@ class CostLedger:
             if uncertain:
                 self._uncertain[job_id] = reserved
             else:
-                self._spent += float(actual_cost)
+                self._spent += Decimal(str(actual_cost))
 
 
 def reject_model_limit_extension(requested):

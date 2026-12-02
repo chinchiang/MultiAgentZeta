@@ -50,7 +50,7 @@ def files():
 
 def reviewed(responses, requirements=REQUIREMENTS, inv=None):
     adapter = adapters.Replay(responses)
-    return model_review.review(inv or sample_inventory(), files(), requirements, adapter), adapter
+    return model_review.review(inv or sample_inventory(), files(), requirements, adapter, data_context='public_approved_sample'), adapter
 
 
 def task(result, table='documents'):
@@ -323,7 +323,7 @@ class ModelOutputIsNeverACodeFact(unittest.TestCase):
             with self.subTest(forged=sorted(forged)):
                 tampered = {**inv, 'facts': [*inv['facts'], forged]}
                 with self.assertRaisesRegex(ValueError, 'not a CodeFact'):
-                    model_review.review(tampered, files(), REQUIREMENTS, adapters.Replay(recorded()))
+                    model_review.review(tampered, files(), REQUIREMENTS, adapters.Replay(recorded()), data_context='public_approved_sample')
                 with self.assertRaisesRegex(ValueError, 'not a CodeFact'):
                     extract.require_codefacts(tampered['facts'])
 

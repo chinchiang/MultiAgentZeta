@@ -56,7 +56,7 @@ class CapabilityCheckTests(unittest.TestCase):
         ok, rec = model_registry.check_capabilities(entry, now='2026-11-30T00:00:00Z', probe=probe, ledger=ledger)
         self.assertTrue(ok)
         self.assertTrue(rec['probed'])
-        self.assertEqual(probed_with, ['gemini-2.5-flash'])
+        self.assertEqual(probed_with, ['gemini-3-flash-preview'])
         self.assertAlmostEqual(ledger.snapshot()['spent_usd'], 0.0005)
 
 
@@ -68,7 +68,7 @@ class AdapterAcceptanceScenarios(unittest.TestCase):
         # Keep only public.documents to test a single task cleanly
         inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
         adapter = adapters.Replay({DOCUMENTS: response})
-        return model_review.review(inv, files(), REQUIREMENTS, adapter, scanner=secrets_scan.Scanner('test-salt-0123456789'))
+        return model_review.review(inv, files(), REQUIREMENTS, adapter, scanner=secrets_scan.Scanner('test-salt-0123456789'), data_context='public_approved_sample')
 
     def test_normal_response_and_optional_fields(self):
         cand_min = copy.deepcopy(CANDIDATE)
@@ -104,7 +104,7 @@ class AdapterAcceptanceScenarios(unittest.TestCase):
         inv = sample_inventory()
         inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
         adapter = adapters.Replay({DOCUMENTS: blocks(output())})
-        model_review.review(inv, files(), REQUIREMENTS, adapter, scanner=secrets_scan.Scanner('test-salt-0123456789'))
+        model_review.review(inv, files(), REQUIREMENTS, adapter, scanner=secrets_scan.Scanner('test-salt-0123456789'), data_context='public_approved_sample')
         self.assertNotIn('tool_choice', adapter.requests[0])
 
 

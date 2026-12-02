@@ -22,6 +22,34 @@ class Validate(unittest.TestCase):
     def test_valid_report_has_no_problems(self):
         self.assertEqual(report.validate(valid_report()), [])
 
+    def test_split_task_json_and_markdown_retain_the_answered_part(self):
+        from toolkit.tests.test_injection import run_with, with_claim
+
+        doc, _ = run_with([with_claim('sample claim')])
+        reviewed = doc['model_review']
+        candidate = reviewed['candidates'][0]
+        task = next(t for t in reviewed['tasks'] if t['task_id'] == candidate['task_id'])
+        parts = json.loads((FIXTURES / 'model-review-split-parts.json').read_text())
+        task.update(parts=parts, input_digest=None, coverage='blocked', outcome='unavailable',
+                    item_states=[], detail='cost budget blocked: budget exhausted')
+        candidate.update(part=1, input_digest=parts[0]['input_digest'])
+        doc['status'] = 'partial'
+        self.assertEqual(report.validate(doc), [])
+        md = report.render_markdown(doc)
+        self.assertIn('切片 1：已送出', md)
+        self.assertIn('切片 2：未送出', md)
+        self.assertIn(parts[0]['input_digest'], md)
+        for value in (2, 0, 3, None):
+            candidate['part'] = value
+            self.assertTrue(report.validate(doc))
+        candidate['part'] = 1
+        for malformed in (None, {}, [None, {}], [], [parts[0], {'sent': False, 'outcome': 'answered'}]):
+            task['parts'] = malformed
+            self.assertTrue(report.validate(doc))
+        task['parts'] = parts
+        task['secrets']['sent'] = False
+        self.assertTrue(any('split task' in p for p in report.validate(doc)))
+
     # 〈定義：共用欄位〉: schema_version, run_id, a unique id, creation time, source id;
     # TK-DAT-001 adds the commit the record is bound to.
     COMMON = ['schema_version', 'run_id', 'id', 'created_at', 'source_id', 'commit']
@@ -948,6 +976,25 @@ class TheMinimumEvidencePackage(unittest.TestCase):
 
     def status(self, doc):
         return {i['item']: i['status'] for i in report.evidence_package(doc)}
+
+    def test_cost_evidence_follows_dispatch_and_settlement(self):
+        doc = valid_report()
+        def cost():
+            return next(i for i in report.evidence_package(doc) if i['item'] == 'cost')
+        self.assertEqual(cost()['status'], 'not_applicable')
+        for sent, ledger, status in (
+                (False, {'spent_usd': 0, 'reserved_usd': 0, 'uncertain_usd': 0}, 'not_applicable'),
+                (True, {'spent_usd': 0, 'reserved_usd': 0, 'uncertain_usd': 0}, 'present'),
+                (True, {'spent_usd': 0.2, 'reserved_usd': 0, 'uncertain_usd': 0}, 'present'),
+                (True, {'spent_usd': 0.2, 'reserved_usd': 0, 'uncertain_usd': 0.3}, 'missing'),
+                (True, {'spent_usd': 0, 'reserved_usd': 0.3, 'uncertain_usd': 0}, 'missing'),
+                (True, None, 'missing'), (True, {}, 'missing')):
+            with self.subTest(sent=sent, ledger=ledger):
+                doc['model_review'] = {'tasks': [{'secrets': {'sent': sent}}],
+                                       'governance': {'cost_ledger': ledger}}
+                self.assertEqual(cost()['status'], status)
+                if status != 'not_applicable':
+                    self.assertIn('cost_ledger', cost()['note'])
 
     def test_the_package_lists_every_item_once_and_in_order(self):
         for name in ('report-valid', 'report-partial-fault', 'report-blocked-no-commit'):

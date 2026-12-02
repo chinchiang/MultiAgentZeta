@@ -23,7 +23,7 @@ class ObservationIsolationTests(unittest.TestCase):
         inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
         inv['unresolved'] = [{'file': 'obs.sql', 'line': 1, 'reason': 'row leaked sb_secret_OBSSECRET0123456789'}]
         adapter = adapters.Replay({DOCUMENTS: blocks(output())})
-        rec = model_review.review(inv, files(), REQUIREMENTS, adapter, scanner=secrets_scan.Scanner('obs-salt-0123456789'))
+        rec = model_review.review(inv, files(), REQUIREMENTS, adapter, scanner=secrets_scan.Scanner('obs-salt-0123456789'), data_context='public_approved_sample')
         sent = str(adapter.requests[0])
         self.assertNotIn('sb_secret_OBSSECRET0123456789', sent)
         self.assertIn('<SECRET:supabase_secret:fp=', sent)

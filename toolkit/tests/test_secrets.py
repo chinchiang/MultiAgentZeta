@@ -331,7 +331,7 @@ class NoValueIsKept(unittest.TestCase):
         # TK-SEC-001: no path goes round the scan; the default is the built-in scanner, not none
         from toolkit.tests.test_model_review_path import files, sample_inventory, REQUIREMENTS
         adapter = adapters.Replay(recorded())
-        got = model_review.review(sample_inventory(), files(), REQUIREMENTS, adapter)
+        got = model_review.review(sample_inventory(), files(), REQUIREMENTS, adapter, data_context='public_approved_sample')
         self.assertEqual(got['secrets']['rule_version'], 'secret-rules-v1')
         self.assertTrue(all(t['secrets']['sent'] for t in got['tasks']))
 

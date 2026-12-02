@@ -81,6 +81,19 @@ class CostLedgerTests(unittest.TestCase):
         ok_retry, _ = ledger.reserve('retry-0', 0.3)
         self.assertFalse(ok_retry)
 
+    def test_strict_zero_and_uncertain_reservations(self):
+        ledger = budget.CostLedger(0)
+        self.assertFalse(ledger.reserve('tiny', 1e-13)[0])
+        for value in (float('nan'), float('inf')):
+            with self.assertRaises(ValueError):
+                budget.CostLedger(value)
+            self.assertFalse(ledger.reserve('invalid', value)[0])
+        ledger = budget.CostLedger(1)
+        self.assertTrue(ledger.reserve('job', 0.5)[0])
+        ledger.settle('job', uncertain=True)
+        self.assertFalse(ledger.reserve('job', 0.25)[0])
+        self.assertEqual(ledger.snapshot()['uncertain_usd'], 0.5)
+
     def test_model_cannot_extend_limits(self):
         res = budget.reject_model_limit_extension({'max_requests': 9999, 'max_duration_seconds': 99999})
         self.assertFalse(res['accepted'])

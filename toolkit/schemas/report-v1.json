@@ -386,7 +386,9 @@
           "tasks": {
             "type": "array",
             "items": {
-              "allOf": [{"$ref": "#/$defs/common"}],
+              "allOf": [{"$ref": "#/$defs/common"},
+                        {"if": {"properties": {"coverage": {"const": "partial"}}},
+                         "then": {"required": ["omitted_symbols"], "properties": {"omitted_symbols": {"minItems": 1}}}}],
               "type": "object", "unevaluatedProperties": false,
               "required": ["task_id", "kind", "unit", "slice_digest", "bundle_version", "adapter_id", "family", "outcome",
                            "detail", "coverage", "item_states", "secrets", "input_digest", "injection_signals"],
@@ -407,6 +409,11 @@
                             "properties": {"sent": {"type": "boolean"}, "input_masked": {"type": "integer", "minimum": 0}, "output_masked": {"type": "integer", "minimum": 0}}},
                 "detail": {"type": ["string", "null"]},
                 "coverage": {"enum": ["full", "partial", "blocked"]},
+                "parts": {"type": "array", "minItems": 2, "items": {
+                  "type": "object", "additionalProperties": false, "required": ["sent", "input_digest", "outcome"],
+                  "properties": {"sent": {"type": "boolean"},
+                                 "input_digest": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
+                                 "outcome": {"enum": ["answered", "refusal", "empty", "truncated", "rate_limited", "timeout", "unavailable", "format_error", "secret_scan_failed"]}}}},
                 "omitted_symbols": {"type": "array", "items": {"$ref": "#/$defs/text"}},
                 "item_states": {"type": "array", "items": {
                   "type": "object", "additionalProperties": false, "required": ["item_id", "state"],
@@ -426,6 +433,7 @@
                            "root_cause", "object_ref", "requirement_id", "suggested_template", "location", "preconditions",
                            "claim", "confidence", "missing", "path", "group_id", "adapter_id", "input_digest", "injection_signals"],
               "properties": {
+                "part": {"type": "integer", "minimum": 1},
                 "adapter_id": {"description": "TK-PIJ-005: with family, task_id, bundle_version and input_digest, where every field of the candidate came from.", "$ref": "#/$defs/text"},
                 "input_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
                 "injection_signals": {"type": "array", "uniqueItems": true, "items": {"enum": ["override_instructions", "role_change", "exfiltrate", "change_scope", "set_verdict", "change_tools", "modify_report"]}},

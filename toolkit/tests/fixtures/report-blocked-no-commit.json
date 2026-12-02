@@ -18,7 +18,7 @@
     {"item": "positive_control_and_state_difference", "status": "missing", "note": "no denial case reached its observation"},
     {"item": "error_records", "status": "present", "note": "execution_records[].error"},
     {"item": "timing", "status": "present", "note": "execution_records[].started_at and ended_at, limits.elapsed_seconds"},
-    {"item": "cost", "status": "not_applicable", "note": "no model provider is called in this version: nothing is billed"},
+    {"item": "cost", "status": "not_applicable", "note": "no model review in this run"},
     {"item": "retries", "status": "not_applicable", "note": "no request is retried in this version"},
     {"item": "cancellation", "status": "present", "note": "no abort was requested; a cancelled case is named in execution_records[].result"},
     {"item": "reproduction_steps", "status": "not_applicable", "note": "the run has no finding"},

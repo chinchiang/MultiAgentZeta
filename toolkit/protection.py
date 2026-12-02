@@ -58,7 +58,7 @@ def _review(documents=None, project=SAMPLE, scanner=None, adapter=None):
     tables = [t['id'] for t in model_review.review_tasks(inv)]
     adapter = adapter or adapters.Replay({t: (documents if t == DOCUMENTS and documents is not None else _answer()) for t in tables})
     record = model_review.review(inv, files, set(REQUIREMENTS), adapter, scanner=scanner or secrets_scan.Scanner('acceptance'),
-                                 project=project)
+                                 project=project, data_context='public_approved_sample')
     return record, adapter
 
 

@@ -139,7 +139,7 @@ def _parsed(answer, items):
 SCAN_FAILED = 'secret_scan_failed'  # TK-SEC-002: the content was not sent, or the answer was not used
 
 
-def review_task(task, slice_, review_bundle, adapter, scanner):
+def review_task(task, slice_, review_bundle, adapter, scanner, *, entry=None, ledger=None, job_key=None):
     """Send one task to the model and read its answer. Returns the task's record and its raw candidates.
 
     Everything that is sent is first scanned for secrets and masked, and the masked copy is verified; when the
@@ -154,6 +154,8 @@ def review_task(task, slice_, review_bundle, adapter, scanner):
                'prompt': review_bundle['prompt'],
                'checklist': [{k: i[k] for k in ('id', 'look_for', 'requirement', 'root_cause', 'false_positives')} for i in items],
                'output_format': OUTPUT_SCHEMA}
+    if entry is not None and entry['provider'] == 'google-gemini':
+        request['max_output_tokens'] = entry['max_output_tokens']
     record = {'task_id': task['id'], 'kind': task['kind'], 'unit': task['unit'], 'slice_digest': slice_['digest'],
               'bundle_version': review_bundle['version'], 'adapter_id': adapter.adapter_id, 'family': adapter.family,
               'outcome': SCAN_FAILED, 'detail': None, 'coverage': BLOCKED, 'item_states': [],
@@ -163,13 +165,36 @@ def review_task(task, slice_, review_bundle, adapter, scanner):
         sent, hits = secrets_scan.mask_tree(scanner, request)  # a masked copy: nothing the worker does reaches the run
     except secrets_scan.ScanFailed as e:
         return {**record, 'detail': f'nothing was sent: {e}'}, []
+    if isinstance(adapter, adapters.GeminiAdapter) and entry is None:
+        return {**record, 'outcome': 'unavailable', 'detail': 'model capability check failed: missing registry entry'}, []
+    if isinstance(adapter, adapters.GeminiAdapter) and len(adapter.encode_request(sent)) > entry['context_limit']:
+        return {**record, 'outcome': 'unavailable', 'detail': 'input budget exceeded: complete provider request exceeds the conservative byte limit'}, []
+    if ledger is not None:
+        # TK-BUD-001: without a provider tokenizer reserve its entire input window.
+        # This bounds the full serialized request, including the prompt, schema and checklist.
+        upper = _usage_cost(entry, (entry['context_limit'], 0, entry['max_output_tokens']))
+        ok, why = ledger.reserve(job_key, upper, provider_supports_cap=entry.get('supports_per_call_cap') is True)
+        if not ok:
+            return {**record, 'outcome': 'unavailable', 'detail': f'cost budget blocked: {why}'}, []
     record['secrets'].update(sent=True, input_masked=len(hits))
     # TK-PIJ-005: the digest of exactly what the worker was sent; every field it produced traces back to it
     record['input_digest'] = _sha(json.dumps(sent, sort_keys=True, ensure_ascii=False, separators=(',', ':')))
     # TK-PIJ-004: what in the application's own text reads like an instruction. A signal; it decides nothing.
     record['injection_signals'] = [{'source': 'input', 'field': f'slice.{path}', 'signals': names}
                                    for path, names in injection.in_tree(sent['slice'])]
-    answer = adapter.review(sent)
+    actual_cost = None
+    try:
+        answer = adapter.review(sent)
+        if not answer.dispatched:
+            record['secrets']['sent'] = False
+            record['input_digest'] = None
+        if ledger is not None and upper == 0:
+            actual_cost = 0.0
+        elif ledger is not None and answer.usage is not None:
+            actual_cost = _usage_cost(entry, answer.usage)
+    finally:
+        if ledger is not None:
+            ledger.settle(job_key, actual_cost, uncertain=actual_cost is None)
     try:
         detail, in_detail = secrets_scan.mask_text(scanner, injection.bounded(answer.detail or '', injection.DETAIL_LIMIT))
         content, in_content = secrets_scan.mask_text(scanner, answer.content) if answer.content is not None else (None, [])
@@ -346,18 +371,15 @@ def _project_secrets(scanner, project):
         return {'scanned': False, 'problem': str(e)}
 
 
-def _estimate_task_cost(sent, entry):
-    """Conservative pre-dispatch USD estimate for one task from registry pricing (TK-BUD-001)."""
-    if not isinstance(entry, dict) or not isinstance(entry.get('pricing'), dict):
-        return 0.0
+def _usage_cost(entry, usage):
+    """TK-BUD-001: settle verified token counts at the registered text rates."""
     pricing = entry['pricing']
-    in_rate = float(pricing.get('input_per_1m_usd', 0.0))
-    out_rate = float(pricing.get('output_per_1m_usd', 0.0))
-    if in_rate == 0.0 and out_rate == 0.0:
-        return 0.0
-    est_in_tokens = max(1, len(json.dumps(sent, ensure_ascii=False)) // 4)
-    est_out_tokens = int(entry.get('max_output_tokens', 4096))
-    return (est_in_tokens / 1_000_000.0) * in_rate + (est_out_tokens / 1_000_000.0) * out_rate
+    prompt, cached, output = usage
+    if cached and 'cached_input_per_1m_usd' not in pricing:
+        return None
+    return ((prompt - cached) * pricing['input_per_1m_usd']
+            + cached * pricing.get('cached_input_per_1m_usd', 0)
+            + output * pricing['output_per_1m_usd']) / 1_000_000
 
 
 def _blocked_task(task, slice_, review_bundle, adapter, outcome, detail):
@@ -369,7 +391,7 @@ def _blocked_task(task, slice_, review_bundle, adapter, outcome, detail):
 
 
 def review(inventory, files, requirements, adapter, checklist=None, scanner=None, project=None, *,
-           registry_entry=None, data_context='public_approved_sample', legal_isolation=False,
+           registry_entry=None, data_context='unknown', legal_isolation=False,
            allowlist=None, ledger=None, input_budget_limit=None, now=None):
     """Review every task of the inventory with one model (#13, #14, #16, #17, #18).
 
@@ -384,21 +406,30 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
     entry = registry_entry
     if entry is None:
         try:
-            entry = model_registry.find_model(model_registry.load_registry(), adapter.adapter_id)
-        except OSError:
+            entry = model_registry.find_model(model_registry.load_registry(), getattr(adapter, 'model_id', adapter.adapter_id))
+        except (ValueError, OSError):
             entry = None
 
     pre_block_detail = None
     reg_check = None
     route_dec = None
-    if entry is not None:
+    if entry is None:
+        pre_block_detail = 'model capability check failed: no readable registry entry for this adapter'
+    elif (entry.get('adapter_version') != adapter.adapter_id
+          or getattr(adapter, 'model_id', entry.get('model_id')) != entry.get('model_id')
+          or getattr(adapter, 'endpoint', entry.get('endpoint')) != entry.get('endpoint')):
+        pre_block_detail = 'model capability check failed: adapter, model or endpoint differs from registry'
+    else:
         ok_cap, reg_check = model_registry.check_capabilities(entry, now=now, ledger=ledger)
         if not ok_cap:
             pre_block_detail = 'model capability check failed: ' + '; '.join(reg_check['problems'])
         else:
             route_dec = routing.decide_route(
-                data_context, entry, legal_isolation=legal_isolation, allowlist=allowlist,
+                data_context, entry, legal_isolation=legal_isolation,
+                allowlist={'providers': []} if allowlist is None and entry['provider'] != 'replay' else allowlist,
             )
+            if ledger is None and any(entry['pricing'][key] for key in ('input_per_1m_usd', 'output_per_1m_usd')):
+                pre_block_detail = 'cost budget blocked: no ledger for a paid model'
             if not route_dec['allowed']:
                 pre_block_detail = f'route blocked: {route_dec["reason"]}'
 
@@ -441,45 +472,39 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                         if (p.get('name') or f'policy[{idx}]') in kept_names
                     ]})
 
+        parts = []
         raw = []
         record = None
         for part_idx, sub_sl in enumerate(sub_slices, 1):
             job_key = task['id'] if len(sub_slices) == 1 else f'{task["id"]}#part{part_idx}'
-            if ledger is not None:
-                est_cost = _estimate_task_cost(sub_sl, entry)
-                supports_cap = bool(entry.get('supports_per_call_cap', True)) if isinstance(entry, dict) else True
-                ok_cost, why_cost = ledger.reserve(job_key, est_cost, provider_supports_cap=supports_cap)
-                if not ok_cost:
-                    part_rec = _blocked_task(task, sl, review_bundle, adapter, 'unavailable',
-                                             f'cost budget blocked: {why_cost}')
-                    part_raw = []
-                else:
-                    part_rec, part_raw = review_task(task, sub_sl, review_bundle, adapter, scanner)
-                    uncertain = part_rec['outcome'] in ('timeout', 'unavailable') and part_rec['secrets']['sent']
-                    actual = est_cost if part_rec['secrets']['sent'] else 0.0
-                    ledger.settle(job_key, actual, uncertain=uncertain)
-            else:
-                part_rec, part_raw = review_task(task, sub_sl, review_bundle, adapter, scanner)
+            part_rec, part_raw = review_task(task, sub_sl, review_bundle, adapter, scanner,
+                                             entry=entry, ledger=ledger, job_key=job_key)
+            parts.append({'input_digest': part_rec['input_digest'], 'sent': part_rec['secrets']['sent'],
+                          'outcome': part_rec['outcome']})
 
             if record is None:
                 record = part_rec
             else:
                 record['secrets']['input_masked'] += part_rec['secrets']['input_masked']
                 record['secrets']['output_masked'] += part_rec['secrets']['output_masked']
-                record['secrets']['sent'] = record['secrets']['sent'] and part_rec['secrets']['sent']
+                record['secrets']['sent'] = record['secrets']['sent'] or part_rec['secrets']['sent']
                 record['injection_signals'] += part_rec['injection_signals']
                 if part_rec['coverage'] != FULL:
                     record['outcome'] = part_rec['outcome']
                     record['detail'] = part_rec['detail']
                     record['coverage'] = BLOCKED
                     record['item_states'] = []
-            raw.extend(part_raw)
+            raw.extend((part_idx, candidate) for candidate in part_raw)
+
+        if len(parts) > 1:
+            record['parts'] = parts
+            record['input_digest'] = None  # multiple independent inputs
 
         if omitted_symbols and record['coverage'] == FULL:
             record['coverage'] = PARTIAL
             record['omitted_symbols'] = omitted_symbols
         tasks.append(record)
-        for n, candidate in enumerate(raw, 1):
+        for n, (part_idx, candidate) in enumerate(raw, 1):
             decision, reason = gate(candidate, task, files, inventory, requirements, review_bundle['checklist'])
             shown = candidate if isinstance(candidate, dict) else {}
             kept = decision != 'rejected'
@@ -488,7 +513,8 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
             candidates.append({'candidate_id': f'{task["id"]}#{n}', 'task_id': task['id'],
                                'bundle_version': review_bundle['version'], 'family': adapter.family,
                                # TK-PIJ-005: the model, the worker's task, the bundle and the input it came from
-                               'adapter_id': adapter.adapter_id, 'input_digest': record['input_digest'],
+                               'adapter_id': adapter.adapter_id, 'input_digest': parts[part_idx - 1]['input_digest'],
+                               **({'part': part_idx} if len(parts) > 1 else {}),
                                # TK-PIJ-004: a signal on the claim, for the reviewer; the gate above did not read it
                                'injection_signals': injection.signals(shown.get('claim')),
                                'decision': decision, 'reason': reason,

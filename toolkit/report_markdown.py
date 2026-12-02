@@ -218,7 +218,7 @@ def _secrets_lines(found):
              f'{found["input_masked"]} 處；模型輸出再掃描後遮罩 {found["output_masked"]} 處；'
              + (f'寫入報告前再掃描遮罩 {found["record_masked"]} 處。' if found['record_masked'] is not None else
                 f'寫入報告前的再掃描失敗（{_inline(found.get("record_problem", ""))}），模型與供應商的自由文字不保留。')
-             + (f'因掃描失敗而沒有送出的任務：{_codes(found["not_sent"])}（受阻，未改送原文，TK-SEC-002）。' if found['not_sent'] else '')
+             + (f'沒有送出的任務：{_codes(found["not_sent"])}（受阻，未改送原文，TK-SEC-002）。' if found['not_sent'] else '')
              + '找到的機密一律視為仍然有效，工具不以任何方式拿它去登入或驗證（TK-SEC-006）。',
              *[f'  - {_inline(x)}' for x in found['limitations']]]
     project = found['project']
@@ -259,8 +259,8 @@ def _model_review_section(doc):
                          f'允許={"是" if route.get("allowed") else "否"}、區域 {_code(route.get("processing_region") or "—")}'
                          + (f'（{_inline(route["reason"])}）' if route.get('reason') else ''))
         if ledger:
-            lines.append(f'- **費用帳本（TK-BUD-001）**：上限 {ledger.get("max_cost_usd", 0)} USD、'
-                         f'已使用 {ledger.get("spent_usd", 0)} USD、保留未定 {ledger.get("uncertain_usd", 0)} USD')
+            lines.append(f'- **費用帳本（TK-BUD-001）**：上限 {ledger.get("max_cost_usd", "未知")} USD、'
+                         f'已使用 {ledger.get("spent_usd", "未知")} USD、保留未定 {ledger.get("uncertain_usd", "未知")} USD')
     lines += ['- **單一模型家族的限制（TK-MOD-013）**：',
               *[f'  - {_inline(x)}' for x in reviewed['limitations']],
               f'- **審查任務**：{len(reviewed["tasks"])} 個，完整審查 {full} 個、部分審查 {partial} 個、受阻 {blocked_cnt} 個。'
@@ -270,6 +270,10 @@ def _model_review_section(doc):
         said = '、'.join(f'{_tcode(i["item_id"])} {ITEM_STATE_LABELS[i["state"]]}' for i in t['item_states']) or '—'
         outcome = REVIEW_OUTCOME_LABELS[t['outcome']] + (f'：{_cell(t["detail"])}' if t['detail'] else '')
         cov_label = REVIEW_COVERAGE_LABELS[t['coverage']]
+        if 'parts' in t:
+            for number, part in enumerate(t['parts'], 1):
+                state = '已送出' if part['sent'] else '未送出'
+                cov_label += f'（切片 {number}：{state}，{_tcode(part["input_digest"] or "—")}）'
         if t.get('omitted_symbols'):
             cov_label += f'（未送審符號：{_codes(t["omitted_symbols"])}）'
         lines.append(f'| {_tcode(t["task_id"])} | {outcome} | {cov_label} | {said} |')
@@ -281,6 +285,8 @@ def _model_review_section(doc):
             if c['decision'] != 'rejected' else '（內容不採用）'
         lines.append(f'  - {_code(c["candidate_id"])}：{GATE_LABELS[c["decision"]]}；{about}'
                      + (f'；原因：{_inline(c["reason"])}' if c['reason'] else ''))
+        if 'part' in c:
+            lines.append(f'    - 來源切片 {c["part"]}：{_code(c["input_digest"])}')
         if c['claim']:
             lines.append(f'    - 模型的主張（原文，僅供閱讀，不參與任何判定）：{_inline(c["claim"])}')
     merged = [g for g in reviewed['groups'] if len(g['members']) > 1]

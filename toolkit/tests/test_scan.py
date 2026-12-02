@@ -92,7 +92,7 @@ SCOPE = {'endpoints': ['/rest/v1/documents', '/rest/v1/announcements', '/auth/v1
          'data_scope': 'synthetic sample data of samples/object-authz only'}
 # 〈定義：必要輸入〉 執行限制: cost, time, request volume, concurrency, model providers, network allow-list.
 LIMITS = {'max_cost_usd': 0, 'max_duration_seconds': 3600, 'max_requests': 500, 'max_concurrency': 1,
-          'model_providers': [], 'network_allowlist': ['127.0.0.1']}
+          'model_providers': ['replay'], 'network_allowlist': ['127.0.0.1']}
 
 
 EXPIRY = '2099-01-01T00:00:00Z'  # later than every run of these tests (〈定義：確認清單〉 到期)
@@ -164,6 +164,7 @@ def manifest(version):
         'secret_salt': project_salt(project),
         'scope': copy.deepcopy(SCOPE),
         'limits': copy.deepcopy(LIMITS),
+        'data_context': 'public_approved_sample',
         'tests': copy.deepcopy(TESTS),
     }
 

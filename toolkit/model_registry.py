@@ -11,6 +11,7 @@ Before dispatching, capability verification is checked against its TTL; when exp
 a minimal probe without sensitive data is executed and its cost is reserved on the ledger (TK-MOD-011).
 """
 import json
+import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -56,9 +57,12 @@ def entry_problems(entry):
     if not isinstance(pricing, dict):
         problems.append('pricing must be an object')
     else:
-        for pfield in ('input_per_1m_usd', 'output_per_1m_usd'):
+        rates = ['input_per_1m_usd', 'output_per_1m_usd']
+        if 'cached_input_per_1m_usd' in pricing:
+            rates.append('cached_input_per_1m_usd')
+        for pfield in rates:
             pv = pricing.get(pfield)
-            if isinstance(pv, bool) or not isinstance(pv, (int, float)) or pv < 0:
+            if isinstance(pv, bool) or not isinstance(pv, (int, float)) or not math.isfinite(pv) or pv < 0:
                 problems.append(f'pricing.{pfield} must be a non-negative number')
         if not _nonempty_str(pricing.get('effective_date')):
             problems.append('pricing.effective_date must be a non-empty string')
@@ -84,7 +88,11 @@ def entry_problems(entry):
 
 def find_model(registry, model_key):
     """Find a model entry by 'id' or 'model_id'."""
-    for m in registry.get('models', []):
+    if not isinstance(registry, dict) or not isinstance(registry.get('models'), list):
+        raise ValueError('model registry must contain a model list')
+    for m in registry['models']:
+        if not isinstance(m, dict):
+            raise ValueError('model registry entries must be objects')
         if m.get('id') == model_key or m.get('model_id') == model_key:
             return m
     return None

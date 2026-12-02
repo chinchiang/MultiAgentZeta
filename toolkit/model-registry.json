@@ -45,17 +45,19 @@
     {
       "id": "gemini-flash",
       "provider": "google-gemini",
-      "model_id": "gemini-2.5-flash",
-      "endpoint": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+      "model_id": "gemini-3-flash-preview",
+      "endpoint": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent",
       "allowed_data_classes": ["public_approved_sample", "internal_allow_external"],
       "processing_region": "us-central1",
       "retention_policy": "abuse_monitoring_limited",
       "context_limit": 1000000,
       "max_output_tokens": 8192,
       "pricing": {
-        "input_per_1m_usd": 0.15,
-        "output_per_1m_usd": 0.60,
-        "effective_date": "2026-11-01"
+        "input_per_1m_usd": 0.50,
+        "cached_input_per_1m_usd": 0.05,
+        "output_per_1m_usd": 3.00,
+        "source": "https://ai.google.dev/gemini-api/docs/pricing#gemini-3-flash-preview",
+        "effective_date": "2026-12-02"
       },
       "structured_output": {
         "supported": true,

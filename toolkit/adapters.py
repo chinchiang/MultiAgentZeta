@@ -8,10 +8,9 @@ An Answer is either the final content of the response, as text, or the reason th
 the final content out of the provider's response by the type of the response; what the text means is checked
 afterwards against the toolkit's own format, which no adapter relaxes (TK-MOD-003).
 
-This version has one adapter: Replay, which gives recorded responses back. It is the test double of the
-model seam; no provider is called.
+Replay supplies recorded responses for tests. GeminiAdapter sends a bounded structured-output request.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 import urllib.error
@@ -28,6 +27,8 @@ class Answer:
     outcome: str
     content: str | None = None
     detail: str = ''
+    dispatched: bool = True
+    usage: tuple[int, int, int] | None = None  # total input, cached input, generated (including thoughts)
 
 
 def final_content(response):
@@ -93,7 +94,7 @@ class GeminiAdapter:
     family = 'gemini'
     repository_access = 'none'
 
-    def __init__(self, model_id='gemini-2.5-flash', *, api_key=None, endpoint=None, timeout=60.0):
+    def __init__(self, model_id='gemini-3-flash-preview', *, api_key=None, endpoint=None, timeout=60.0):
         self.model_id = model_id
         self._api_key = api_key if api_key is not None else os.environ.get('GEMINI_API_KEY', '')
         self.endpoint = endpoint or f'https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent'
@@ -108,10 +109,15 @@ class GeminiAdapter:
         return {
             'contents': [{'role': 'user', 'parts': [{'text': prompt}]}],
             'generationConfig': {
+                'maxOutputTokens': request['max_output_tokens'],
                 'responseMimeType': 'application/json',
                 'responseJsonSchema': request['output_format'],
             },
         }
+
+    def encode_request(self, request):
+        """The same complete wire payload is bounded before reservation and sent by review()."""
+        return json.dumps(self._build_payload(request)).encode('utf-8')
 
     @staticmethod
     def parse_provider_response(body):
@@ -136,10 +142,26 @@ class GeminiAdapter:
             return Answer('empty', detail='provider response contained no text')
         return Answer('answered', text)
 
+    @staticmethod
+    def _usage(body):
+        """TK-BUD-001: account only for complete, consistent standard-tier text usage."""
+        usage = body.get('usageMetadata') if isinstance(body, dict) else None
+        if not isinstance(usage, dict) or usage.get('serviceTier', 'standard') != 'standard':
+            return None
+        prompt = usage.get('promptTokenCount')
+        total = usage.get('totalTokenCount')
+        cached = usage.get('cachedContentTokenCount', 0)
+        response = usage.get('candidatesTokenCount', 0)
+        thoughts = usage.get('thoughtsTokenCount', 0)
+        if (not all(type(n) is int and n >= 0 for n in (prompt, total, cached, response, thoughts))
+                or cached > prompt or total != prompt + response + thoughts):
+            return None
+        return prompt, cached, response + thoughts
+
     def review(self, request):
         if not self._api_key:
-            return Answer('unavailable', detail='GEMINI_API_KEY is not configured in the control zone')
-        payload = json.dumps(self._build_payload(request)).encode('utf-8')
+            return Answer('unavailable', detail='model capability check failed: GEMINI_API_KEY is not configured in the control zone', dispatched=False, usage=(0, 0, 0))
+        payload = self.encode_request(request)
         req = urllib.request.Request(
             self.endpoint,
             data=payload,
@@ -149,13 +171,14 @@ class GeminiAdapter:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 body = json.loads(resp.read().decode('utf-8'))
-            return self.parse_provider_response(body)
+            return replace(self.parse_provider_response(body), usage=self._usage(body))
         except urllib.error.HTTPError as e:
-            if e.code == 429:
-                return Answer('rate_limited', detail='HTTP 429 from provider')
-            if e.code == 400:
-                return Answer('format_error', detail='HTTP 400: unsupported parameter or invalid request')
-            return Answer('unavailable', detail=f'HTTP {e.code} from provider')
+            with e:
+                if e.code == 429:
+                    return Answer('rate_limited', detail='HTTP 429 from provider')
+                if e.code == 400:
+                    return Answer('format_error', detail='HTTP 400: unsupported parameter or invalid request')
+                return Answer('unavailable', detail=f'HTTP {e.code} from provider')
         except TimeoutError:
             return Answer('timeout', detail='provider request timed out')
         except (urllib.error.URLError, ValueError, OSError) as e:

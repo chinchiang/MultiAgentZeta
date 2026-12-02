@@ -179,13 +179,19 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
     parser.add_argument('--model', help='optional model id from toolkit/model-registry.json (TK-MOD-001)')
     args = parser.parse_args(argv)
     resume = None
+    entry = None
     model_adapter = None
     try:
         if args.model:
             from toolkit import adapters, model_registry
-            entry = model_registry.find_model(model_registry.load_registry(), args.model)
+            try:
+                entry = model_registry.find_model(model_registry.load_registry(), args.model)
+            except (ValueError, OSError) as exc:
+                raise _Refused('cannot read the model registry') from exc
             if entry is None:
                 raise _Refused(f'model {args.model!r} is not in toolkit/model-registry.json (TK-MOD-010)')
+            if model_registry.entry_problems(entry):
+                raise _Refused('invalid model registry entry')
             if entry.get('provider') == 'google-gemini':
                 model_adapter = adapters.GeminiAdapter(model_id=entry['model_id'], endpoint=entry['endpoint'])
             else:
@@ -218,7 +224,7 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
     restore = _abort_on_signals(abort, err)
     try:
         done = scan.run(manifest, prepare=prepare, abort=abort, self_validation=args.self_validation, journal=log,
-                        resume=resume, model=model_adapter)
+                        resume=resume, model=model_adapter, registry_entry=entry)
         log.write('ended', status=done.report['status'])
         log.close()
         # Exclusive creation: a report that appeared during the run is not overwritten either.

@@ -50,7 +50,7 @@ class RustSecretsParityTests(unittest.TestCase):
         inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
         inv['unresolved'] = [{'file': 'x.sql', 'line': 1, 'reason': 'leaked sb_secret_RUSTBRIDGE0123456789'}]
         adapter = adapters.Replay({DOCUMENTS: blocks(output())})
-        rec = model_review.review(inv, files(), REQUIREMENTS, adapter, scanner=self.rs)
+        rec = model_review.review(inv, files(), REQUIREMENTS, adapter, scanner=self.rs, data_context='public_approved_sample')
         self.assertNotIn('sb_secret_RUSTBRIDGE0123456789', str(adapter.requests[0]))
         self.assertEqual(rec['tasks'][0]['secrets']['input_masked'], 1)
 
@@ -116,7 +116,7 @@ class WiredPipelineGovernanceTests(unittest.TestCase):
         prefix_len = (len(model_review.bundle(adapter)['prompt'] + json.dumps(model_review.OUTPUT_SCHEMA))
                       + len(json.dumps(items, ensure_ascii=False))
                       + len(json.dumps(sorted(REQUIREMENTS), ensure_ascii=False)))
-        rec = model_review.review(inv, files(), REQUIREMENTS, adapter, input_budget_limit=prefix_len + 1500)
+        rec = model_review.review(inv, files(), REQUIREMENTS, adapter, input_budget_limit=prefix_len + 1500, data_context='public_approved_sample')
         t = rec['tasks'][0]
         self.assertEqual(t['coverage'], 'partial')
         self.assertIn('oversized_policy', t['omitted_symbols'])
@@ -142,14 +142,41 @@ class WiredPipelineGovernanceTests(unittest.TestCase):
                 'source': {'file': 'supabase/migrations/20261031000002_document_policies.sql', 'line': 1},
                 'method': 'sql-rls-v1', 'supported_version': 'postgresql-17',
             })
-        adapter = adapters.Replay({DOCUMENTS: blocks(output())})
+        from toolkit.tests.test_model_review_path import CANDIDATE
+        adapter = adapters.Replay({DOCUMENTS: blocks(output([CANDIDATE]))})
         items = model_review.applicable(model_review.bundle(adapter)['checklist'], {'kind': 'database'})
         prefix_len = (len(model_review.bundle(adapter)['prompt'] + json.dumps(model_review.OUTPUT_SCHEMA))
                       + len(json.dumps(items, ensure_ascii=False))
                       + len(json.dumps(sorted(REQUIREMENTS), ensure_ascii=False)))
-        rec = model_review.review(inv, files(), REQUIREMENTS, adapter, input_budget_limit=prefix_len + 2200)
+        rec = model_review.review(inv, files(), REQUIREMENTS, adapter, input_budget_limit=prefix_len + 2200, data_context='public_approved_sample')
         self.assertGreaterEqual(len(adapter.requests), 2)
         self.assertEqual(rec['tasks'][0]['coverage'], 'full')
+        parts = rec['tasks'][0]['parts']
+        digests = [p['input_digest'] for p in parts]
+        self.assertEqual(len(set(digests)), len(adapter.requests))
+        self.assertEqual([c['input_digest'] for c in rec['candidates']], digests)
+        self.assertEqual([c['part'] for c in rec['candidates']], list(range(1, len(parts) + 1)))
+
+        from unittest import mock
+        from toolkit import budget
+        for allowed_index in (0, 1):
+            with self.subTest(allowed_index=allowed_index):
+                ledger = budget.CostLedger(0)
+                reserve = ledger.reserve
+                def only_one(job, cost, **kwargs):
+                    if job.endswith(f'part{allowed_index + 1}'):
+                        return reserve(job, cost, **kwargs)
+                    return False, 'budget exhausted'
+                with mock.patch.object(ledger, 'reserve', side_effect=only_one):
+                    mixed = model_review.review(inv, files(), REQUIREMENTS, adapter, ledger=ledger,
+                                                input_budget_limit=prefix_len + 2200,
+                                                data_context='public_approved_sample')
+                task = mixed['tasks'][0]
+                self.assertTrue(task['secrets']['sent'])
+                self.assertEqual(task['coverage'], 'blocked')
+                self.assertNotIn(task['task_id'], mixed['secrets']['not_sent'])
+                self.assertEqual([p['sent'] for p in task['parts']], [i == allowed_index for i in range(len(parts))])
+                self.assertEqual(mixed['candidates'][0]['input_digest'], parts[allowed_index]['input_digest'])
 
     def test_relay_process_can_be_constructed_and_closed(self):
         if rust_bridge.find_binary('maz-relay') is None:

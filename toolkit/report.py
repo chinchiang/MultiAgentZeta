@@ -6,6 +6,7 @@ span records, which JSON Schema cannot express.
 """
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 
@@ -108,6 +109,34 @@ def _texts(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def _cost_evidence(reviewed):
+    """TK-EVD-001, TK-BUD-001: a pending reservation is not a settled charge."""
+    location = 'model_review.governance.cost_ledger'
+    status, note = 'missing', f'{location}: no complete settlement record'
+    if reviewed is None:
+        status, note = 'not_applicable', 'no model review in this run'
+    elif isinstance(reviewed, dict):
+        governance = reviewed.get('governance')
+        ledger = governance.get('cost_ledger') if isinstance(governance, dict) else None
+        tasks = reviewed.get('tasks')
+        unsent = isinstance(tasks, list) and all(
+            isinstance(t, dict) and isinstance(t.get('secrets'), dict) and t['secrets'].get('sent') is False
+            for t in tasks)
+        if ledger is None and unsent:
+            status, note = 'not_applicable', 'no model task dispatched in this run'
+        elif isinstance(ledger, dict):
+            amounts = [ledger.get(key) for key in ('spent_usd', 'reserved_usd', 'uncertain_usd')]
+            if all(type(v) in (int, float) and v >= 0 and (type(v) is int or math.isfinite(v)) for v in amounts):
+                spent, reserved, uncertain = amounts
+                if reserved or uncertain:
+                    note = f'{location}: settlement is incomplete; see reserved_usd and uncertain_usd'
+                elif unsent and spent == 0:
+                    status, note = 'not_applicable', 'no model task dispatched in this run'
+                else:
+                    status, note = 'present', f'{location}.spent_usd'
+    return {'item': 'cost', 'status': status, 'note': note}
+
+
 def evidence_package(doc):
     """〈定義：最低證據包的項目〉 (TK-EVD-001): each item of the minimum evidence package and whether this report
     holds it, computed from the report alone. present names where the item is, missing says why it is not
@@ -168,7 +197,7 @@ def evidence_package(doc):
         held('error_records', bool(execs), 'execution_records[].error', 'no test was recorded'),
         held('timing', bool(execs) and all(_texts(e.get('started_at')) and _texts(e.get('ended_at')) for e in execs),
              'execution_records[].started_at and ended_at, limits.elapsed_seconds', 'a record has no start or end time'),
-        none('cost', 'no model provider is called in this version: nothing is billed'),
+        _cost_evidence(doc.get('model_review')),
         none('retries', 'no request is retried in this version'),
         held('cancellation', True, 'abort' if 'abort' in doc else 'no abort was requested; a cancelled case is named in execution_records[].result', ''),
         (held('reproduction_steps', all(any(by_id.get(i, {}).get('evidence') for i in f.get('execution_record_ids') or []) for f in findings),
@@ -297,6 +326,18 @@ def _model_review_problems(doc):
         sent = (t.get('secrets') or {}).get('sent')
         detail = str(t.get('detail') or '')
         gov_blocked = t.get('outcome') == 'unavailable' and detail.startswith(pre_block_prefixes)
+        if 'parts' in t:
+            parts = t['parts']
+            if not isinstance(parts, list) or not all(isinstance(p, dict) for p in parts):
+                continue  # schema reports malformed part records
+            if (t.get('input_digest') is not None or sent != any(p.get('sent') for p in parts)
+                    or any(p.get('sent') != (p.get('input_digest') is not None) for p in parts)
+                    or any(not p.get('sent') and p.get('outcome') not in ('secret_scan_failed', 'unavailable')
+                           for p in parts)
+                    or t.get('outcome') not in [p.get('outcome') for p in parts]
+                    or (t.get('outcome') == 'answered') != all(p.get('outcome') == 'answered' for p in parts)):
+                problems.append('model_review: inconsistent split task dispatch or outcome')
+            continue
         if (t.get('outcome') == 'secret_scan_failed' and sent and not detail.startswith('the answer was not used')) \
                 or (sent is False and t.get('outcome') != 'secret_scan_failed' and not gov_blocked):
             problems.append(f'model_review: task {t.get("task_id")!r} was not sent exactly when its secret scan failed before sending (TK-SEC-002)')
@@ -307,7 +348,16 @@ def _model_review_problems(doc):
     by_task = {t.get('task_id'): t for t in tasks}
     for c in candidates:
         t = by_task.get(c.get('task_id')) or {}
-        if any(c.get(k) != t.get(k) for k in ('adapter_id', 'family', 'bundle_version', 'input_digest')):
+        digest = t.get('input_digest')
+        if 'parts' in t or 'part' in c:
+            part = c.get('part')
+            parts = t.get('parts') or []
+            if (type(part) is not int or not isinstance(parts, list) or not 1 <= part <= len(parts)
+                    or not isinstance(parts[part - 1], dict) or parts[part - 1].get('outcome') != 'answered'):
+                problems.append('model_review: candidate does not identify an answered part')
+                continue
+            digest = parts[part - 1].get('input_digest')
+        if digest != c.get('input_digest') or any(c.get(k) != t.get(k) for k in ('adapter_id', 'family', 'bundle_version')):
             problems.append(f'model_review: candidate {c.get("candidate_id")!r} does not trace back to its task (TK-PIJ-005)')
     # TK-PIJ-004: the warnings are the signals of the tasks and the candidates, no fewer
     wanted = sorted([(str(t.get('task_id')), '', str(s.get('field'))) for t in tasks for s in t.get('injection_signals') or [] if isinstance(s, dict)]

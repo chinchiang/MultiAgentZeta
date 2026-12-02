@@ -1,0 +1,12 @@
+[
+  {
+    "input_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "outcome": "answered",
+    "sent": true
+  },
+  {
+    "input_digest": null,
+    "outcome": "unavailable",
+    "sent": false
+  }
+]

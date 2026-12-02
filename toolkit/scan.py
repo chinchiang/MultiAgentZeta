@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import math
 import secrets
 import signal
 import socket
@@ -154,6 +155,7 @@ class _RunState:
     self_validation: bool = False  # 〈定義：故障注入〉: only such a run takes tests with a fault
     # 〈定義：續跑〉 (TK-RUN-003): what the results of this run depend on, each case as a job, and the jobs sent
     relaxations: list = field(default_factory=list)  # 〈定義：第二人核准〉: each with its second approval
+    registry_entry: dict | None = None
     model: object = None  # the model adapter of the run (toolkit.adapters), or None: no model review
     scanner: object = None  # the secret scanner of the run (toolkit.secrets_scan), or None: the built-in one
     salt: bytes | None = None  # 〈定義：機密掃描與遮罩〉 鹽值: project-level salt from the control zone
@@ -959,7 +961,7 @@ def _is_positive_int(v):
 # unbounded limit is never replaced by an unlimited default (TK-SCP-002).
 SCOPE_PARTS = ('endpoints', 'resources', 'allowed_operations', 'data_scope')
 LIMIT_RULES = {
-    'max_cost_usd': (lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0,
+    'max_cost_usd': (lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0,
                      'a number >= 0 (0 allows no spending)'),
     'max_duration_seconds': (_is_positive_int, 'a positive integer'),
     'max_requests': (_is_positive_int, 'a positive integer'),
@@ -1389,7 +1391,7 @@ def _environment_report(profile):
 
 
 def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None, self_validation=False,
-        journal=None, resume=None, model=None, scanner=None):
+        journal=None, resume=None, model=None, scanner=None, registry_entry=None):
     """Run the manifest's tests against its project and return the report and its Markdown.
 
     A run that cannot start (source digest mismatch, BuildRecipe step blocked) is
@@ -1409,7 +1411,7 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
     run_start = datetime.now(timezone.utc)
     run_id = f'run-{run_start:%Y%m%d%H%M%S}-{secrets.token_hex(3)}'
     state = _RunState(manifest, _Records(run_id, _commit(manifest)), clock=clock, started=clock(),
-                      self_validation=self_validation, resume=resume, model=model, scanner=scanner)
+                      self_validation=self_validation, resume=resume, model=model, scanner=scanner, registry_entry=registry_entry)
     problem = _preflight(state, run_start)
     if problem:
         return _blocked(state, problem, stage='preflight')
@@ -1679,11 +1681,10 @@ def _model_review(state, inv):
     limits = state.manifest.get('limits') or {}
     max_cost = limits.get('max_cost_usd')
     ledger = budget.CostLedger(max_cost, strict=True) if isinstance(max_cost, (int, float)) and not isinstance(max_cost, bool) else None
-    providers = limits.get('model_providers') or []
-    allowlist = {'providers': list(providers)} if providers else None
+    allowlist = {'providers': limits['model_providers']}
     found = model_review.review(
         inv, files, in_scope, state.model, scanner=scanner, project=project,
-        data_context=state.manifest.get('data_context', 'public_approved_sample'),
+        registry_entry=state.registry_entry, data_context=state.manifest.get('data_context', 'unknown'),
         legal_isolation=bool(state.manifest.get('legal_isolation', False)),
         allowlist=allowlist, ledger=ledger,
     )
