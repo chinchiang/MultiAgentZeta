@@ -1745,6 +1745,16 @@ class ReviewRecordInScan(unittest.TestCase):
         self.m['review_record'] = self.review_record()
         self.assertEqual(self.run_scan()['review_record'], self.m['review_record'])
 
+    def test_a_record_the_toolkit_could_not_have_written_blocks_the_run_with_a_report(self):
+        # #114: a propose decision on a candidate finding used to crash the run with a KeyError and no report
+        at = '2026-11-09T02:00:00Z'
+        self.m['review_record'] = self.review_record(self.with_item(decisions=[
+            {'event_id': 1, 'option': 'propose', 'by': {'id': 101, 'login': 'sec'}, 'at': at, 'reason': 'r',
+             'reason_comments': [{'id': 1, 'updated_at': at}]}]))
+        rep = self.run_scan()
+        self.assertEqual(rep['status'], 'blocked')
+        self.assertIn("option 'propose' is not one of a candidate_finding review", rep['status_reason'])
+
     def test_an_unusable_review_record_blocks_the_run_at_preflight(self):
         from toolkit import control
         inside = Path(self.tmp.name) / 'review-record.json'

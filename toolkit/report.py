@@ -12,7 +12,7 @@ from pathlib import Path
 
 import jsonschema
 
-from toolkit import control, item_rule, policy
+from toolkit import authorization, control, item_rule, policy
 
 SCHEMA = json.loads((Path(__file__).parent / 'schemas' / 'report-v1.json').read_text(encoding='utf-8'))
 
@@ -699,15 +699,47 @@ def _review_problems(doc):
                        if isinstance(f, dict) and f.get('status') == 'confirmed' and sent_back(f)]
 
 
+RAN = ('passed', 'failed', 'error')  # the results of a test that was sent (〈定義：測試授權紀錄〉 報告)
+
+
 def _approval_problems(doc):
-    """An execution record names only an extra approval the report's authorization holds (〈定義：測試授權紀錄〉)."""
-    granted = doc.get('authorization') if isinstance(doc, dict) else None
-    approvals = granted.get('extra_approvals') if isinstance(granted, dict) else None
-    ids = {a.get('approval_id') for a in approvals if isinstance(a, dict)} if isinstance(approvals, list) else set()
-    return [f'execution_records/{i}: approval_id {e["approval_id"]!r} is not an extra approval of the authorization '
-            f'(TK-ENV-001)'
-            for i, e in enumerate(_list(doc, 'execution_records'))
-            if isinstance(e, dict) and 'approval_id' in e and e['approval_id'] not in ids]
+    """〈定義：測試授權紀錄〉 報告 (TK-ENV-001, #114): a run that sent a test lists the authorization it ran under, checked
+    within its period; only a test that was sent names an approval; and the approval it names is one of the
+    authorization's, was not given by the operator, and had been given and not expired when the run checked it."""
+    if not isinstance(doc, dict):
+        return []
+    granted = doc.get('authorization') if isinstance(doc.get('authorization'), dict) else None
+    records = [(i, e) for i, e in enumerate(_list(doc, 'execution_records')) if isinstance(e, dict)]
+    problems = []
+    if granted is None:
+        if any(e.get('result') in RAN for _, e in records):
+            problems.append('authorization: a run that sent tests lists the authorization it ran under (TK-ENV-001)')
+        return problems + [f'execution_records/{i}: approval_id {e["approval_id"]!r} is not an extra approval of the '
+                           f'authorization (TK-ENV-001)' for i, e in records if 'approval_id' in e]
+    approvals = {a.get('approval_id'): a for a in granted.get('extra_approvals') or [] if isinstance(a, dict)}
+    checked = control.utc_time(granted.get('checked_at'))
+    start, end = control.utc_time(granted.get('valid_from')), control.utc_time(granted.get('valid_until'))
+    operator = (granted.get('roles') or {}).get('operator')
+    if checked and start and end and not start <= checked < end and any(e.get('result') in RAN for _, e in records):
+        problems.append(f'authorization: checked at {granted["checked_at"]}, outside its period (TK-ENV-001)')
+    for i, e in records:
+        if 'approval_id' not in e:
+            continue
+        a = approvals.get(e['approval_id'])
+        if a is None:
+            problems.append(f'execution_records/{i}: approval_id {e["approval_id"]!r} is not an extra approval of the '
+                            f'authorization (TK-ENV-001)')
+            continue
+        if e.get('result') not in RAN:
+            problems.append(f'execution_records/{i}: a test that was not sent names no approval (TK-ENV-001)')
+        if isinstance(a.get('by'), str) and isinstance(operator, str) and authorization.same_person(a['by'], operator):
+            problems.append(f'execution_records/{i}: approval {e["approval_id"]!r} was given by the operator (TK-ENV-001)')
+        given, until = control.utc_time(a.get('at')), control.utc_time(a.get('valid_until'))
+        if checked and given and given > checked:
+            problems.append(f'execution_records/{i}: approval {e["approval_id"]!r} was given after the run checked it')
+        if checked and until and until <= checked:
+            problems.append(f'execution_records/{i}: approval {e["approval_id"]!r} had expired when the run checked it')
+    return problems
 
 
 def listed_item(items, record):

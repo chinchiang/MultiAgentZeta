@@ -369,5 +369,79 @@ class DomainExceptionsInARun(unittest.TestCase):
         self.assertEqual(self.exception(rep)['approval']['state'], 'rejected')
 
 
+
+class AnAccountThatTriedToProposeHasProposed(unittest.TestCase):
+    """〈定義：第二人核准〉 曾提出 (TK-REQ-014, #114): a refused attempt to propose still makes the account a proposer."""
+
+    def test_a_refused_proposal_then_an_approval_by_the_same_account_is_self_approval(self):
+        from toolkit.tests.test_review import comment, labeled
+        events = [labeled(9001, BOTH, 'relaxation:propose', T.format(1)),   # no comment before it: refused, no_reason
+                  labeled(9002, OWNER, 'relaxation:propose', T.format(2)),
+                  labeled(9003, BOTH, 'relaxation:approve', T.format(3))]
+        notes = [comment(2, OWNER, 'propose because of the sharing spec', T.format(2)),
+                 comment(3, BOTH, 'approve because of the sharing spec', T.format(3))]
+        rec = review.sync(record(), ROLES, FakePlatform(events={7: events}, comments={7: notes}))
+        self.assertEqual(review.validate(rec), [])
+        self.assertEqual(outcome(rec), ([('propose', 'app-owner')],
+                                        [('propose', 'owner-and-security', 'no_reason'),
+                                         ('approve', 'owner-and-security', 'self_approval')]))
+        self.assertEqual(review.approval(rec, RELAXATION, '2026-11-11T00:00:00Z')['state'], 'single_approval')
+
+
+def decision(eid, who, option, hour, reason='because'):
+    at = T.format(hour)
+    return {'event_id': eid, 'option': option, 'by': who, 'at': at, 'reason': reason,
+            'reason_comments': [{'id': eid, 'updated_at': at}]}
+
+
+class RecordsTheToolkitCouldNotHaveWritten(unittest.TestCase):
+    """#114: review.validate refuses what sync never writes, so a run is blocked in preflight instead of crashing."""
+
+    def refused(self, rec, expected):
+        problems = review.validate(rec)
+        self.assertTrue(any(expected in p for p in problems), problems)
+
+    def test_a_relaxation_decided_without_a_proposal(self):
+        rec = record()
+        rec['items'][0]['decisions'] = [decision(1, SECOND, 'approve', 1)]
+        self.refused(rec, 'decided only after it was proposed')
+
+    def test_a_relaxation_decided_by_an_account_that_had_proposed(self):
+        for earlier in ('decisions', 'rejected'):
+            with self.subTest(earlier=earlier):
+                rec = record()
+                item = rec['items'][0]
+                item['decisions'] = [decision(2, OWNER, 'propose', 2), decision(3, BOTH, 'approve', 3)]
+                attempt = decision(1, BOTH, 'propose', 1)
+                if earlier == 'rejected':
+                    item['rejected'] = [{k: attempt[k] for k in ('event_id', 'option', 'by', 'at')} | {'problem': 'no_reason'}]
+                else:
+                    item['decisions'].insert(0, attempt)
+                self.refused(rec, 'proposed this relaxation and cannot decide it')
+
+    def test_an_option_of_another_review_type(self):
+        rec = record()
+        rec['items'][0]['decisions'] = [decision(1, OWNER, 'propose', 1), decision(2, SECURITY, 'evidence_pending', 2)]
+        self.refused(rec, "option 'evidence_pending' is not one of a relaxation review")
+        finding = {'review_type': 'candidate_finding', 'fingerprint': 'sha256:' + '3' * 64, 'fingerprint_version': 'fp-authz-v1',
+                   'issue': 8, 'opened_at': '2026-11-09T01:00:00Z',
+                   'versions': {'requirement_id': 'S2-OWNER-ONLY@documents', 'requirement_version': 1, 'commit': 'c', 'run_id': 'r'},
+                   'decisions': [decision(1, SECURITY, 'propose', 1)], 'rejected': []}
+        rec = {**record(), 'items': [finding]}
+        self.refused(rec, "option 'propose' is not one of a candidate_finding review")
+
+    def test_a_record_with_a_bad_time_is_refused_for_its_time_not_with_a_crash(self):
+        rec = record()
+        rec['items'][0]['decisions'] = [decision(1, OWNER, 'propose', 1), {**decision(2, SECOND, 'approve', 2), 'at': 'yesterday'}]
+        self.refused(rec, "'yesterday' is not an ISO 8601 UTC time")
+
+    def test_a_later_refused_attempt_does_not_undo_an_earlier_decision(self):
+        rec = record()
+        item = rec['items'][0]
+        item['decisions'] = [decision(1, OWNER, 'propose', 1), decision(2, BOTH, 'approve', 2)]
+        item['rejected'] = [{'event_id': 3, 'option': 'propose', 'by': BOTH, 'at': T.format(3), 'problem': 'self_approval'}]
+        self.assertEqual(review.validate(rec), [])
+
+
 if __name__ == '__main__':
     unittest.main()

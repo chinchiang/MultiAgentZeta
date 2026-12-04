@@ -2072,3 +2072,62 @@ class EnvironmentInReport(unittest.TestCase):
         outside_code = re.sub(r'(`+).*?\1', '', rendered)
         self.assertNotIn('<!--', outside_code)
         self.assertIn('## 覆蓋', rendered)
+
+
+class TheAuthorizationARunNamesIsChecked(unittest.TestCase):
+    """〈定義：測試授權紀錄〉 報告 (TK-ENV-001, #114): a report cannot claim tests ran under an authorization or an
+    approval that did not allow them."""
+
+    def with_approval(self):
+        doc = fixture('report-valid')
+        ran = next(e for e in doc['execution_records'] if e['result'] == 'passed')
+        ran['approval_id'] = 'APR-001'
+        return doc, ran
+
+    def refused(self, doc, expected):
+        problems = report.validate(doc)
+        self.assertTrue(any(expected in p for p in problems), problems)
+
+    def test_a_report_with_an_approval_that_allowed_its_test_is_valid(self):
+        doc, _ = self.with_approval()
+        self.assertEqual(report.validate(doc), [])
+
+    def test_a_run_that_sent_tests_must_name_its_authorization(self):
+        doc = fixture('report-valid')
+        del doc['authorization']
+        self.refused(doc, 'lists the authorization it ran under')
+
+    def test_a_test_that_was_not_sent_names_no_approval(self):
+        doc, ran = self.with_approval()
+        ran['result'] = 'blocked'
+        ran.pop('checks', None)
+        self.refused(doc, 'a test that was not sent names no approval')
+
+    def test_an_approval_by_the_operator_is_refused_however_the_name_is_written(self):
+        for by in ('tester', ' TESTER ', 'ｔｅｓｔｅｒ', 'tes\u200bter'):
+            with self.subTest(by=by):
+                doc, _ = self.with_approval()
+                doc['authorization']['extra_approvals'][0]['by'] = by
+                self.refused(doc, 'was given by the operator')
+
+    def test_an_approval_given_after_or_expired_before_the_check_is_refused(self):
+        for field, value, expected in (('at', '2026-11-01T11:00:00Z', 'was given after the run checked it'),
+                                       ('valid_until', '2026-11-01T09:00:00Z', 'had expired when the run checked it'),
+                                       ('valid_until', '2026-11-01T09:59:58Z', 'had expired when the run checked it')):
+            with self.subTest(field=field, value=value):
+                doc, _ = self.with_approval()
+                doc['authorization']['extra_approvals'][0][field] = value
+                self.refused(doc, expected)
+
+    def test_an_authorization_checked_outside_its_period_is_refused(self):
+        for checked in ('2025-12-31T23:59:59Z', '2026-12-01T00:00:00Z'):
+            with self.subTest(checked=checked):
+                doc = fixture('report-valid')
+                doc['authorization']['checked_at'] = checked
+                self.refused(doc, 'outside its period')
+
+    def test_the_check_time_is_part_of_the_report(self):
+        doc = fixture('report-valid')
+        del doc['authorization']['checked_at']
+        self.assertTrue(report.validate(doc))
+

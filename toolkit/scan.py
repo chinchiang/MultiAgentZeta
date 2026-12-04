@@ -91,11 +91,13 @@ class _Granted:
     """〈定義：測試授權紀錄〉 as read in this run. Empty until the record is read."""
     doc: dict | None = None
     ref: dict | None = None
+    checked_at: str | None = None  # when the run checked it: its start, the `now` of every approval check (#114)
 
     def report(self):
         """The authorization as the report shows it; the names in it are declared, not verified (TK-HRV-004)."""
         shown = {k: v for k, v in self.doc.items() if k != 'schema_version'}
-        return {**self.ref, **shown, 'extra_approvals': self.doc.get('extra_approvals', []), 'identity_verified': False}
+        return {**self.ref, **shown, 'extra_approvals': self.doc.get('extra_approvals', []), 'identity_verified': False,
+                'checked_at': self.checked_at}
 
 
 @dataclass(frozen=True)
@@ -1247,7 +1249,7 @@ def _preflight(state, now):
     if problem:
         return f'nothing was started: {problem}'
     # A record is stored only once it is read: one that could not be read stays empty in the blocked report.
-    state.granted = granted
+    state.granted = _Granted(granted.doc, granted.ref, now.strftime('%Y-%m-%dT%H:%M:%SZ'))
     prepared_list, problem = _load_confirmation_list(manifest, now)
     if problem:
         return f'nothing was started: {problem}'
@@ -1474,9 +1476,9 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
                                  if prepared.profile['identities'].get(ref, {}).get('login') == 'blocked']
                 if not_logged_in:  # TK-ENV-005: blocked with its identity; no other identity or login stands in
                     reasons = '; '.join(f'{ref}: {prepared.profile["identities"][ref]["reason"]}' for ref in not_logged_in)
+                    # Not sent, so it ran under no approval (〈定義：測試授權紀錄〉 報告, #114)
                     executions.append(_execution(state, test, started, 'blocked',
-                                                 f'test identity not logged in ({reasons})',
-                                                 approval_id=precheck.approval_id))
+                                                 f'test identity not logged in ({reasons})'))
                     continue
                 denial = _case_kind(test) == item_rule.DENIAL
                 job = state.jobs[test['test_id']]

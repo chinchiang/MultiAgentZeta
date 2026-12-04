@@ -597,6 +597,27 @@ class AnIdentityThatIsNotLoggedIn(unittest.TestCase):
         self.assertEqual({e['result'] for e in by_id.values()}, {'blocked'})
         self.assertEqual(world.http_calls, [])
 
+    def test_a_blocked_test_names_no_approval_and_a_test_that_ran_does(self):
+        # 〈定義：測試授權紀錄〉 報告 (#114): only a test that was sent lists the extra approval it ran under
+        m = cases(('DELETE-same-tenant', 'DEL', {}), ('DELETE-other-tenant', 'DOTHER', {}))
+        prepare, _ = scripted.prepare_with(scripted.World(attempt=(403, None)))
+
+        def prepared(project_dir):
+            ready = prepare(project_dir)
+            ready.profile['identities']['same_tenant_non_owner'] = {
+                'path': "not logged in: login 'sso' is not automated", 'login': 'blocked', 'account': 'x@tenant-a.test',
+                'reason': "login 'sso' needs a person or is not automated"}
+            ready.env._env.tokens.pop('same_tenant_non_owner', None)
+            return ready
+        rep = scan.run(m, prepare=prepared).report
+        self.assertEqual(report.validate(rep), [])
+        by_id = {e['test_id']: e for e in rep['execution_records']}
+        self.assertEqual(by_id['DEL']['result'], 'blocked')
+        self.assertNotIn('approval_id', by_id['DEL'])
+        self.assertIn(by_id['DOTHER']['result'], ('passed', 'failed'))
+        self.assertTrue(by_id['DOTHER']['approval_id'])
+        self.assertTrue(rep['authorization']['checked_at'])
+
     def test_the_identity_shows_without_a_transport_in_the_matrix(self):
         rep, _, _ = self.run_with_blocked('same_tenant_non_owner')
         row = next(m for m in rep['authorization_matrix'] if m['identity'] == 'same_tenant_non_owner')

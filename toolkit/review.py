@@ -71,9 +71,46 @@ def _current(path, source_root):
     return record
 
 
+def _proposers(item):
+    """The accounts that have proposed a relaxation (〈定義：第二人核准〉 曾提出): every account that put the propose label
+    on it, whether the attempt was accepted or refused."""
+    return {e['by']['id'] for kind in ('decisions', 'rejected') for e in item[kind] if e['option'] == 'propose'}
+
+
+def _decision_problems(record):
+    """What the toolkit could never have written into a review record (#114): an option of another review type, or a
+    relaxation decided with no accepted proposal before it, or by an account that has proposed it. Such a record
+    is refused, not applied, so a run is blocked in preflight instead of failing half way."""
+    problems = []
+    for i, item in enumerate(record['items']):
+        options = set(LABELS_OF[RELAXATION if item['review_type'] == RELAXATION else 'candidate_finding'].values())
+        for kind in ('decisions', 'rejected'):
+            problems += [f'items/{i}/{kind}/{n}: option {e["option"]!r} is not one of a {item["review_type"]} review'
+                         for n, e in enumerate(item[kind]) if e['option'] not in options]
+        if item['review_type'] != RELAXATION:
+            continue
+        def when(e):  # the order the platform reported the events in
+            return control.utc_time(e['at']), e['event_id']
+        attempts = [e for kind in ('decisions', 'rejected') for e in item[kind] if e['option'] == 'propose']
+        proposed = False
+        for n, d in enumerate(item['decisions']):
+            if d['option'] == 'propose':
+                proposed = True
+                continue
+            # 曾提出 is about what happened before this decision: a later refused attempt does not undo it
+            proposers = {e['by']['id'] for e in attempts if when(e) < when(d)}
+            if not proposed:
+                problems.append(f'items/{i}/decisions/{n}: a relaxation is decided only after it was proposed')
+            elif d['by']['id'] in proposers:
+                problems.append(f'items/{i}/decisions/{n}: account {d["by"]["id"]} proposed this relaxation and cannot '
+                                f'decide it (TK-REQ-014)')
+    return problems
+
+
 def validate(record):
-    """Problems of a review record (〈定義：覆核紀錄〉): its schema, then its times, which deadlines and the
-    order of decisions are computed from (ISO 8601 UTC). An empty list means it can be used."""
+    """Problems of a review record (〈定義：覆核紀錄〉): its schema, then its times, which deadlines and the order of
+    decisions are computed from (ISO 8601 UTC), then what the toolkit could not have written (_decision_problems).
+    An empty list means it can be used."""
     problems = _schema_problems(SCHEMA, record)
     if problems:
         return problems
@@ -85,8 +122,9 @@ def validate(record):
         for n, d in enumerate(item['decisions']):
             times += [(f'items/{i}/decisions/{n}/reason_comments/{k}/updated_at', c.get('updated_at'))
                       for k, c in enumerate(d['reason_comments'])]
-    return [f'{where}: {value!r} is not an ISO 8601 UTC time' for where, value in times
-            if control.utc_time(value) is None]
+    problems = [f'{where}: {value!r} is not an ISO 8601 UTC time' for where, value in times
+                if control.utc_time(value) is None]
+    return problems or _decision_problems(record)  # its order checks read the times, so they come after
 
 
 class ReportUnusable(Exception):
@@ -171,9 +209,10 @@ def _sync_item(item, roles, platform):
             item['rejected'].append({**entry, 'problem': 'no_role'})
             continue
         if relaxation:  # 核准者不得是提出者: checked on the accounts the platform reported, both ways
-            proposers = {d['by']['id'] for d in item['decisions'] if d['option'] == 'propose'}
+            # 曾提出: an account that put the propose label on it has proposed it, even if the attempt was refused (#114)
+            proposers = _proposers(item)
             deciders = {d['by']['id'] for d in item['decisions'] if d['option'] != 'propose'}
-            if option != 'propose' and not proposers:
+            if option != 'propose' and not any(d['option'] == 'propose' for d in item['decisions']):
                 item['rejected'].append({**entry, 'problem': 'no_proposal'})
                 continue
             if event.actor_id in (deciders if option == 'propose' else proposers):
