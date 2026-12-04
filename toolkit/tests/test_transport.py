@@ -207,5 +207,47 @@ class ChildProcessesGetNoCredential(unittest.TestCase):
         self.assert_clean(self.captured(lambda: scanner.scan('text'))['env'])
 
 
+
+class TerminalSignalsDoNotReachCommands(unittest.TestCase):
+    """〈定義：中止與清理〉 強制中斷 (#118): the commands the toolkit starts run in a session of their own, so a
+    Ctrl-C at the terminal reaches the toolkit, which decides, and not a `supabase stop` halfway through."""
+
+    def options(self, call, popen=False):
+        seen = {}
+
+        def fake(argv, **options):
+            seen.update(options)
+            if popen:
+                import io
+                return mock.Mock(stdout=io.BytesIO(b''), wait=mock.Mock(return_value=0), returncode=0)
+            return subprocess.CompletedProcess(argv, 0, '', '')
+        with mock.patch('subprocess.Popen' if popen else 'subprocess.run', side_effect=fake):
+            call()
+        return seen
+
+    def test_every_stack_and_docker_command_gets_a_session_of_its_own(self):
+        from toolkit import e1, sandbox
+        for name, call, popen in (
+                ('the stack CLI', lambda: e1._run(['supabase', 'stop']), False),
+                ('docker exec', lambda: transport.docker_exec('db', ['psql']), False),
+                ('a docker command of the build sandbox', lambda: sandbox._docker(['ps']), False),
+                ('a build command', lambda: sandbox._bounded(['docker', 'start', '-a', 'x'], 5), True)):
+            with self.subTest(name):
+                self.assertIs(self.options(call, popen).get('start_new_session'), True)
+
+    def test_a_signal_to_the_toolkits_process_group_does_not_reach_a_command_it_started(self):
+        import sys
+        # The child sleeps; the parent's whole process group gets SIGTERM, as a terminal sends Ctrl-C to it.
+        probe = ('import os, signal, subprocess, sys; sys.path.insert(0, sys.argv[1]); from toolkit import e1; '
+                 'signal.signal(signal.SIGTERM, lambda *a: None); '
+                 'import threading; threading.Timer(0.5, lambda: os.killpg(os.getpgrp(), signal.SIGTERM)).start(); '
+                 'r = e1._run([sys.executable, "-c", "import time; time.sleep(1.5); print(\'done\')"], timeout=30); '
+                 'print(r.returncode, r.stdout.strip())')
+        from pathlib import Path
+        out = subprocess.run([sys.executable, '-I', '-c', probe, str(Path(__file__).resolve().parents[2])],
+                             capture_output=True, text=True, timeout=60, start_new_session=True)
+        self.assertEqual(out.stdout.strip(), '0 done', out.stderr)  # the command ran to its end
+
+
 if __name__ == '__main__':
     unittest.main()

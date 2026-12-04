@@ -7,7 +7,7 @@ import signal
 import socket
 from pathlib import Path
 
-from toolkit import control, environment, journal as run_journal, report
+from toolkit import control, e1, environment, journal as run_journal, report
 
 # --- command line (〈定義：命令列入口〉) -----------------------------------------------
 
@@ -135,32 +135,50 @@ def load_resume(directory):
 ABORT_SIGNALS = ('SIGINT', 'SIGTERM')
 
 
-def _abort_on_signals(abort, err):
-    """〈定義：中止與清理〉 操作者中止: the first SIGINT or SIGTERM asks the run to abort, and the run ends with a
-    report; a second one forces it to stop at once, without a report (the stack is still stopped). Returns
-    the function that puts the earlier handlers back. Outside the main thread no handler can be set."""
-    asked = []
+class _Signals:
+    """〈定義：中止與清理〉 操作者中止與強制中斷: the first SIGINT or SIGTERM asks the run to abort, and the run ends
+    with a report. The second forces it to stop without a report: at once, unless the stack is being stopped or
+    destroyed, which is not broken into (#118); the run then ends when that is over. Later ones change nothing.
+    Outside the main thread no handler can be set."""
 
-    def handle(number, frame):
+    def __init__(self, abort, err):
+        self.abort, self.err, self.asked, self.forced, self.earlier = abort, err, [], False, {}
+        for name in ABORT_SIGNALS:
+            try:
+                self.earlier[name] = signal.signal(getattr(signal, name), self.handle)
+            except (ValueError, OSError, AttributeError):
+                pass
+
+    def handle(self, number, frame):
         name = signal.Signals(number).name
-        asked.append(name)
-        if len(asked) == 1:
-            abort.request(f'stopped by the operator ({name})', source='operator')  # keeps an earlier request, if any
+        self.asked.append(name)
+        if len(self.asked) == 1:
+            self.abort.request(f'stopped by the operator ({name})', source='operator')  # keeps an earlier request
             print(f'abort requested ({name}): no further case is dispatched; the report follows. '
-                  f'Send it again to force the run to stop without a report.', file=err)
+                  f'Send it again to force the run to stop without a report.', file=self.err)
+        elif not self.forced:
+            self.forced = True
+            if not e1.stopping():
+                raise KeyboardInterrupt
+            print(f'forced stop ({name}): the stack is being removed; the run ends without a report once that is '
+                  f'over.', file=self.err)
         else:
-            raise KeyboardInterrupt
-    earlier = {}
-    for name in ABORT_SIGNALS:
-        try:
-            earlier[name] = signal.signal(getattr(signal, name), handle)
-        except (ValueError, OSError, AttributeError):
-            pass
+            print(f'({name}) the stack is still being removed; the run ends once that is over.', file=self.err)
 
-    def restore():
-        for name, handler in earlier.items():
+    def restore(self):
+        for name, handler in self.earlier.items():
             signal.signal(getattr(signal, name), handler)
-    return restore
+
+
+def _after_forced_stop(manifest, clear):
+    """What Docker says is left of the stack after a forced stop (#118), checked rather than assumed; what is
+    left is removed, as before a resume (〈定義：續跑〉)."""
+    try:
+        found = clear(manifest['target']['project'])
+    except (RuntimeError, OSError, KeyError, TypeError) as e:
+        return f'the stack may still be there: {e}'
+    return ('Docker lists nothing of the stack' if found == 'absent'
+            else 'what was left of the stack was removed, and Docker lists nothing of it now')
 
 
 def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
@@ -221,10 +239,12 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
         return EXIT_REFUSED
     from toolkit import scan
     abort = scan.Abort()
-    restore = _abort_on_signals(abort, err)
+    signals = _Signals(abort, err)
     try:
         done = scan.run(manifest, prepare=prepare, abort=abort, self_validation=args.self_validation, journal=log,
                         resume=resume, model=model_adapter, registry_entry=entry)
+        if signals.forced:  # forced while the stack was being removed: that is over, and there is still no report
+            raise KeyboardInterrupt
         log.write('ended', status=done.report['status'])
         log.close()
         # Exclusive creation: a report that appeared during the run is not overwritten either.
@@ -236,13 +256,14 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
     except (RuntimeError, OSError) as e:
         print(f'failed: {type(e).__name__}: {e}', file=err)
         return EXIT_TOOL_ERROR
-    except KeyboardInterrupt:  # the second signal: the stack was stopped on the way out, no report is made
-        print(f'interrupted: the run was forced to stop; no report was written. Its journal is in {directory}: '
+    except KeyboardInterrupt:  # the second signal: no report is made; what is left of the stack is checked
+        print(f'interrupted: the run was forced to stop; no report was written. '
+              f'{_after_forced_stop(manifest, clear)}. Its journal is in {directory}: '
               f'give that directory to --resume to carry over the cases it judged', file=err)
         return EXIT_TOOL_ERROR
     finally:
         log.close()
-        restore()
+        signals.restore()
     status = done.report['status']
     print(f'run {done.report["run_id"]}: {status} ({report.RUN_LABELS[status]})', file=out)
     if done.report.get('status_reason'):

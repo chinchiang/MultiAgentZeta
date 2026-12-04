@@ -3,7 +3,9 @@
 Interface:
   prepare(project_dir, matrix=None) -> Ready | Blocked
   reset(env) -> Ready | Blocked
-  destroy(env) -> None
+  destroy(env) -> [what is left]
+  clear(project_dir, matrix=None) -> 'absent' | 'removed'
+  stopping() -> bool
 
 Each BuildRecipe step (〈定義：建置配方最低內容〉) either succeeds or returns
 Blocked(step, reason, detail) with the table's failure handling; a stack that was
@@ -14,7 +16,9 @@ the live handles (API URL, per-identity tokens) and never leaves the control are
 Runs where Docker runs (WSL/Linux). The Supabase CLI is found via MAZ_SUPABASE_BIN
 or PATH and must match the support matrix's binary digest.
 """
+import contextlib
 import copy
+import fcntl
 import hashlib
 import json
 import os
@@ -22,6 +26,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +37,14 @@ RECIPE_FILE = 'build-recipe.json'
 SUPPORT_MATRIX = Path(__file__).with_name('support-matrix.json')
 TOOL_ENV = {'supabase-cli': 'MAZ_SUPABASE_BIN'}
 TOOL_EXE = {'supabase-cli': 'supabase'}
+
+# 〈定義：E1 隔離〉 一台宿主機一個環境 (#117): the stack's containers are named after the project and its host entry
+# listens on fixed ports of 127.0.0.1, so a second stack on the same Docker host would take the first one down.
+# One run at a time holds the E1 environment, from the build sandbox to the check after destroy; the kernel lets
+# go of the lock when the holding process ends, however it ends.
+LOCK_PATH = Path(tempfile.gettempdir()) / 'maz-e1.lock'
+_host = {'fd': None, 'holders': 0}  # within one process the lock is counted, not taken again
+_stopping = [0]
 
 # 〈定義：建置配方最低內容〉: each step and its required settings.
 RECIPE_STEPS = {
@@ -97,6 +110,7 @@ class Environment:
     measure: dict = field(default_factory=lambda: new_measure())  # 〈定義：環境建置的量測〉, over prepare and resets
     isolation: dict = field(default_factory=dict)  # 〈定義：E1 隔離〉: what was checked after the last start
     build: dict | None = None  # 〈定義：建置沙盒〉: the record of the build commands; None when the recipe has none
+    holds_host: bool = False  # this environment holds the host's E1 lock until it is destroyed
 
     @property
     def network(self):
@@ -415,10 +429,60 @@ def _source_build(project_dir, recipe, matrix):
 
 # --- processes and HTTP ---------------------------------------------------------
 
+def _take_host():
+    """Take the host's E1 lock (#117). Returns None, or why it cannot be had; nothing else is touched."""
+    if _host['holders']:
+        _host['holders'] += 1
+        return None
+    try:
+        fd = os.open(LOCK_PATH, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    except OSError as e:
+        return f'the E1 lock {LOCK_PATH} cannot be opened: {e.strerror or type(e).__name__}'
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return f'another run on this host is using the E1 environment (it holds {LOCK_PATH})'
+    _host.update(fd=fd, holders=1)
+    return None
+
+
+def _give_host():
+    if not _host['holders']:
+        return
+    _host['holders'] -= 1
+    if not _host['holders']:
+        os.close(_host['fd'])
+        _host['fd'] = None
+
+
+def _give_back(env):
+    """Let go of the lock an environment holds; once only, however often it is stopped."""
+    if env is not None and env.holds_host:
+        env.holds_host = False
+        _give_host()
+
+
+@contextlib.contextmanager
+def _stopping_stack():
+    _stopping[0] += 1
+    try:
+        yield
+    finally:
+        _stopping[0] -= 1
+
+
+def stopping():
+    """Whether a stack is being stopped or destroyed now (#118): the command line does not break into it."""
+    return _stopping[0] > 0
+
+
 def _run(cmd, timeout=900, stdin=None):
+    """A command in a session of its own (#118): a Ctrl-C at the terminal reaches the toolkit, which decides
+    what to do, and not the command, which would stop halfway."""
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=stdin,
-                              env=transport.child_env())
+                              env=transport.child_env(), start_new_session=True)
     except (subprocess.TimeoutExpired, OSError, UnicodeDecodeError) as e:
         raise _CommandFailed(f'{Path(cmd[0]).name} {cmd[1] if len(cmd) > 1 else ""}: {type(e).__name__}') from e
 
@@ -907,13 +971,16 @@ def prepare(project_dir, matrix=None):
         return blocked
     matrix = load_matrix(matrix)
     env, measure = None, new_measure(recipe)
+    taken = _take_host()  # before the build sandbox, the first thing a second run would remove
+    if taken:
+        return Blocked('source_build', taken + '; nothing was started, stopped or removed', None, measure)
     try:
         tools, build = _measured(measure['build'], _source_build, project_dir, recipe, matrix)
 
         measure['initialization']['attempts'] += 1
         _check_migrations(project_dir, recipe)
         env = Environment(project_dir, _project_config(project_dir)['project_id'], recipe, tools['supabase-cli'],
-                          measure=measure, build=build)
+                          measure=measure, build=build, holds_host=True)
         _step('service_init', _start, env)
         measure['initialization']['successes'] += 1
         _measured(measure['test_data'], _step, 'test_data', _check_test_data, env)
@@ -922,13 +989,23 @@ def prepare(project_dir, matrix=None):
         health = _measured(measure['health'], _step, 'health', _check_health, env)
         return Ready(_step('health', _profile, env, tools, matrix, health), env)
     except _Stop as stop:
-        if env is not None:
-            _stop_quietly(env)
+        _abandon(env)
         return Blocked(stop.blocked.step, stop.blocked.reason, stop.blocked.detail, copy.deepcopy(measure))
     except BaseException:  # an interrupt (Ctrl-C) too: a started stack is never left running (TK-ENV-003)
+        _abandon(env)
+        raise
+
+
+def _abandon(env):
+    """A preparation that does not end Ready: stop what was started, then let go of the host's E1 lock."""
+    try:
         if env is not None:
             _stop_quietly(env)
-        raise
+    finally:
+        if env is None:
+            _give_host()
+        else:
+            _give_back(env)
 
 
 def reset(env, matrix=None):
@@ -994,7 +1071,8 @@ def _stop_quietly(env):
     """Stop the stack on a failure path. The environment is marked unusable first, and a stop command that
     does not complete does not replace the failure being handled."""
     env.usable = False
-    _stop_stack(env)
+    with _stopping_stack():
+        _stop_stack(env)
 
 
 def _leftovers(env):
@@ -1021,21 +1099,38 @@ def _leftovers(env):
 def destroy(env):
     """Stop the stack, remove its containers, volumes and network, and check that they are gone (TK-ENV-003,
     〈定義：中止與清理〉). Returns what is left, as text: an empty list means the environment no longer exists.
-    Whatever is left, the environment is never used again (TK-SBX-010)."""
-    said = _stop_stack(env)
-    left = _leftovers(env)
+    Whatever is left, the environment is never used again (TK-SBX-010). The host's E1 lock is let go of
+    afterwards (#117), whatever the check found."""
+    try:
+        with _stopping_stack():
+            said = _stop_stack(env)
+            left = _leftovers(env)
+    finally:
+        _give_back(env)
     return left + [f'while stopping: {x}' for x in said] if left else []
 
 
 def clear(project_dir, matrix=None):
     """〈定義：續跑〉 續跑前的確認: remove the stack, volumes, network and build sandbox an earlier run left for
     this project, and check that they are gone. Returns 'absent' when nothing was there and 'removed' when it
-    was removed; raises RuntimeError when Docker could not be asked or something is still there."""
+    was removed; raises RuntimeError when Docker could not be asked or something is still there, and when
+    another run holds the host's E1 lock (#117): then nothing is removed."""
     project_dir = Path(project_dir).resolve()
     try:
         project_id = _project_config(project_dir)['project_id']
     except (OSError, KeyError, tomllib.TOMLDecodeError) as e:
         raise RuntimeError(f'the project id cannot be read: {type(e).__name__}') from e
+    taken = _take_host()
+    if taken:
+        raise RuntimeError(taken + '; nothing was removed')
+    try:
+        with _stopping_stack():
+            return _clear(project_dir, project_id, matrix)
+    finally:
+        _give_host()
+
+
+def _clear(project_dir, project_id, matrix):
     env = Environment(project_dir, project_id, {}, cli='')
     found = _leftovers(env)
     if not found:

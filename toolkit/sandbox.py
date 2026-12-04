@@ -71,7 +71,7 @@ def _docker(args, timeout=60):
     """(exit code, output) of a short Docker command; (None, why) when it did not complete."""
     try:
         r = subprocess.run(['docker', *args], capture_output=True, text=True, timeout=timeout,
-                           env=transport.child_env())
+                           env=transport.child_env(), start_new_session=True)  # #118: no terminal signal
     except (subprocess.TimeoutExpired, OSError, UnicodeDecodeError) as e:
         return None, type(e).__name__
     return r.returncode, (r.stdout + r.stderr).strip()
@@ -83,7 +83,7 @@ def _bounded(argv, timeout):
     build's, and a build may print without end."""
     try:
         p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             env=transport.child_env())
+                             env=transport.child_env(), start_new_session=True)  # #118: no terminal signal
     except OSError as e:
         return 127, type(e).__name__
     kept = deque()

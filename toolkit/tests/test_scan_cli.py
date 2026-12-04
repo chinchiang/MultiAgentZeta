@@ -31,14 +31,20 @@ class CommandLine(unittest.TestCase):
         path.write_text(manifest if isinstance(manifest, str) else json.dumps(manifest), encoding='utf-8')
         return path
 
-    def run_main(self, manifest, world=None, out_dir=None, prepare=None):
-        """(exit status, standard output, standard error, the world the stack answered from)."""
+    def run_main(self, manifest, world=None, out_dir=None, prepare=None, clear=None):
+        """(exit status, standard output, standard error, the world the stack answered from). What is left of
+        the stack is asked of `clear`, which by default finds nothing and notes the project in self.cleared."""
         world = world or scripted.World(attempt=(403, []))
         if prepare is None:
             prepare, _ = scripted.prepare_with(world)
+        self.cleared = []
+
+        def nothing_left(project):
+            self.cleared.append(project)
+            return 'absent'
         out, err = io.StringIO(), io.StringIO()
         code = scan.main(['--manifest', str(self.manifest_file(manifest)), '--out', str(out_dir or self.out)],
-                         out, err, prepare=prepare)
+                         out, err, prepare=prepare, clear=clear or nothing_left)
         return code, out.getvalue(), err.getvalue(), world
 
     def test_cli_model_enforces_registry_route_and_budget_before_transport(self):
@@ -256,6 +262,65 @@ class CommandLine(unittest.TestCase):
         self.assertIn('no report was written', err)
         self.assertEqual(self.written(), ['journal.jsonl'])  # 〈定義：續跑〉: what is left to resume from
         self.assertEqual(lifecycle.calls, ['destroy'])
+        # #118: whether the stack is gone is asked of Docker, not assumed
+        self.assertEqual(self.cleared, [m['target']['project']])
+        self.assertIn('Docker lists nothing of the stack', err)
+
+    def destroyed_with_signals(self, world, sends):
+        """A `prepare` whose stack gets `sends` signals while it is being destroyed (e1.stopping() is true then,
+        as it is in e1.destroy). Returns it, the lifecycle and what the destroy got to do."""
+        import os
+        import signal
+        from toolkit import e1
+        prepare, lifecycle = scripted.prepare_with(world)
+        done = []
+
+        def prepared(project_dir):
+            ready = prepare(project_dir)
+            destroy = ready.env.destroy
+
+            def destroy_while_signalled():
+                with e1._stopping_stack():
+                    for _ in range(sends):
+                        os.kill(os.getpid(), signal.SIGTERM)
+                    done.append('stopped')  # had a signal broken in, this would not be reached
+                    return destroy()
+            ready.env.destroy = destroy_while_signalled
+            return ready
+        return prepared, lifecycle, done
+
+    def test_a_second_signal_while_the_stack_is_destroyed_waits_for_it_and_still_writes_no_report(self):
+        for sends in (2, 3, 5):  # the first aborts, the second forces, later ones change nothing
+            with self.subTest(sends=sends):
+                out_dir = self.work / f'report-{sends}'
+                m, world = passing_read()
+                prepare, lifecycle, done = self.destroyed_with_signals(world, sends)
+                code, out, err, _ = self.run_main(m, world, prepare=prepare, out_dir=out_dir)
+                self.assertEqual((code, out), (3, ''))
+                self.assertEqual((done, lifecycle.calls), (['stopped'], ['destroy']))  # the destroy ran to its end
+                self.assertIn('forced stop (SIGTERM): the stack is being removed', err)
+                self.assertEqual(err.count('the stack is still being removed'), sends - 2)
+                self.assertIn('no report was written', err)
+                self.assertEqual(sorted(p.name for p in out_dir.iterdir()), ['journal.jsonl'])
+                self.assertEqual(self.cleared, [m['target']['project']])
+
+    def test_after_a_forced_stop_what_docker_still_lists_is_named(self):
+        m, world = passing_read()
+        prepare, _, _ = self.destroyed_with_signals(world, 2)
+
+        def still_there(project):
+            raise RuntimeError('container supabase_db_x')
+        code, _, err, _ = self.run_main(m, world, prepare=prepare, clear=still_there)
+        self.assertEqual(code, 3)
+        self.assertIn('the stack may still be there: container supabase_db_x', err)
+        self.assertNotIn('Docker lists nothing', err)
+
+    def test_what_a_forced_stop_found_and_removed_is_said(self):
+        m, world = passing_read()
+        prepare, _, _ = self.destroyed_with_signals(world, 2)
+        code, _, err, _ = self.run_main(m, world, prepare=prepare, clear=lambda project: 'removed')
+        self.assertEqual(code, 3)
+        self.assertIn('what was left of the stack was removed, and Docker lists nothing of it now', err)
 
     def test_the_report_is_sealed_and_a_later_change_is_noticed(self):
         # TK-DAT-009 封存: the digests of the report files are recorded, the files are read-only.

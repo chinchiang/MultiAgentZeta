@@ -21,6 +21,20 @@ SAMPLE_VERSIONS = ('vulnerable', 'patched', 'legit', 'lax-update-policy', 'leaky
 ENV_TESTS = os.environ.get('MAZ_ENV_TESTS') == '1'
 needs_env = unittest.skipUnless(ENV_TESTS, 'environment test: set MAZ_ENV_TESTS=1 (starts a real Supabase stack)')
 
+
+
+def setUpModule():
+    # A fast test takes the host's E1 lock (#117) in a directory of its own, so that it never meets a stack that
+    # environment tests may be running on this machine. Environment tests keep the real one.
+    if not ENV_TESTS:
+        from unittest import mock
+        directory = tempfile.TemporaryDirectory()
+        patcher = mock.patch.object(e1, 'LOCK_PATH', Path(directory.name) / 'maz-e1.lock')
+        patcher.start()
+        unittest.addModuleCleanup(directory.cleanup)
+        unittest.addModuleCleanup(patcher.stop)
+
+
 # 〈TK-IDN-001〉 說明: v0.1 identities for object-level authorization.
 V01_IDENTITIES = {'anonymous', 'owner', 'same_tenant_non_owner', 'other_tenant_user'}
 
@@ -1889,3 +1903,130 @@ class SourceBuildFastChecks(unittest.TestCase):
         # Removing a migration from the recipe stops at service_init before creating any Docker network.
         res = self.prepare_copy(lambda r: r['service_init'].update(migrations=[]))
         self.assertEqual((type(res), res.step), (e1.Blocked, 'service_init'))
+
+
+# The steps of a preparation, replaced so that prepare() ends Ready without Docker.
+QUIET_STEPS = ('_check_migrations', '_start', '_check_test_data', '_create_observer', '_check_auth')
+
+
+class OneEnvironmentPerHost(unittest.TestCase):
+    """〈定義：E1 隔離〉 一台宿主機一個環境 (TK-ENV-003, TK-SBX-010, #117): one run at a time holds the E1
+    environment; a run that cannot have it touches nothing. The commands are replaced at subprocess.run."""
+
+    def setUp(self):
+        from unittest import mock
+        self.mock = mock
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.lock = Path(self.tmp.name) / 'maz-e1.lock'
+        for patcher in (mock.patch.object(e1, 'LOCK_PATH', self.lock),
+                        mock.patch.dict(e1._host, {'fd': None, 'holders': 0})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.commands = []
+
+        def fake(cmd, **kwargs):
+            import subprocess
+            self.commands.append(list(cmd))
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+        patcher = mock.patch('subprocess.run', side_effect=fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def held_elsewhere(self):
+        """Hold the lock through another open file, as another process would; returns the file descriptor."""
+        import fcntl
+        fd = os.open(self.lock, os.O_RDONLY | os.O_CREAT, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.addCleanup(os.close, fd)
+        return fd
+
+    def free(self):
+        """Whether another process could take the lock now."""
+        import fcntl
+        fd = os.open(self.lock, os.O_RDONLY | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
+        finally:
+            os.close(fd)
+
+    def ready_steps(self):
+        """prepare() of the patched sample ends Ready: its steps are replaced, the lock is not."""
+        mock = self.mock
+        tools = ({'supabase-cli': '/nonexistent/supabase'}, None)
+        patches = [mock.patch.object(e1, '_source_build', return_value=tools),
+                   mock.patch.object(e1, '_check_health', return_value={}),
+                   mock.patch.object(e1, '_profile', return_value={'mode': 'E1'})]
+        patches += [mock.patch.object(e1, name) for name in QUIET_STEPS]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_a_run_that_cannot_have_the_environment_is_blocked_and_runs_no_command(self):
+        self.held_elsewhere()
+        result = e1.prepare(SAMPLES / 'patched')
+        self.assertEqual((type(result), result.step), (e1.Blocked, 'source_build'))
+        self.assertIn('another run on this host is using the E1 environment', result.reason)
+        self.assertIn('nothing was started, stopped or removed', result.reason)
+        self.assertEqual(self.commands, [])  # neither docker nor supabase: what is there may be the other run's
+
+    def test_a_resume_that_cannot_have_the_environment_removes_nothing(self):
+        self.held_elsewhere()
+        with self.assertRaisesRegex(RuntimeError, 'another run on this host .* nothing was removed'):
+            e1.clear(SAMPLES / 'patched')
+        self.assertEqual(self.commands, [])
+
+    def test_a_ready_environment_holds_it_until_it_is_destroyed(self):
+        self.ready_steps()
+        ready = e1.prepare(SAMPLES / 'patched')
+        self.assertIsInstance(ready, e1.Ready)
+        self.assertTrue(ready.env.holds_host)
+        self.assertFalse(self.free())
+        e1.destroy(ready.env)
+        self.assertTrue(self.free())
+        e1.destroy(ready.env)  # a second destroy lets go of nothing more
+        self.assertEqual(e1._host['holders'], 0)
+
+    def test_a_preparation_that_is_blocked_or_interrupted_lets_go_of_it(self):
+        self.ready_steps()
+        for raised, expect in ((e1._Stop(e1.Blocked('service_init', 'the stack failed to start')), e1.Blocked),
+                               (KeyboardInterrupt(), KeyboardInterrupt)):
+            with self.subTest(raised=type(raised).__name__):
+                with self.mock.patch.object(e1, '_start', side_effect=raised):
+                    if expect is e1.Blocked:
+                        self.assertIsInstance(e1.prepare(SAMPLES / 'patched'), e1.Blocked)
+                    else:
+                        with self.assertRaises(KeyboardInterrupt):
+                            e1.prepare(SAMPLES / 'patched')
+                self.assertTrue(any(c[1:2] == ['stop'] for c in self.commands))  # what was started is stopped
+                self.assertTrue(self.free())
+                self.commands.clear()
+
+    def test_a_build_that_fails_before_the_stack_exists_lets_go_of_it(self):
+        with self.mock.patch.object(e1, '_source_build', side_effect=e1._Stop(e1.Blocked('source_build', 'no'))):
+            self.assertIsInstance(e1.prepare(SAMPLES / 'patched'), e1.Blocked)
+        self.assertTrue(self.free())
+
+    def test_a_resume_lets_go_of_it_and_a_resume_in_the_holding_process_is_not_refused(self):
+        self.assertEqual(e1.clear(SAMPLES / 'patched'), 'absent')
+        self.assertTrue(self.free())
+        self.ready_steps()
+        ready = e1.prepare(SAMPLES / 'patched')  # this process holds it: clearing what it left is its own business
+        self.assertEqual(e1.clear(SAMPLES / 'patched'), 'absent')
+        self.assertFalse(self.free())
+        e1.destroy(ready.env)
+        self.assertTrue(self.free())
+
+    def test_the_lock_of_a_process_that_ended_without_letting_go_can_be_taken(self):
+        import subprocess
+        import sys
+        hold = ('import fcntl, os, sys; fd = os.open(sys.argv[1], os.O_RDONLY | os.O_CREAT, 0o644); '
+                'fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); os._exit(0)')  # ends holding it, never unlocks
+        holder = subprocess.Popen([sys.executable, '-I', '-c', hold, str(self.lock)])  # subprocess.run is replaced
+        self.assertEqual(holder.wait(timeout=30), 0)
+        self.assertIsNone(e1._take_host())
+        e1._give_host()
+
