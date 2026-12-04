@@ -40,7 +40,21 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_OPENER = urllib.request.build_opener(_NoRedirect)
+# No proxy, whatever http_proxy says (〈定義：E1 隔離〉 控制區送往堆疊的連線, #112): a proxy would receive the API key,
+# the identities' tokens and the login passwords, and its answer would be judged as the stack's.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+# 〈定義：E1 隔離〉 子程序的環境變數 (TK-IDN-005, #112): a variable whose name says it holds a credential is not passed
+# to a child process. The stack's CLI substitutes env(NAME) in the project's own config.toml, so whatever the
+# toolkit holds could otherwise be pulled into the stack.
+CREDENTIAL_NAME_PARTS = ('KEY', 'TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL')
+
+
+def child_env(passed=None):
+    """The environment of a child process: this process's, without any variable whose name holds one of
+    CREDENTIAL_NAME_PARTS, plus passed (name -> value), which the caller hands over on purpose."""
+    kept = {k: v for k, v in os.environ.items() if not any(part in k.upper() for part in CREDENTIAL_NAME_PARTS)}
+    return {**kept, **(passed or {})}
 
 
 class Reply(bytes):
@@ -93,4 +107,4 @@ def docker_exec(container, command, env=None, stdin=None, timeout=60):
     for name in (env or {}):
         flags += ['-e', name]
     return subprocess.run(['docker', 'exec', *flags, container, *command], capture_output=True, text=True,
-                          timeout=timeout, input=stdin, env={**os.environ, **env} if env else None)
+                          timeout=timeout, input=stdin, env=child_env(env))

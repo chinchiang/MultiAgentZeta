@@ -90,11 +90,121 @@ class ValuesPassedIntoAContainer(unittest.TestCase):
             _, options = self.run_it(env={'PGPASSWORD': 'observer-secret'})
         self.assertEqual(options['env']['DOCKER_HOST'], 'unix:///somewhere.sock')
 
-    def test_without_values_the_command_and_the_environment_are_untouched(self):
-        argv, options = self.run_it(stdin='select 1;')
+    def test_without_values_the_command_is_untouched_and_the_environment_holds_no_credential(self):
+        with mock.patch.dict('os.environ', {'DOCKER_HOST': 'unix:///somewhere.sock', 'GEMINI_API_KEY': 'k'}):
+            argv, options = self.run_it(stdin='select 1;')
         self.assertEqual(argv, ['docker', 'exec', '-i', 'supabase_db_x', 'psql', '-c', 'select 1'])
-        self.assertIsNone(options['env'])
+        # Since #112 the environment is always this process's minus its credentials, never all of it
+        self.assertEqual(options['env']['DOCKER_HOST'], 'unix:///somewhere.sock')
+        self.assertNotIn('GEMINI_API_KEY', options['env'])
         self.assertEqual(options['input'], 'select 1;')
+
+
+# #112: the stack is reached directly, whatever http_proxy says. Run in a fresh interpreter, because the opener is
+# built when toolkit.transport is imported and must not see the proxy then either.
+PROXY_PROBE = r"""
+import json, socket, sys, threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+proxy = socket.socket(); proxy.bind(('127.0.0.1', 0)); proxy.listen(5); proxy.settimeout(0.5)
+hits = []
+def accept():
+    try:
+        conn, _ = proxy.accept(); hits.append(conn.recv(4096).decode('latin-1')); conn.sendall(b'HTTP/1.0 403 Forbidden\r\nContent-Length: 0\r\n\r\n'); conn.close()
+    except OSError:
+        pass
+threading.Thread(target=accept, daemon=True).start()
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.send_header('Content-Length', '2'); self.end_headers(); self.wfile.write(b'[]')
+    def log_message(self, *a): pass
+stack = HTTPServer(('127.0.0.1', 0), H); threading.Thread(target=stack.serve_forever, daemon=True).start()
+import os
+os.environ['http_proxy'] = os.environ['HTTP_PROXY'] = 'http://127.0.0.1:%d' % proxy.getsockname()[1]
+sys.path.insert(0, sys.argv[1])
+from toolkit import transport
+status, raw = transport.http('GET', 'http://127.0.0.1:%d/rest/v1/documents' % stack.server_port, {'apikey': 'KEY-NOT-FOR-A-PROXY'}, None, 5)
+print(json.dumps({'status': status, 'body': bytes(raw).decode(), 'proxy_saw': hits}))
+"""
+
+
+class TheStackIsReachedWithoutAProxy(unittest.TestCase):
+    """〈定義：E1 隔離〉 控制區送往堆疊的連線 (TK-SBX-004, TK-IDN-005, #112)."""
+
+    def test_a_proxy_in_the_environment_receives_nothing(self):
+        import json
+        import os
+        import sys
+        from pathlib import Path
+        env = {k: v for k, v in os.environ.items() if k.lower() not in ('no_proxy', 'http_proxy', 'https_proxy', 'all_proxy')}
+        out = subprocess.run([sys.executable, '-I', '-c', PROXY_PROBE, str(Path(__file__).resolve().parents[2])],
+                             capture_output=True, text=True, timeout=30, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        got = json.loads(out.stdout)
+        self.assertEqual(got['proxy_saw'], [])  # the API key never reached it
+        self.assertEqual((got['status'], got['body']), (200, '[]'))  # the answer is the stack's
+
+    def test_the_opener_holds_no_proxy(self):
+        # A ProxyHandler without proxies handles no scheme, so the opener holds none that would use one
+        self.assertEqual([h for h in transport._OPENER.handlers if getattr(h, 'proxies', None)], [])
+
+
+CREDENTIALS = {'GEMINI_API_KEY': 'g-key', 'MAZ_REVIEW_GITHUB_TOKEN': 'gh-token', 'PGPASSWORD': 'pg-pass',
+               'AWS_SECRET_ACCESS_KEY': 'aws', 'SOME_CLIENT_CREDENTIALS': 'c', 'db_passwd': 'p'}
+NEEDED = {'PATH': '/usr/bin:/bin', 'HOME': '/home/u', 'DOCKER_HOST': 'unix:///var/run/docker.sock',
+          'MAZ_SUPABASE_BIN': '/opt/supabase', 'LANG': 'C.UTF-8'}
+
+
+class ChildProcessesGetNoCredential(unittest.TestCase):
+    """〈定義：E1 隔離〉 子程序的環境變數 (TK-IDN-005, #112)."""
+
+    def setUp(self):
+        patcher = mock.patch.dict('os.environ', {**CREDENTIALS, **NEEDED})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def assert_clean(self, env):
+        self.assertIsNotNone(env)
+        for name in CREDENTIALS:
+            self.assertNotIn(name, env)
+        for name, value in NEEDED.items():
+            self.assertEqual(env.get(name), value)
+
+    def test_the_environment_of_a_child_drops_credentials_and_keeps_the_rest(self):
+        self.assert_clean(transport.child_env())
+        self.assertEqual(transport.child_env({'PGPASSWORD': 'observer'})['PGPASSWORD'], 'observer')  # handed over on purpose
+
+    def captured(self, call):
+        seen = {}
+
+        def fake_run(argv, **options):
+            seen.update(argv=argv, **options)
+            return subprocess.CompletedProcess(argv, 0, '{"rule_version": "x", "hits": [], "masked": ""}', '')
+        with mock.patch('subprocess.run', side_effect=fake_run):
+            call()
+        return seen
+
+    def test_the_stack_cli_gets_no_credential(self):
+        from toolkit import e1
+        self.assert_clean(self.captured(lambda: e1._run(['supabase', 'start']))['env'])
+
+    def test_docker_exec_passes_only_the_value_it_names(self):
+        seen = self.captured(lambda: transport.docker_exec('db', ['psql'], env={'PGPASSWORD': 'observer'}))
+        env = seen['env']
+        self.assertEqual(env['PGPASSWORD'], 'observer')
+        self.assertNotIn('GEMINI_API_KEY', env)
+        self.assertNotIn('MAZ_REVIEW_GITHUB_TOKEN', env)
+        self.assertNotIn('observer', ' '.join(seen['argv']))  # the value is never on the command line
+        self.assertIn('PGPASSWORD', seen['argv'])
+
+    def test_the_build_sandbox_docker_commands_get_no_credential(self):
+        from toolkit import sandbox
+        self.assert_clean(self.captured(lambda: sandbox._docker(['ps']))['env'])
+
+    def test_the_rust_scanner_gets_no_credential(self):
+        import sys
+        from toolkit import rust_bridge
+        scanner = rust_bridge.RustScanner(b'x' * 16, binary=sys.executable)
+        self.assert_clean(self.captured(lambda: scanner.scan('text'))['env'])
 
 
 if __name__ == '__main__':

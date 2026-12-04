@@ -417,7 +417,8 @@ def _source_build(project_dir, recipe, matrix):
 
 def _run(cmd, timeout=900, stdin=None):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=stdin)
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=stdin,
+                              env=transport.child_env())
     except (subprocess.TimeoutExpired, OSError, UnicodeDecodeError) as e:
         raise _CommandFailed(f'{Path(cmd[0]).name} {cmd[1] if len(cmd) > 1 else ""}: {type(e).__name__}') from e
 
