@@ -20,6 +20,10 @@ class ObservationFailed(Exception):
 
 # Time limit of one observer query; env.observer['timeout_seconds'] overrides it (self-validation, TK-VAL-001).
 QUERY_TIMEOUT_SECONDS = 60
+# The project's migrations run as superuser in the database the observer reads, so they may define functions and
+# operators of their own, e.g. public.||(text, uuid), which an exact type match prefers over the built-in one.
+# The session sees pg_catalog only, and psql reads no startup file (#111).
+SESSION_OPTIONS = '-c search_path=pg_catalog'
 
 
 OBSERVER_FAULTS = ('observer-unavailable', 'observer-timeout')
@@ -56,9 +60,9 @@ def _query(env, sql, transport):
     limit = obs.get('timeout_seconds', QUERY_TIMEOUT_SECONDS)
     try:
         r = transport.docker_exec(f'supabase_db_{env.project_id}',
-                                  ['psql', '-h', obs['host'], '-U', obs['role'], '-d', 'postgres', '-At', '-F', '\t',
+                                  ['psql', '-X', '-h', obs['host'], '-U', obs['role'], '-d', 'postgres', '-At', '-F', '\t',
                                    '-v', 'ON_ERROR_STOP=1', '-c', sql],
-                                  env={'PGPASSWORD': obs['password']}, timeout=limit)
+                                  env={'PGPASSWORD': obs['password'], 'PGOPTIONS': SESSION_OPTIONS}, timeout=limit)
     except subprocess.TimeoutExpired as e:  # TK-IDN-009: a read that did not finish is not a read
         raise ObservationFailed(f'observer query timed out after {limit} s') from e
     except OSError as e:  # the container tool cannot be started (TK-IDN-009)
@@ -70,15 +74,23 @@ def _query(env, sql, transport):
     return [line.split('\t') for line in r.stdout.splitlines()]
 
 
+# Each row is encoded as a JSON array (#111): a NULL column is `null` instead of turning the whole row into NULL,
+# which string_agg would then leave out, and the column boundaries are kept, so text moved from one column to the
+# next is a change. Every function is pg_catalog's (SESSION_OPTIONS makes no other schema visible).
+TARGET_ROW_SQL = ("select owner_id, tenant_id, shared, pg_catalog.md5(pg_catalog.jsonb_build_array(title, body)"
+                  "::pg_catalog.text) from public.documents where title = '{marker}'")
+TABLE_SQL = ("select pg_catalog.count(*), coalesce(pg_catalog.md5(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array("
+             "id, owner_id, tenant_id, title, body, shared) order by id)::pg_catalog.text), '') from public.documents")
+
+
 def document_row_state(env, marker, transport=real_transport):
     """Template document-row-state-v1: the target row (existence, sharing flag, digest) and a digest
-    of the whole documents table, so that changes to other rows are seen as side effects."""
+    of the whole documents table, so that changes to other rows are seen as side effects. A column that is NULL
+    and the boundary between columns are part of the digests (#111)."""
     if not MARKER.match(marker):
         raise ObservationFailed(f'invalid resource marker {marker!r}')
-    rows = _query(env, "select owner_id, tenant_id, shared, md5(title || body) from public.documents "
-                       f"where title = '{marker}'", transport)
-    table = _query(env, "select count(*), coalesce(md5(string_agg(id::text || owner_id || tenant_id || title "
-                        "|| body || shared::text, '|' order by id)), '') from public.documents", transport)
+    rows = _query(env, TARGET_ROW_SQL.format(marker=marker), transport)
+    table = _query(env, TABLE_SQL, transport)
     try:
         state = {'template': 'document-row-state-v1', 'table_rows': int(table[0][0]),
                  'table_digest': hashlib.sha256(table[0][1].encode()).hexdigest()}

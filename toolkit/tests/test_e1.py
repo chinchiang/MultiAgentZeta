@@ -958,6 +958,52 @@ class ObserverRoleEnv(unittest.TestCase):
                 self.assertFalse(ok, out)
 
 
+
+@needs_env
+class ObserverDigestEnv(unittest.TestCase):
+    """#111, TK-DYN-002, TK-IDN-009, on a real database: the side-effect digest of document-row-state-v1 changes for
+    every change to the table, including those the earlier string concatenation could not see. Each change is made as
+    the provisioning identity, the identity the project's migrations run as."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.result = e1.prepare(SAMPLES / 'patched')
+
+    @classmethod
+    def tearDownClass(cls):
+        if isinstance(cls.result, e1.Ready):
+            e1.destroy(cls.result.env)
+
+    def setUp(self):
+        self.assertIsInstance(self.result, e1.Ready, self.result)
+        self.env = self.result.env
+
+    def digest(self):
+        from toolkit import observer
+        return observer.document_row_state(self.env, 'MARK-A-ALICE-PRIVATE')['table_digest']
+
+    def assert_seen(self, change):
+        before = self.digest()
+        e1._psql(self.env, change)
+        self.assertNotEqual(self.digest(), before, change)
+
+    def test_a_change_to_a_row_with_a_null_column_is_seen(self):
+        e1._psql(self.env, "alter table public.documents alter column body drop not null; "
+                           "update public.documents set body = null where title = 'MARK-A-ALICE-SHARED';")
+        self.assert_seen("update public.documents set owner_id = (select owner_id from public.documents "
+                         "where title = 'MARK-B-CAROL-PRIVATE'), shared = not shared where title = 'MARK-A-ALICE-SHARED';")
+
+    def test_text_moved_from_one_column_to_the_next_is_seen(self):
+        self.assert_seen("update public.documents set title = title || left(body, 1), body = substr(body, 2) "
+                         "where title = 'MARK-B-CAROL-PRIVATE';")
+
+    def test_an_operator_the_project_defines_does_not_hide_a_change(self):
+        e1._psql(self.env, "create function public.maz_shadow(text, uuid) returns text language sql immutable "
+                           "as 'select $1'; create operator public.|| (leftarg = text, rightarg = uuid, "
+                           "function = public.maz_shadow);")
+        self.assert_seen("update public.documents set owner_id = (select owner_id from public.documents "
+                         "where title = 'MARK-B-CAROL-PRIVATE') where title = 'MARK-A-ALICE-SHARED-TO-B';")
+
 class ResetWithoutRecovery(unittest.TestCase):
     """復原方式: a recipe that declares no reset is never reset (nothing is touched)."""
 

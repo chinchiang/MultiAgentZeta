@@ -56,3 +56,35 @@ class UnreadableObservation(unittest.TestCase):
     def test_output_in_an_unexpected_shape_is_a_failed_observation(self):
         with self.assertRaises(observer.ObservationFailed):
             self.observe_with_tool_output("echo 'not-a-count'")
+
+
+class HowTheObserverAsks(unittest.TestCase):
+    """#111: how the template's reads are issued. Whether they see what they must is checked on a real database by
+    test_e1.ObserverDigestEnv (CODING_STANDARDS.md rule 12)."""
+
+    def calls(self):
+        import subprocess
+        seen = []
+
+        class Recording:
+            @staticmethod
+            def docker_exec(container, command, env=None, stdin=None, timeout=60):
+                seen.append((command, env))
+                out = '1\tabc\n' if 'count(' in command[-1] else ''
+                return subprocess.CompletedProcess(command, 0, out, '')
+        observer.document_row_state(unreachable_env(), 'MARK-A-ALICE-PRIVATE', transport=Recording)
+        self.assertEqual(len(seen), 2)
+        return seen
+
+    def test_the_session_sees_only_pg_catalog_and_reads_no_startup_file(self):
+        for command, env in self.calls():
+            self.assertIn('-X', command)
+            self.assertEqual(env['PGOPTIONS'], '-c search_path=pg_catalog')
+            self.assertEqual(env['PGPASSWORD'], 'unused')
+
+    def test_rows_are_encoded_without_concatenation(self):
+        # `||` turns a row with a NULL column into NULL and loses the column boundaries; a JSON array keeps both
+        for command, _ in self.calls():
+            self.assertNotIn('||', command[-1])
+            self.assertIn('pg_catalog.jsonb_build_array(', command[-1])
+            self.assertIn('pg_catalog.md5(', command[-1])
