@@ -4,11 +4,12 @@
 //! Zero external crates, zero `unsafe`, O(n) scanning (ReDoS-proof).
 //! Protocol (stdin -> stdout, single JSON object):
 //!   Input:  {"op": "scan" | "mask", "salt_hex": "<hex>", "text": "<string>"}
-//!   Output: {"rule_version": "secret-rules-v1", "masked": "<string>", "hits": [...]}
+//!   Output: {"rule_version": "maz-secrets-rules-v1", "masked": "<string>", "hits": [...]}
 
 use std::io::{self, Read, Write};
 
-const RULE_VERSION: &str = "secret-rules-v1";
+// Its own name, not the Python scanner's: the two rule sets differ (#109), and a report must say which one ran.
+const RULE_VERSION: &str = "maz-secrets-rules-v1";
 const VALIDITY: &str = "assumed_valid";
 
 // --- SHA-256 & HMAC-SHA256 (FIPS 180-4 / RFC 2104, zero unsafe) ---

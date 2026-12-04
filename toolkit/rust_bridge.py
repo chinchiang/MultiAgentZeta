@@ -28,8 +28,12 @@ def find_binary(name):
 
 
 class RustScanner:
-    """Drop-in secret scanner backed by `rust/maz-secrets` (O(n) ReDoS-proof, zero unsafe, hard OS timeout)."""
-    rule_version = secrets_scan.RULE_VERSION
+    """Secret scanner backed by `rust/maz-secrets` (zero unsafe, hard OS timeout).
+
+    Not a drop-in for secrets_scan.Scanner: its rules differ (#109), so a run never picks it on its own. It is used
+    only when a caller hands it to scan.run() or model_review.review() explicitly, and it reports its own rule
+    version, never the Python one, so a report says which scanner masked it."""
+    rule_version = 'maz-secrets-rules-v1'
 
     def __init__(self, salt, *, binary=None, timeout=None):
         self._salt = salt if isinstance(salt, bytes) else str(salt).encode('utf-8')

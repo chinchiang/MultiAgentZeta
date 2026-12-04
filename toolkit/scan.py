@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 
 import toolkit
 from toolkit import (authorization, budget, confirmation, control, coverage, e1, environment, extract, inventory,
-                     item_rule, journal as run_journal, model_review, observer, policy, report, review, rust_bridge,
+                     item_rule, journal as run_journal, model_review, observer, policy, report, review,
                      secrets_scan, threats)
 
 SOURCE_ID = 'toolkit.scan'
@@ -1670,12 +1670,12 @@ def _model_review(state, inv):
              if text is not None}
     in_scope = {i['item_id'] for i in state.listed.items.values() if not i['out_of_scope']}
     project = state.manifest['target']['project']
-    if state.scanner is not None:
+    if state.scanner is not None:  # a scanner the caller chose explicitly, e.g. rust_bridge.RustScanner in a test
         scanner = state.scanner
     elif state.salt is not None:
-        scanner = (rust_bridge.RustScanner(state.salt)
-                   if rust_bridge.find_binary('maz-secrets') is not None
-                   else secrets_scan.Scanner(state.salt))
+        # Always the built-in scanner (〈定義：機密掃描與遮罩〉): never the Rust one because a binary happens to be on
+        # this machine. Their rules differ, so the same project would be masked differently on two machines (#109).
+        scanner = secrets_scan.Scanner(state.salt)
     else:  # unreachable once preflight ran; never derive a salt from public manifest fields
         return None
     limits = state.manifest.get('limits') or {}

@@ -3,6 +3,8 @@
 - **狀態**：已採納（v1.4.83）
 - **日期**：2026-11-30
 - **關聯**：ADR-0002（實作語言 Python 與 Rust）
+- **修訂**：
+  - v1.4.88 `maz-secrets` 退出執行期路徑：它的規則與 `toolkit/secrets_scan.py` 不一致，各自會漏掉對方遮罩得到的機密，而執行時又依機器上有沒有執行檔自動擇一（#109）。一次執行改為一律使用 Python 掃描器；`maz-secrets` 回報自己的規則版本 `maz-secrets-rules-v1`，只在明確傳入時使用。重新使用的條件見規格〈定義：機密掃描與遮罩〉未涵蓋。
 
 ## 背景
 
@@ -27,3 +29,4 @@ ADR-0002 決定工具包以 Python 為預設語言，信任邊界與解析不可
 
 - `rust/` 目錄建立 Cargo workspace，CI（`.github/workflows/docs-check.yml`）加入 `cargo test --manifest-path rust/Cargo.toml`。
 - Python 端透過薄封裝呼叫編譯後的執行檔，並保留純 Python 實作作為無二進位檔時的接縫與比對基準。
+- 自 v1.4.88 起，執行期的機密掃描一律使用純 Python 實作，不因有執行檔就改用 Rust：兩套實作只有在規則與結果經驗證一致後，才能互相取代（#109）。
