@@ -27,24 +27,29 @@ from pathlib import Path
 from toolkit import control
 
 MIN_SALT_BYTES = 16  # minimum length of a project-level secret salt in the control zone
-RULE_VERSION = 'secret-rules-v1'
+RULE_VERSION = 'secret-rules-v2'  # v2: ASCII-only boundaries, case-insensitive URL scheme (#109)
 VALIDITY = 'assumed_valid'  # TK-SEC-006: never verified, so never taken as expired
 TIME_LIMIT = 10.0  # seconds one scan may take before its result is not used (TK-SEC-002)
 FILE_LIMIT = 2 * 1024 * 1024  # bytes of one file that are scanned; a larger file is listed as not scanned
 
+# A boundary is an ASCII letter, digit or underscore and nothing else (#109). `\b` would be wrong here: a str pattern
+# counts CJK characters as word characters, so a key written straight after Chinese text (`金鑰AKIA…`) had no
+# boundary before it and went unmasked.
+_B = r'(?<![A-Za-z0-9_])'
+_E = r'(?![A-Za-z0-9_])'
 _JWT = r'eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{10,}'
 # (type, pattern, the group that is the secret). Order matters only where two rules could match one place.
 RULES = (
     ('private_key', re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----', re.S), 0),
     ('supabase_secret', re.compile(r'sb_secret_[A-Za-z0-9_-]{16,}'), 0),
-    ('openai_key', re.compile(r'\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}'), 0),
-    ('google_api_key', re.compile(r'\bAIza[0-9A-Za-z_-]{35}\b'), 0),
-    ('github_token', re.compile(r'\bgh[pousr]_[A-Za-z0-9]{20,}'), 0),
-    ('aws_access_key', re.compile(r'\bAKIA[0-9A-Z]{16}\b'), 0),
+    ('openai_key', re.compile(_B + r'sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}'), 0),
+    ('google_api_key', re.compile(_B + r'AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])'), 0),
+    ('github_token', re.compile(_B + r'gh[pousr]_[A-Za-z0-9]{20,}'), 0),
+    ('aws_access_key', re.compile(_B + r'AKIA[0-9A-Z]{16}' + _E), 0),
     ('jwt', re.compile(_JWT), 0),  # typed further by its payload, see _jwt_type
-    ('connection_password', re.compile(r'\b[a-z][a-z0-9+.-]*://[^\s:/@\'"]+:([^\s@/\'"]{4,})@'), 1),
+    ('connection_password', re.compile(_B + r'(?i:[a-z][a-z0-9+.-]*)://[^\s:/@\'"]+:([^\s@/\'"]{4,})@'), 1),
     ('assigned_secret', re.compile(
-        r'(?i)\b[A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|SERVICE_ROLE_KEY)[A-Z0-9_]*'
+        r'(?i)' + _B + r'[A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|SERVICE_ROLE_KEY)[A-Z0-9_]*'
         r'''\s*[:=]\s*["']([^"'\s<>]{12,})["']'''), 1),
 )
 # TK-SEC-010: what the rules leave alone on purpose, with why. Nothing else is ignored.

@@ -16,7 +16,11 @@ def _jwt(role):
 
 
 class RustSecretsParityTests(unittest.TestCase):
-    """Verify `rust/maz-secrets` matches Python `secrets_scan.Scanner` bit-for-bit."""
+    """`rust/maz-secrets` against Python `secrets_scan.Scanner` on inputs both handle alike.
+
+    The two are NOT on par in general (#109): each misses secrets the other masks, so a run never picks the Rust
+    scanner on its own (test_secrets.TheRunMasksWithTheBuiltInScanner). Their rule versions differ for that
+    reason, and these tests only pin what is shared."""
 
     def setUp(self):
         if rust_bridge.find_binary('maz-secrets') is None:
@@ -41,7 +45,12 @@ class RustSecretsParityTests(unittest.TestCase):
         py_masked, py_hits = self.py.mask(sample_text)
         rs_masked, rs_hits = self.rs.mask(sample_text)
         self.assertEqual(rs_masked, py_masked)
-        self.assertEqual(rs_hits, py_hits)
+        strip = lambda hits: [{k: v for k, v in h.items() if k != 'rule_version'} for h in hits]  # noqa: E731
+        self.assertEqual(strip(rs_hits), strip(py_hits))
+        # Each names its own rule set, so a report says which scanner masked it (#109)
+        self.assertEqual({h['rule_version'] for h in py_hits}, {secrets_scan.RULE_VERSION})
+        self.assertEqual({h['rule_version'] for h in rs_hits}, {rust_bridge.RustScanner.rule_version})
+        self.assertNotEqual(rust_bridge.RustScanner.rule_version, secrets_scan.RULE_VERSION)
         # Re-scanning masked text returns empty
         self.assertEqual(self.rs.scan(rs_masked), [])
 
@@ -98,7 +107,7 @@ class WiredPipelineGovernanceTests(unittest.TestCase):
         self.assertEqual(rep['model_review']['governance']['route']['allowed'], False)
         self.assertTrue(all(t['coverage'] == 'blocked' for t in rep['model_review']['tasks']))
 
-    def test_scan_run_auto_uses_rust_scanner_and_records_cost_ledger(self):
+    def test_scan_run_uses_the_built_in_scanner_and_records_cost_ledger(self):
         from toolkit import report
         from toolkit.tests.test_scan import manifest
         from toolkit.tests.test_model_review_path import recorded
@@ -109,6 +118,8 @@ class WiredPipelineGovernanceTests(unittest.TestCase):
         self.assertEqual(rep['model_review']['governance']['route']['allowed'], True)
         self.assertEqual(rep['model_review']['governance']['cost_ledger']['max_cost_usd'], 0.0)
         self.assertEqual(len(adapter.requests), 5)
+        # The built-in scanner, whether or not a maz-secrets binary is on this machine (#109)
+        self.assertEqual(rep['model_review']['secrets']['rule_version'], secrets_scan.RULE_VERSION)
 
     def test_partial_review_omitted_symbols_and_markdown_rendering(self):
         from toolkit import report

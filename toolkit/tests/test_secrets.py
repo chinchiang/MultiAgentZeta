@@ -73,7 +73,7 @@ class TheScanner(unittest.TestCase):
         self.assertRegex(masked, r'^key = "<SECRET:supabase_secret:fp=[0-9a-f]{16}>"$')
         self.assertNotIn(IN_SOURCE, masked)
         self.assertNotIn(IN_SOURCE, everything(hits))
-        self.assertEqual((hits[0]['type'], hits[0]['line'], hits[0]['rule_version']), ('supabase_secret', 1, 'secret-rules-v1'))
+        self.assertEqual((hits[0]['type'], hits[0]['line'], hits[0]['rule_version']), ('supabase_secret', 1, 'secret-rules-v2'))
 
     def test_the_fingerprint_is_stable_for_a_project_and_depends_on_its_salt(self):
         # TK-SEC-005: a hash keyed with the project's salt
@@ -332,7 +332,7 @@ class NoValueIsKept(unittest.TestCase):
         from toolkit.tests.test_model_review_path import files, sample_inventory, REQUIREMENTS
         adapter = adapters.Replay(recorded())
         got = model_review.review(sample_inventory(), files(), REQUIREMENTS, adapter, data_context='public_approved_sample')
-        self.assertEqual(got['secrets']['rule_version'], 'secret-rules-v1')
+        self.assertEqual(got['secrets']['rule_version'], 'secret-rules-v2')
         self.assertTrue(all(t['secrets']['sent'] for t in got['tasks']))
 
     def test_scan_uses_control_zone_salt_not_manifest_id_and_blocks_when_missing(self):
@@ -372,6 +372,113 @@ class NoValueIsKept(unittest.TestCase):
         blocked_short = scan.run(m_short, model=adapter).report
         self.assertEqual(blocked_short['status'], 'blocked')
         self.assertEqual(adapter.requests, [])
+
+
+# #109: every rule, with the secret written straight after and before Chinese text. A str pattern counts CJK
+# characters as word characters, so a rule bounded by `\b` saw no boundary there and let the secret through.
+NEXT_TO_CHINESE = {
+    'aws_access_key': '金鑰AKIAIOSFODNN7EXAMPLE說明',
+    'github_token': '測試用金鑰ghp_' + 'a' * 36 + '。',
+    'openai_key': '金鑰sk-proj-' + 'b' * 24 + '，請勿外流',
+    'google_api_key': '金鑰AIza' + 'c' * 35 + '說明',
+    'supabase_secret': '金鑰sb_secret_' + 'd' * 20 + '說明',
+    'connection_password': '連線postgres://app:hunter2pass@db.internal/app 備註',
+    'assigned_secret': '設定JWT_SECRET = "super-secret-value-123"，正式環境另設',
+    'private_key': '私鑰-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----結尾',
+    'supabase_service_role_jwt': '服務金鑰' + jwt('service_role') + '說明',
+}
+VALUES = {
+    'aws_access_key': 'AKIAIOSFODNN7EXAMPLE', 'github_token': 'ghp_' + 'a' * 36, 'openai_key': 'sk-proj-' + 'b' * 24,
+    'google_api_key': 'AIza' + 'c' * 35, 'supabase_secret': 'sb_secret_' + 'd' * 20, 'connection_password': 'hunter2pass',
+    'assigned_secret': 'super-secret-value-123', 'private_key': 'MIIEow', 'supabase_service_role_jwt': jwt('service_role'),
+}
+
+
+class SecretsNextToNonAsciiText(unittest.TestCase):
+    """#109; TK-SEC-001, TK-SEC-010: a boundary is an ASCII letter, digit or underscore, and nothing else."""
+
+    def test_every_rule_finds_its_secret_next_to_chinese(self):
+        self.assertEqual(set(NEXT_TO_CHINESE), {name for name, _, _ in secrets_scan.RULES} - {'jwt'} | {'supabase_service_role_jwt'})
+        for kind, text in NEXT_TO_CHINESE.items():
+            with self.subTest(kind=kind):
+                masked, hits = SCANNER.mask(text)
+                self.assertEqual([h['type'] for h in hits], [kind])
+                self.assertNotIn(VALUES[kind], masked)
+                self.assertEqual(SCANNER.scan(masked), [])
+                self.assertTrue(masked.startswith(text[:2]))  # the Chinese around it is kept
+
+    def test_other_spacing_quoting_and_case_are_found(self):
+        for text, value in (('API_KEY\u3000=\u3000"abcdefghijklmnop"', 'abcdefghijklmnop'),  # full-width spaces
+                            ('API_KEY\u00a0=\u00a0"abcdefghijklmnop"', 'abcdefghijklmnop'),  # no-break spaces
+                            ('API_KEY = "abcdefghijklmnop\'', 'abcdefghijklmnop'),       # quotes that do not match
+                            ('x=-postgres://admin:hunter2pw@db', 'hunter2pw'),           # a dash before the scheme
+                            ('POSTGRES://admin:hunter2pw@db', 'hunter2pw'),              # an upper-case scheme
+                            ('Postgresql://admin:hunter2pw@db', 'hunter2pw')):
+            with self.subTest(text=text):
+                masked, hits = SCANNER.mask(text)
+                self.assertEqual(len(hits), 1)
+                self.assertNotIn(value, masked)
+
+    def test_a_key_inside_a_longer_ascii_word_is_still_not_a_key(self):
+        # The boundary is not dropped, only made ASCII: these are not keys, as before.
+        for text in ('XAKIAIOSFODNN7EXAMPLE', 'AKIAIOSFODNN7EXAMPLEX', 'mask_sk-' + 'b' * 24, 'xghp_' + 'a' * 36,
+                     '_AIza' + 'c' * 35, 'AIza' + 'c' * 36):
+            with self.subTest(text=text):
+                self.assertEqual(SCANNER.scan(text), [])
+
+    def test_public_keys_stay_public(self):
+        for text in ('公開金鑰' + PUBLISHABLE + '說明', '匿名金鑰' + ANON_JWT + '說明'):
+            with self.subTest(text=text):
+                self.assertEqual(SCANNER.scan(text), [])
+
+    def test_the_rule_version_says_the_rules_changed(self):
+        self.assertEqual(secrets_scan.RULE_VERSION, 'secret-rules-v2')
+        self.assertEqual({h['rule_version'] for h in SCANNER.scan(NEXT_TO_CHINESE['aws_access_key'])}, {'secret-rules-v2'})
+
+
+def scripted_planted_run(test, policy_value, scanner=None):
+    """A run on a scripted stack of the vulnerable sample with one policy comparing a header with policy_value."""
+    from toolkit.tests import scripted
+    root = Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, root, True)
+    project = root / 'project'
+    shutil.copytree(SAMPLES / 'vulnerable', project)
+    with open(project / POLICIES, 'a', encoding='utf-8') as f:
+        f.write(f'\ncreate policy "service callers read documents" on public.documents\n  for select to authenticated\n'
+                f"  using (current_setting('request.headers', true) = '{policy_value}');\n")
+    m = manifest('vulnerable')
+    m['target'] = {'project': str(project), 'source_digest': e1.source_digest(project)}
+    adapter = adapters.Replay(recorded())
+    prepare, _ = scripted.prepare_with(scripted.World(attempt=(403, [])))
+    return scan.run(m, prepare=prepare, model=adapter, scanner=scanner), adapter
+
+
+class TheRunMasksWithTheBuiltInScanner(unittest.TestCase):
+    """#109; TK-SEC-001: one scanner, whatever is installed on the machine."""
+
+    def test_a_key_next_to_chinese_in_a_policy_is_not_sent(self):
+        result, adapter = scripted_planted_run(self, '金鑰AKIAIOSFODNN7EXAMPLE')
+        self.assertEqual(report.validate(result.report), [])
+        self.assertTrue(adapter.requests)
+        self.assertNotIn('AKIAIOSFODNN7EXAMPLE', everything(adapter.requests))
+        self.assertIn('金鑰<SECRET:aws_access_key:fp=', everything(adapter.requests))
+        self.assertNotIn('AKIAIOSFODNN7EXAMPLE', everything(result.report) + result.markdown)
+
+    def test_a_maz_secrets_binary_on_the_machine_is_not_used(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        marker, fake = root / 'called', root / 'maz-secrets'
+        fake.write_text(f'#!/bin/sh\ntouch {marker}\nexit 3\n')
+        fake.chmod(0o755)
+        from toolkit import rust_bridge
+        with unittest.mock.patch.dict('os.environ', {'MAZ_MAZ_SECRETS_BIN': str(fake)}):
+            self.assertEqual(rust_bridge.find_binary('maz-secrets'), fake)  # the run could find it
+            result, adapter = scripted_planted_run(self, IN_SOURCE)
+        self.assertFalse(marker.exists())
+        reviewed = result.report['model_review']
+        self.assertEqual(reviewed['secrets']['rule_version'], 'secret-rules-v2')
+        self.assertTrue(all(t['secrets']['sent'] for t in reviewed['tasks']))
+        self.assertNotIn(IN_SOURCE, everything(adapter.requests))
 
 
 if __name__ == '__main__':
