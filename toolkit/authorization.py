@@ -7,6 +7,7 @@ An operation the record does not list runs only with an extra approval covering 
 the record are declared, not verified (TK-HRV-004 is later); the report says so.
 """
 import json
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -98,10 +99,17 @@ def _covers(operations, resource, method):
     return any(o['resource'] == resource and method in o['methods'] for o in operations)
 
 
+def _name(text):
+    """A declared name as it is compared: Unicode compatibility form (NFKC), without format characters such as
+    zero-width spaces, without surrounding spaces, case-folded (#114)."""
+    folded = unicodedata.normalize('NFKC', text)
+    return ''.join(c for c in folded if unicodedata.category(c) != 'Cf').strip().casefold()
+
+
 def same_person(a, b):
-    """Whether two declared names are the same person: compared without surrounding spaces or case, so
-    "Tester " cannot approve the run of "tester" (〈定義：測試授權紀錄〉 額外核准). The names are not verified."""
-    return a.strip().casefold() == b.strip().casefold()
+    """Whether two declared names are the same person, so that neither "Tester ", "ｔｅｓｔｅｒ" nor "tes\u200bter"
+    can approve the run of "tester" (〈定義：測試授權紀錄〉 額外核准). The names are not verified."""
+    return _name(a) == _name(b)
 
 
 def operation_problem(doc, resource, method, now):
@@ -119,6 +127,8 @@ def operation_problem(doc, resource, method, now):
             continue
         if control.utc_time(a['valid_until']) <= now:
             reasons.append(f'{a["approval_id"]} expired at {a["valid_until"]}')
+        elif control.utc_time(a['at']) > now:  # #114: an approval is used only once it has been given
+            reasons.append(f'{a["approval_id"]} is given at {a["at"]}, after the run starts')
         elif same_person(a['by'], doc['roles']['operator']):
             reasons.append(f'{a["approval_id"]} was given by the operator {a["by"]!r}, who cannot approve their own run')
         else:

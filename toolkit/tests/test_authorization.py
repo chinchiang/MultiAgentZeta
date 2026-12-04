@@ -188,5 +188,26 @@ class TestOperation(unittest.TestCase):
                 self.assertIn(scan.test_operation({'template_id': template})[1], authorization.METHODS)
 
 
+
+class NamesAndTheTimeAnApprovalWasGiven(unittest.TestCase):
+    """#114: the operator cannot approve under another spelling, and an approval is used only once given."""
+
+    def test_the_operator_written_differently_is_still_the_operator(self):
+        for by in ('ｔｅｓｔｅｒ', 'tes\u200bter', '\ufefftester', 'Ｔｅｓｔｅｒ '):
+            with self.subTest(by=by):
+                self.assertTrue(authorization.same_person(by, 'tester'))
+                doc = record()
+                doc['extra_approvals'][0]['by'] = by
+                self.assertIsNone(authorization.operation_problem(doc, 'documents', 'DELETE', NOW)[0])
+        self.assertFalse(authorization.same_person('security-lead', 'tester'))
+
+    def test_an_approval_given_after_the_run_starts_is_not_used(self):
+        doc = record()
+        doc['extra_approvals'][0]['at'] = '2026-11-05T10:00:00Z'
+        approval, problem = authorization.operation_problem(doc, 'documents', 'DELETE', NOW)
+        self.assertIsNone(approval)
+        self.assertIn('APR-001 is given at 2026-11-05T10:00:00Z, after the run starts', problem)
+
+
 if __name__ == '__main__':
     unittest.main()
