@@ -49,8 +49,11 @@ def read(path, digest, source_root, what='record'):
         # Not "no record yet": a new one would drop what people recorded in it (TK-REQ-004).
         raise RecordUnusable(f'{path} is referenced with digest {digest} but does not exist; restore the file')
     try:
-        actual = file_digest(path)
-        doc = json.loads(path.read_text(encoding='utf-8'))
+        # One read (#113): the bytes whose digest is checked are the bytes that are parsed. Reading the file a second
+        # time would let it be replaced in between, and the run would use content the digest never covered.
+        data = path.read_bytes()
+        actual = 'sha256:' + hashlib.sha256(data).hexdigest()
+        doc = json.loads(data.decode('utf-8'))
     except (OSError, ValueError) as e:
         raise RecordUnusable(f'{path} cannot be read: {e}') from e
     if actual != digest:
