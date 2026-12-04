@@ -2,8 +2,11 @@ name: env-tests
 
 # E1 environment tests (MAZ_ENV_TESTS=1): start a real Supabase stack and run the
 # toolkit's judgement logic against the samples (CODING_STANDARDS.md rule 12).
+# A commit runs once (#115): a push to main, or the pull request of a branch, not both. Two runs of the same
+# commit doubled the runner time and the anonymous image pulls that the registry limits (#107).
 on:
   push:
+    branches: [main]
     paths: ['toolkit/**', 'samples/**', '.github/workflows/env-tests.yml']
   pull_request:
     paths: ['toolkit/**', 'samples/**', '.github/workflows/env-tests.yml']
@@ -16,16 +19,20 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request makes the run of the older one moot; runs on main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   env-tests:
     # Same OS as the development machine, so a red run here is not a CI-only difference.
     runs-on: ubuntu-26.04
-    # Measured runs (total): 41276297711 2026-11-01 14m55s, 41276312841 2026-11-01 15m39s, 41339823662 2026-11-01 17m11s;
-    # 41395696689 2026-11-02 30m42s (first run with the S2 template self-acceptance, #39);
-    # 41569610979 2026-11-03 29m06s (before #43); 41574526227 2026-11-03 23m40s (self-acceptance shares the
-    # judgement runs' E1, #43).
-    # Limit = longest x 2 (30m42s x 2 = 61m24s, rounded up to whole minutes).
-    timeout-minutes: 62
+    # Measured runs (total): 41276297711 2026-11-01 14m55s, 41395696689 2026-11-02 30m42s (S2 template
+    # self-acceptance, #39); 46786411036 2026-12-02 47m07s, 46947192264 2026-12-02 52m00s,
+    # 47073763421 2026-12-03 53m27s (model review, secret scanning and protection cases; #13, #15, #19, #97).
+    # Limit = longest x 2 (53m27s x 2 = 106m54s, rounded up to whole minutes); re-measure when it grows.
+    timeout-minutes: 107
     steps:
       # Actions are pinned by commit, as the toolkit's own tools are pinned by digest (TK-SUP-002).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
@@ -71,3 +78,27 @@ jobs:
       - name: Show containers on failure
         if: failure()
         run: docker ps -a
+
+  # A red nightly run on main is seen by nobody unless it says so (#115): it opens an issue, or adds to the one
+  # still open. Only this job may write issues; it checks out nothing and runs no code of the repository.
+  report-nightly-failure:
+    needs: env-tests
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-26.04
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the nightly failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title='env-tests: nightly run on main failed'
+          body="The scheduled env-tests run on ${GITHUB_SHA} failed: ${RUN_URL}"
+          open=$(gh api "repos/${GITHUB_REPOSITORY}/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+                   --jq "map(select(.title == \"$title\"))[0].number // empty")
+          if [ -n "$open" ]; then
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${open}/comments" -f body="$body" > /dev/null
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues" -f title="$title" -f body="$body" > /dev/null
+          fi

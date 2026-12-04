@@ -1,15 +1,22 @@
 name: docs-check
 
+# A commit runs once (#115): a push to main, or the pull request of a branch, not both.
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
-    runs-on: ubuntu-latest
+    # The same runner as env-tests, so the two jobs cannot drift apart (#115).
+    runs-on: ubuntu-26.04
     steps:
       # Actions are pinned by commit, as the toolkit's own tools are pinned by digest (TK-SUP-002).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0

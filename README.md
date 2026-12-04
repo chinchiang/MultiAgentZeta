@@ -49,7 +49,7 @@ python3 -m venv .venv
 .venv/bin/python -I -m unittest discover -s toolkit/tests -t . -p test_scan.py
 ```
 
-環境測試會啟動真的 Supabase 堆疊，跑一輪約半小時。用專用腳本讓它脫離目前的工作階段執行；腳本自己使用 `.venv`，不必先啟用：
+環境測試會啟動真的 Supabase 堆疊，跑一輪約 45 到 55 分鐘。用專用腳本讓它脫離目前的工作階段執行；腳本自己使用 `.venv`，不必先啟用：
 
 ```sh
 export MAZ_SUPABASE_BIN="$(toolkit/tools/fetch-supabase-cli.sh)"   # 取得並驗證固定版本的 Supabase CLI
