@@ -4,6 +4,7 @@ Fast tests only.
 """
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -52,6 +53,27 @@ class ReadWrite(unittest.TestCase):
         with self.assertRaises(control.RecordUnusable) as cm:
             control.read(self.path, control.file_digest(self.path), self.source)
         self.assertIn('cannot be read', str(cm.exception))
+
+    def test_a_file_replaced_after_its_digest_was_checked_is_not_what_is_read(self):
+        # #113: the bytes whose digest is checked are the bytes that are parsed; there is no second read in which
+        # the file could be swapped for content the digest never covered.
+        digest = control.write(self.path, self.doc, self.source)
+        target, real_bytes, real_text, reads = self.path, Path.read_bytes, Path.read_text, []
+
+        def swap_after_first_read(read):
+            def wrapper(path, *args, **kwargs):
+                data = read(path, *args, **kwargs)
+                if Path(path) == target:
+                    reads.append(read.__name__)
+                    if len(reads) == 1:  # someone replaces the file right after the first read
+                        target.write_text('{"schema_version": "1", "note": "EVIL"}', encoding='utf-8')
+                return data
+            return wrapper
+        with unittest.mock.patch.object(Path, 'read_bytes', swap_after_first_read(real_bytes)), \
+                unittest.mock.patch.object(Path, 'read_text', swap_after_first_read(real_text)):
+            got = control.read(self.path, digest, self.source)
+        self.assertEqual(got, self.doc)
+        self.assertEqual(len(reads), 1)
 
 
 class UtcTime(unittest.TestCase):
