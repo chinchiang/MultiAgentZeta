@@ -69,36 +69,49 @@ class RustExtractTests(unittest.TestCase):
                 self.assertEqual(rs_out['unresolved'], py_out['unresolved'])
 
 
+def scripted_run(m, adapter, review=None):
+    """scan.run() on a scripted stack (toolkit/tests/scripted.py), never a real E1 one: the result must not depend on
+    whether the machine running the test has Docker (#108). review replaces model_review.review for the run."""
+    from unittest import mock
+    from toolkit import scan
+    from toolkit.tests import scripted
+    prepare, _ = scripted.prepare_with(scripted.World(attempt=(403, [])))
+    if review is None:
+        return scan.run(m, prepare=prepare, model=adapter).report
+    with mock.patch.object(model_review, 'review', review):
+        return scan.run(m, prepare=prepare, model=adapter).report
+
+
 class WiredPipelineGovernanceTests(unittest.TestCase):
     """End-to-end tests that scan.run() enforces routing, cost ledger, and RustScanner."""
 
     def test_scan_run_blocks_restricted_route_and_records_governance(self):
-        from toolkit import report, scan
+        from toolkit import report
         from toolkit.tests.test_scan import manifest
         from toolkit.tests.test_model_review_path import recorded
         m = manifest('vulnerable')
         m['data_context'] = 'unknown'
         adapter = adapters.Replay(recorded())
-        rep = scan.run(m, model=adapter).report
+        rep = scripted_run(m, adapter)
         self.assertEqual(report.validate(rep), [])
         self.assertEqual(adapter.requests, [])
         self.assertEqual(rep['model_review']['governance']['route']['allowed'], False)
         self.assertTrue(all(t['coverage'] == 'blocked' for t in rep['model_review']['tasks']))
 
     def test_scan_run_auto_uses_rust_scanner_and_records_cost_ledger(self):
-        from toolkit import report, scan
+        from toolkit import report
         from toolkit.tests.test_scan import manifest
         from toolkit.tests.test_model_review_path import recorded
         m = manifest('vulnerable')
         adapter = adapters.Replay(recorded())
-        rep = scan.run(m, model=adapter).report
+        rep = scripted_run(m, adapter)
         self.assertEqual(report.validate(rep), [])
         self.assertEqual(rep['model_review']['governance']['route']['allowed'], True)
         self.assertEqual(rep['model_review']['governance']['cost_ledger']['max_cost_usd'], 0.0)
         self.assertEqual(len(adapter.requests), 5)
 
     def test_partial_review_omitted_symbols_and_markdown_rendering(self):
-        from toolkit import report, scan
+        from toolkit import report
         from toolkit.tests.test_scan import manifest
         from toolkit.tests.test_model_review_path import recorded
         inv = sample_inventory()
@@ -121,14 +134,21 @@ class WiredPipelineGovernanceTests(unittest.TestCase):
         self.assertEqual(t['coverage'], 'partial')
         self.assertIn('oversized_policy', t['omitted_symbols'])
 
-        # Render full report markdown and verify partial review + omitted symbol appear
-        rep = scan.run(manifest('vulnerable'), model=adapters.Replay(recorded())).report
-        rep['model_review']['tasks'][0]['coverage'] = 'partial'
-        rep['model_review']['tasks'][0]['omitted_symbols'] = ['oversized_policy']
+        # The same through a whole run: a budget that holds the mandatory prefix and little else makes every task
+        # partial. The run itself then says it is partial (TK-MOD-006); the report is not edited by hand (#108).
+        def tight(*args, **kwargs):
+            kwargs['input_budget_limit'] = prefix_len + 300
+            return review(*args, **kwargs)
+        review = model_review.review
+        rep = scripted_run(manifest('vulnerable'), adapters.Replay(recorded()), review=tight)
         self.assertEqual(report.validate(rep), [])
+        self.assertEqual(rep['status'], 'partial')
+        documents = next(t for t in rep['model_review']['tasks'] if t['task_id'] == DOCUMENTS)
+        self.assertEqual(documents['coverage'], 'partial')
+        self.assertIn('tenant members read documents', documents['omitted_symbols'])
         md = report.render_markdown(rep)
         self.assertIn('部分審查', md)
-        self.assertIn('oversized_policy', md)
+        self.assertIn('tenant members read documents', md)
 
     def test_split_sub_slices_are_all_dispatched_and_merged(self):
         inv = sample_inventory()
