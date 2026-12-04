@@ -16,6 +16,8 @@ import threading
 import time
 from collections import deque
 
+from toolkit import transport
+
 USER = '65534:65534'  # nobody: no account of the host, no capability
 SOURCE, WORK = '/src', '/work'
 LIMIT_NAMES = ('cpus', 'memory_mb', 'pids', 'disk_mb', 'seconds')
@@ -68,7 +70,8 @@ def _flags(project_dir, name, limit):
 def _docker(args, timeout=60):
     """(exit code, output) of a short Docker command; (None, why) when it did not complete."""
     try:
-        r = subprocess.run(['docker', *args], capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(['docker', *args], capture_output=True, text=True, timeout=timeout,
+                           env=transport.child_env())
     except (subprocess.TimeoutExpired, OSError, UnicodeDecodeError) as e:
         return None, type(e).__name__
     return r.returncode, (r.stdout + r.stderr).strip()
@@ -79,7 +82,8 @@ def _bounded(argv, timeout):
     running at the timeout, and it is killed then. Only the last OUTPUT_KEPT bytes are held: the output is the
     build's, and a build may print without end."""
     try:
-        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             env=transport.child_env())
     except OSError as e:
         return 127, type(e).__name__
     kept = deque()

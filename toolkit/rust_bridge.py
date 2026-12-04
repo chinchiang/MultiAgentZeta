@@ -8,7 +8,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from toolkit import secrets_scan
+from toolkit import secrets_scan, transport
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -54,6 +54,7 @@ class RustScanner:
                 capture_output=True,
                 text=True,
                 timeout=limit,
+                env=transport.child_env(),  # no credential of this process reaches the child (#112)
             )
         except subprocess.TimeoutExpired:
             raise secrets_scan.ScanFailed(f'the secret scan took longer than {limit:g} seconds') from None
@@ -86,7 +87,8 @@ def run_extract(project_dir, *, binary=None, timeout=30.0):
     bin_path = Path(binary) if binary is not None else find_binary('maz-extract')
     if bin_path is None or not bin_path.is_file():
         raise FileNotFoundError('maz-extract binary not built; run `cargo build --manifest-path rust/Cargo.toml`')
-    proc = subprocess.run([str(bin_path), str(project_dir)], capture_output=True, text=True, timeout=timeout, check=True)
+    proc = subprocess.run([str(bin_path), str(project_dir)], capture_output=True, text=True, timeout=timeout, check=True,
+                          env=transport.child_env())
     return json.loads(proc.stdout)
 
 
@@ -101,6 +103,7 @@ class RelayProcess:
             [str(bin_path), '--listen', listen_addr, '--upstream', upstream_addr],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
+            env=transport.child_env(),
         )
 
     def close(self):
