@@ -311,7 +311,8 @@ class Resuming(unittest.TestCase):
             {'test_id': 'R2', 'reason': 'unfinished in the earlier run: dispatched without a recorded result'},
             {'test_id': 'R3', 'reason': 'not dispatched in the earlier run'}])
         self.assertIn('依據：執行日誌（前次執行被強制中斷，沒有報告）', (self.work / 'second' / 'report.md').read_text(encoding='utf-8'))
-        self.assertEqual(self.cleared, [m['target']['project']])
+        # once after the forced stop, to see what was left of its stack (#118), and once before the resume
+        self.assertEqual(self.cleared, [m['target']['project']] * 2)
 
     def test_a_process_killed_while_writing_an_entry_leaves_that_case_without_a_result(self):
         m = three_reads()
@@ -485,6 +486,7 @@ class Resuming(unittest.TestCase):
         m = three_reads()
         per_case = self.requests_of_one_case(m)
         self.main(m, 'first', signals_at=(per_case + 1, 2))
+        self.cleared.clear()  # the forced stop's own check of what its stack left (#118)
         code, err, _, _ = self.main(m, 'first', resume='first')
         self.assertEqual(code, 2)
         self.assertIn('already holds journal.jsonl', err)

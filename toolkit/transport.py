@@ -102,9 +102,10 @@ def docker_exec(container, command, env=None, stdin=None, timeout=60):
 
     A value of env never appears among the arguments, which any process on the host can read: the command
     line names the variable only (`-e NAME`) and docker takes its value from this process's environment
-    (TK-IDN-005: the observer's password stays inside the control area)."""
+    (TK-IDN-005: the observer's password stays inside the control area). It runs in a session of its own, so a
+    Ctrl-C at the terminal reaches the toolkit and not the command (#118)."""
     flags = ['-i'] if stdin is not None else []
     for name in (env or {}):
         flags += ['-e', name]
     return subprocess.run(['docker', 'exec', *flags, container, *command], capture_output=True, text=True,
-                          timeout=timeout, input=stdin, env=child_env(env))
+                          timeout=timeout, input=stdin, env=child_env(env), start_new_session=True)
