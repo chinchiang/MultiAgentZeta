@@ -1,6 +1,6 @@
 ## Project documents
 
-Before editing `docs/toolkit/`, `GLOSSARY.md`, or `docs/adr/`, read `docs/toolkit/README.md`: document roles, shared version rule, `TK-` requirement format, per-revision checklist. Terms follow `GLOSSARY.md`.
+Before editing `docs/toolkit/`, `GLOSSARY.md`, or `docs/adr/`, read `docs/toolkit/README.md`: document roles, shared version rule, `TK-` requirement format, per-revision checklist. The version rule also covers `CODING_STANDARDS.md`, the agent instructions, `.github/workflows/` and `.githooks/`: a change to any of them needs a bump. Terms follow `GLOSSARY.md`.
 
 Before committing doc changes, run `python3 -I docs/toolkit/tools/build.py --check` and review the diff against `CODING_STANDARDS.md`. The pre-commit hook needs `git config core.hooksPath .githooks` once per clone.
 

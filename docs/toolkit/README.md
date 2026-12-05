@@ -28,7 +28,7 @@ v1.3.6 以前的單一文件 `docs/research/vibe-coding-multiagent-testing-toolk
 ## 版本規則
 
 - 四份文件共用一個版本號，寫在每份文件的檔頭。
-- 改動 `docs/toolkit/`（含本檔與 `tools/`）、`GLOSSARY.md`、`docs/adr/`、`CODING_STANDARDS.md` 或代理指示檔（`AGENTS.md`、`docs/agents/`、`.claude/agents/`）時，四份文件一起升版；沒改內容的文件只改檔頭版本號與修訂日期。`toolkit/` 與 `samples/` 的程式改動不升版。
+- 改動 `docs/toolkit/`（含本檔與 `tools/`）、`GLOSSARY.md`、`docs/adr/`、`CODING_STANDARDS.md` 、代理指示檔（`AGENTS.md`、`docs/agents/`、`.claude/agents/`）或 CI 與提交前檢查的設定（`.github/workflows/`、`.githooks/`）時，四份文件一起升版；沒改內容的文件只改檔頭版本號與修訂日期。`toolkit/`、`samples/` 與 `rust/` 的程式改動不升版。CI 與提交前檢查的設定定義檢查本身，和 `tools/` 的檢查工具一樣，改動要留修訂紀錄。
 - 結構性變更（拆分、重新分章）升第二位數；一般修訂升第三位數。
 - 修訂紀錄只記在 `review-log.md` 第 4 章，寫明改了哪幾份。
 
@@ -62,6 +62,8 @@ v1.3.6 以前的單一文件 `docs/research/vibe-coding-multiagent-testing-toolk
 - 引用：規格與其他文件（設計說明、審查處置紀錄、本檔、`GLOSSARY.md`、ADR、研究筆記）中的 `TK-` 引用都指向存在的條文；這些文件、`docs/agents/` 與 `toolkit/` 的程式和 schema 中的〈定義：〇〇〉引用，都有對應的「定義：〇〇」小節（`samples/` 不檢查）；[R] 參考資料在設計說明中只定義一次、編號從 1 連續，各文件引用的 [R] 都有定義。
 - 版本：四份文件的檔頭版本一致，且與規格第 0.4 節的版本句相同。
 - 換行：文件、工具、ADR、研究筆記、設定檔、根目錄的 `README.md`、`.claude/agents/*.md` 與 `toolkit/tools/*.sh` 都是 LF。repo 根目錄的 `.gitattributes`（`* text=auto eol=lf`）讓 Git 在 checkout 時也保持 LF。
+- Rust crate：每個 crate 的根檔（`rust/<crate>/src/main.rs` 或 `lib.rs`）宣告 `#![forbid(unsafe_code)]`（ADR-0003）。
+- 工作流程的 action：`.github/workflows/` 中每個 `uses:` 以 40 位提交雜湊固定（`TK-SUP-002`）；本倉庫內的 action（`./` 開頭）與容器映像（`docker://`）不在此限。
 - 產生結果：驗收群組表、附錄 A 與 `v0.1-scope.md` 與條文一致。
 
 `--check` 之外另有版本規則的檢查（`check_revision`）：一個提交若改動上方「版本規則」列的路徑，就必須升版，也就是共用版本號比上一代新，**而且** `review-log.md` 第 4 章有新版本的那一列；只改版本與日期的升版提交本身也通過。沒有上一代的根提交與合併提交不檢查，沒有其他例外，改一個錯字也要升版。失敗時結束碼為 2，列出提交、被改動的路徑與未變的版本，並提示 `build.py --bump` 與補修訂紀錄。路徑清單只寫在 `build.py` 的 `VERSIONED_PATHS`，測試確認它與上方版本規則那一句一致。兩種模式：
@@ -72,6 +74,6 @@ v1.3.6 以前的單一文件 `docs/research/vibe-coding-multiagent-testing-toolk
 兩道防線都執行「自動檢查」與上述版本規則的檢查：
 
 - **提交前 hook**：`.githooks/pre-commit`。每個複本執行一次 `git config core.hooksPath .githooks` 後啟用。還沒啟用時，`--check` 會在標準錯誤多印一行 `warning: core.hooksPath is not .githooks; …`（結束碼與標準輸出不變；持續整合與不是 git 複本的目錄不印），提醒這個複本的提交前檢查沒有在跑；工具不會替你啟用，那是複本的設定。hook 只執行 `build.py --check-staged`：工作目錄裡還沒暫存的修改不影響它，也不會被它當成已提交。`--check` 檢查的是工作目錄，不是暫存區，適合編輯時自己執行；提交的內容由 `--check-staged` 檢查。
-- **CI**：`.github/workflows/docs-check.yml`，在每次 push 與 PR 執行 `--check` 與 `--check-commits`（取完整歷史），並先跑工具本身的測試。直接推 `main` 時 CI 是事後警報；事前攔截靠 hook。
+- **CI**：`.github/workflows/docs-check.yml`，在推送到 `main` 與每個 PR 執行 `--check` 與 `--check-commits`（取完整歷史），並先跑工具本身的測試。直接推 `main` 時 CI 是事後警報；事前攔截靠 hook。
 
 工具本身的測試在 `tools/test_build.py`，用 `python3 -I -m unittest discover -s docs/toolkit/tools` 執行；修改 `build.py` 時依 `CODING_STANDARDS.md` 第 14 條補測試。
