@@ -477,7 +477,13 @@ def stopping():
     return _stopping[0] > 0
 
 
-def _run(cmd, timeout=900, stdin=None):
+COMMAND_SECONDS = 900  # how long one stack or docker command may take before the step is blocked
+# What a reset may take at most (#120): its `db reset` command is the long part, and it runs under this limit. A run
+# that has not seen a reset yet reckons with it; one that has reckons with the longest it saw.
+RESET_SECONDS = COMMAND_SECONDS
+
+
+def _run(cmd, timeout=COMMAND_SECONDS, stdin=None):
     """A command in a session of its own (#118): a Ctrl-C at the terminal reaches the toolkit, which decides
     what to do, and not the command, which would stop halfway."""
     try:

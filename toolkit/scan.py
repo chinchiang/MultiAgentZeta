@@ -154,6 +154,7 @@ class _RunState:
     clock: object = time.monotonic  # seconds; the run's time limit is measured with it
     started: float = 0.0  # clock() when the run began
     requests: int = 0  # actor requests and observer reads the run's cases made (執行限制 max_requests)
+    reset_seconds: list = field(default_factory=list)  # how long each reset after a case took (#120)
     self_validation: bool = False  # 〈定義：故障注入〉: only such a run takes tests with a fault
     # 〈定義：續跑〉 (TK-RUN-003): what the results of this run depend on, each case as a job, and the jobs sent
     relaxations: list = field(default_factory=list)  # 〈定義：第二人核准〉: each with its second approval
@@ -528,13 +529,24 @@ def _limit_reached(state, test):
     if used + need > limits['max_requests']:
         return (f'request limit: the case needs up to {need} requests and {used} of max_requests '
                 f'{limits["max_requests"]} are used')
-    elapsed, seconds = state.elapsed(), need * _timeout(test)
+    elapsed, requests_seconds, reset = state.elapsed(), need * _timeout(test), _reset_allowance(state, test)
+    seconds = requests_seconds + reset
     if elapsed >= limits['max_duration_seconds']:
         return _TimeUsedUp(f'time limit: max_duration_seconds {limits["max_duration_seconds"]} has passed')
     if elapsed + seconds > limits['max_duration_seconds']:
-        return (f'time limit: the case may take {seconds:g} s and {elapsed:.0f} s of max_duration_seconds '
+        what = (f'{requests_seconds:g} s for its requests and {reset:g} s for the reset after it' if reset
+                else f'{seconds:g} s')
+        return (f'time limit: the case may take {what} and {elapsed:.0f} s of max_duration_seconds '
                 f'{limits["max_duration_seconds"]} have passed')
     return None
+
+
+def _reset_allowance(state, test):
+    """Seconds the stack's reset after this case may take (#120, 〈定義：執行限制的執行〉 時間): a case that
+    writes is followed by one; the longest reset this run has seen, or the bound of the reset command before any."""
+    if _case_kind(test) != item_rule.DENIAL or not DENIAL_TEMPLATES[test['template_id']]['writes']:
+        return 0
+    return max(state.reset_seconds, default=e1.RESET_SECONDS)
 
 
 class _TimeUsedUp(str):
@@ -1545,7 +1557,9 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
                     journal.write('completed', test_id=test['test_id'], **job, execution=ex,
                                   finding=None if proven is None else {'proven': proven})
                 if denial and DENIAL_TEMPLATES[test['template_id']]['writes'] and not abort.requested:
+                    reset_began = state.clock()
                     reset = ops.reset()
+                    state.reset_seconds.append(max(0.0, state.clock() - reset_began))
                     if reset:
                         stopped = f'environment reset failed after {test["test_id"]}: {reset.reason}'
                         # TK-RUN-004 清理失敗: an abort by the system; TK-SBX-010 has the later cases blocked
