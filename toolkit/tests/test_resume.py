@@ -455,6 +455,20 @@ class Resuming(unittest.TestCase):
                 self.not_started(m, 'does not match its seal')
                 path.write_bytes(kept)
 
+    def test_a_seal_that_covers_nothing_or_is_not_a_seal_refuses_the_resume_and_does_not_raise(self):
+        # #122: the seal does not decide what it covers, and a seal of the wrong shape is a refusal, not a crash
+        m = three_reads()
+        self.main(m, 'first')
+        seal = self.work / 'first' / 'seal.json'
+        kept = seal.read_bytes()
+        os.chmod(seal, 0o644)
+        for name, text in (('empty list', json.dumps({'files': {}})), ('a list', json.dumps({'files': []})),
+                           ('null', json.dumps({'files': None})), ('not json', 'x')):
+            with self.subTest(name):
+                seal.write_text(text, encoding='utf-8')
+                self.not_started(m, 'does not match its seal')
+        seal.write_bytes(kept)
+
     def test_a_run_blocked_before_its_tests_has_nothing_to_resume(self):
         m = three_reads()
         blocked = {k: v for k, v in m.items() if k != 'limits'}

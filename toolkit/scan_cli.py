@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import signal
 import socket
 from pathlib import Path
@@ -26,18 +27,34 @@ def _seal(directory):
         (directory / name).chmod(0o444)
 
 
+SEAL_DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
+
+
 def seal_problems(directory):
-    """What no longer matches the seal of a report directory: a missing seal, a missing file, changed bytes."""
+    """What no longer matches the seal of a report directory (#122): a missing or malformed seal, a file the seal
+    must cover and does not (the report's two files, and the run journal when the directory has one), a missing
+    file, changed bytes. The seal does not decide what it covers: an empty list is a seal that covers nothing."""
     directory = Path(directory)
     try:
-        sealed = json.loads((directory / SEAL).read_text(encoding='utf-8'))['files']
-    except (OSError, ValueError, KeyError, TypeError):
+        seal = json.loads((directory / SEAL).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
         return [f'{SEAL} is missing or unreadable']
+    sealed = seal.get('files') if isinstance(seal, dict) else None
+    if not isinstance(sealed, dict):
+        return [f'{SEAL} is not a seal: it has no list of the files it covers']
     problems = []
+    required = [REPORT_JSON, REPORT_MARKDOWN] + ([run_journal.FILE] if (directory / run_journal.FILE).exists() else [])
+    problems += [f'{SEAL} does not cover {name}' for name in required if name not in sealed]
     for name, digest in sealed.items():
+        if Path(name).name != name or name in ('', '.', '..'):
+            problems.append(f'{SEAL} names {name!r}, which is not a file of this directory')
+            continue
+        if not isinstance(digest, str) or not SEAL_DIGEST.fullmatch(digest):
+            problems.append(f'{SEAL} gives {name} no digest of the form sha256 and 64 hexadecimal digits')
+            continue
         try:
             actual = 'sha256:' + hashlib.sha256((directory / name).read_bytes()).hexdigest()
-        except OSError:
+        except (OSError, ValueError):
             problems.append(f'{name} is missing')
             continue
         if actual != digest:

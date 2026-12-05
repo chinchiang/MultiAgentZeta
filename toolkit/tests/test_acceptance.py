@@ -2,6 +2,7 @@
 TK-SUP-002), through toolkit.acceptance's interface. Fast tests use reports of runs against a scripted stack;
 the environment test evaluates real runs of every sample version."""
 import copy
+import hashlib
 import io
 import json
 import os
@@ -402,6 +403,36 @@ class CommandLine(unittest.TestCase):
         (directory / 'report.json').write_text((directory / 'report.json').read_text(encoding='utf-8').replace('"passed"', '"failed"'),
                                               encoding='utf-8')
         self.not_started(truth(fixed=('control', {'R1': 'passed'})), [('fixed', directory)], 'does not match its seal')
+
+    def test_a_seal_that_covers_nothing_is_refused(self):
+        # #122: an empty list of files is not a seal of the report, whatever the report now says
+        directory = self.scanned('fixed', scripted.World(attempt=DENIED), 'R1')
+        os.chmod(directory / 'seal.json', 0o644)
+        os.chmod(directory / 'report.json', 0o644)
+        (directory / 'report.json').write_text('{"rewritten": true}', encoding='utf-8')
+        (directory / 'seal.json').write_text(json.dumps({'sealed_at': '2026-12-05T00:00:00Z', 'files': {}}), encoding='utf-8')
+        self.not_started(truth(fixed=('control', {'R1': 'passed'})), [('fixed', directory)], 'does not cover report.json')
+
+    def test_a_report_whose_evidence_was_changed_before_it_was_sealed_counts_for_nothing(self):
+        # #123: the seal cannot notice it (it was made over the changed report); the evidence digests can
+        directory = self.scanned('fixed', scripted.World(attempt=DENIED), 'R1')
+        path = directory / 'report.json'
+        doc = json.loads(path.read_text(encoding='utf-8'))
+        doc['execution_records'][0]['evidence'][0]['identity_ref'] = 'someone-else'
+        for name in ('report.json', 'seal.json'):
+            os.chmod(directory / name, 0o644)
+        path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        seal = json.loads((directory / 'seal.json').read_text(encoding='utf-8'))
+        seal['files']['report.json'] = 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()
+        (directory / 'seal.json').write_text(json.dumps(seal), encoding='utf-8')
+        code, out, err = self.main(truth(fixed=('control', {'R1': 'passed'})), [('fixed', directory)])
+        self.assertEqual(err, '')
+        record = json.loads((self.work / 'acceptance' / 'acceptance.json').read_text(encoding='utf-8'))
+        self.assertNotEqual(code, 0)
+        self.assertEqual(record['result'], 'not_passed')
+        problem = record['set']['runs'][0]['problem']
+        self.assertIn('the report of this run is not valid', problem)
+        self.assertIn('does not match its digest', problem)
 
     def test_inputs_that_cannot_be_used_start_nothing(self):
         good = truth(fixed=('control', {'R1': 'passed'}))
