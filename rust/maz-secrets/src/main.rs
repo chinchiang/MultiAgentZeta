@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
-//! Linear-time secret scanner and masker (TK-SEC-001..005, ADR-0003).
+//! Secret scanner and masker (TK-SEC-001..005, ADR-0003).
 //!
-//! Zero external crates, zero `unsafe`, O(n) scanning (ReDoS-proof).
+//! Zero external crates, zero `unsafe`, no backtracking regular expressions. Not linear in the input: a
+//! `-----BEGIN ... PRIVATE KEY-----` without its end is searched for to the end of the input each time, so
+//! many of them cost quadratic time (measured, ADR-0003 revision v1.4.96). The caller's timeout bounds it.
 //! Protocol (stdin -> stdout, single JSON object):
 //!   Input:  {"op": "scan" | "mask", "salt_hex": "<hex>", "text": "<string>"}
 //!   Output: {"rule_version": "maz-secrets-rules-v1", "masked": "<string>", "hits": [...]}
