@@ -342,6 +342,66 @@ class CommandLine(unittest.TestCase):
         (self.out / 'report.json').unlink()
         self.assertIn('report.json is missing', scan.seal_problems(self.out))
 
+    def sealed_dir(self):
+        """The output directory of a run, with its files writable so that a test can change the seal."""
+        import os
+        m, world = passing_read()
+        self.assertEqual(self.run_main(m, world)[0], 0)
+        for name in ('report.json', 'report.md', 'seal.json', 'journal.jsonl'):
+            os.chmod(self.out / name, 0o644)
+        return self.out
+
+    def write_seal(self, files, **more):
+        (self.out / 'seal.json').write_text(json.dumps({'sealed_at': '2026-12-05T00:00:00Z', 'files': files, **more}),
+                                            encoding='utf-8')
+
+    def test_a_seal_covers_what_it_must_not_what_it_lists(self):
+        # #122: a seal that lists nothing, or not the report, covers nothing and is not a seal of this report
+        self.sealed_dir()
+        kept = json.loads((self.out / 'seal.json').read_text(encoding='utf-8'))['files']
+        (self.out / 'report.json').write_text('{"tampered": true}', encoding='utf-8')
+        for name, files, expect in (
+                ('nothing listed', {}, ['seal.json does not cover report.json', 'seal.json does not cover report.md',
+                                         'seal.json does not cover journal.jsonl']),
+                ('no report', {k: v for k, v in kept.items() if k != 'report.json'}, ['seal.json does not cover report.json']),
+                ('no markdown', {k: v for k, v in kept.items() if k != 'report.md'},
+                 ['seal.json does not cover report.md', 'report.json was changed after it was sealed']),
+                ('no journal', {k: v for k, v in kept.items() if k != 'journal.jsonl'},
+                 ['seal.json does not cover journal.jsonl', 'report.json was changed after it was sealed'])):
+            with self.subTest(name):
+                self.write_seal(files)
+                self.assertEqual(sorted(scan.seal_problems(self.out)), sorted(expect))
+
+    def test_a_seal_of_the_wrong_shape_is_a_problem_and_not_an_exception(self):
+        self.sealed_dir()
+        for name, text in (('files is a list', json.dumps({'files': []})), ('files is null', json.dumps({'files': None})),
+                           ('no files', '{}'), ('not an object', '[]'), ('a string', '"seal"'), ('not json', 'seal'),
+                           ('empty', '')):
+            with self.subTest(name):
+                (self.out / 'seal.json').write_text(text, encoding='utf-8')
+                problems = scan.seal_problems(self.out)
+                self.assertTrue(problems and all('seal.json' in x for x in problems), problems)
+
+    def test_a_digest_that_is_no_sha256_and_a_name_outside_the_directory_are_problems(self):
+        self.sealed_dir()
+        kept = json.loads((self.out / 'seal.json').read_text(encoding='utf-8'))['files']
+        for name, change, expect in (
+                ('a short digest', {'report.json': 'sha256:abc'}, 'gives report.json no digest'),
+                ('a number', {'report.md': 5}, 'gives report.md no digest'),
+                ('null', {'journal.jsonl': None}, 'gives journal.jsonl no digest'),
+                ('upper case', {'report.json': kept['report.json'].upper().replace('SHA256', 'sha256')}, 'gives report.json no digest'),
+                ('a path out of the directory', {'../elsewhere.json': kept['report.json']}, "names '../elsewhere.json'"),
+                ('an absolute path', {'/etc/hostname': kept['report.json']}, "names '/etc/hostname'")):
+            with self.subTest(name):
+                self.write_seal({**kept, **change})
+                self.assertTrue(any(expect in x for x in scan.seal_problems(self.out)), scan.seal_problems(self.out))
+
+    def test_a_seal_that_covers_everything_and_matches_has_no_problem(self):
+        self.sealed_dir()
+        self.assertEqual(scan.seal_problems(self.out), [])
+        (self.out / 'journal.jsonl').unlink()  # a seal that lists more than the directory needs is not a problem
+        self.assertEqual(scan.seal_problems(self.out), ['journal.jsonl is missing'])
+
     def test_a_directory_without_a_seal_is_not_taken_for_sealed(self):
         self.out.mkdir()
         self.assertEqual(scan.seal_problems(self.out), ['seal.json is missing or unreadable'])

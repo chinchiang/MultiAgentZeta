@@ -801,7 +801,9 @@ class ApiKeyFormats(unittest.TestCase):
         for fmt in ('anon-jwt', 'publishable'):
             with self.subTest(format=fmt):
                 doc = valid_report()
-                self.actor_evidence(doc)['api_key_format'] = fmt
+                ev = self.actor_evidence(doc)
+                ev['api_key_format'] = fmt
+                ev['digest'] = report.evidence_digest(ev)  # a report the toolkit wrote has the digest of its content
                 self.assertEqual(report.validate(doc), [])
 
     def test_unknown_key_format_is_rejected(self):
@@ -1221,6 +1223,52 @@ class EvidenceReferences(unittest.TestCase):
         self.assertEqual(report.changed_evidence(doc), ['renamed'])
         ev['digest'] = report.evidence_digest(ev)  # it says the bytes are these, not that they are true
         self.assertEqual(report.changed_evidence(doc), [])
+
+    # --- the validation compares content and digest (#123) ---------------------------------------------------
+
+    def test_evidence_changed_after_its_digest_was_made_makes_the_report_invalid_and_names_it(self):
+        doc = valid_report()
+        self.assertEqual(report.validate(doc), [])
+        ev = self.first(doc)
+        ev['identity_ref'] = 'someone-else'  # the digest is kept
+        problems = report.validate(doc)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f'execution_records/0: evidence {ev["id"]!r} does not match its digest', problems[0])
+
+    def test_a_digest_that_was_changed_or_is_not_a_sha256_makes_the_report_invalid(self):
+        for name, digest in (('another digest', 'sha256:' + '0' * 64), ('too short', 'sha256:abc'),
+                             ('upper case', 'sha256:' + 'A' * 64), ('md5', 'md5:' + '0' * 32), ('empty', ''),
+                             ('a digest with text after it', report.evidence_digest({}) + ' ')):
+            with self.subTest(name):
+                doc = valid_report()
+                self.first(doc)['digest'] = digest
+                self.assertTrue(any('does not match its digest' in p for p in report.validate(doc)), report.validate(doc))
+
+    def test_a_digest_that_is_not_text_does_not_stop_the_validation(self):
+        for digest in (None, 5, ['sha256:' + '0' * 64], {'a': 1}):
+            with self.subTest(digest=digest):
+                doc = valid_report()
+                self.first(doc)['digest'] = digest
+                self.assertNotEqual(report.validate(doc), [])
+                self.assertIn(self.first(doc)['id'], report.changed_evidence(doc))
+
+    def test_evidence_that_cannot_be_put_into_a_digest_is_a_change_not_a_crash(self):
+        doc = valid_report()
+        self.first(doc)['response'] = {1: 'a', 'b': 2}  # keys that cannot be sorted together
+        self.assertTrue(any('does not match its digest' in p for p in report.validate(doc)))
+
+    def test_every_piece_of_evidence_is_looked_at_and_each_one_is_named(self):
+        doc = valid_report()
+        evidence = [ev for e in doc['execution_records'] for ev in e['evidence']]
+        self.assertGreater(len(evidence), 1)
+        for ev in evidence:
+            ev['identity_ref'] = 'changed'
+        problems = [p for p in report.validate(doc) if 'does not match its digest' in p]
+        self.assertEqual(len(problems), len(evidence))
+
+    def test_a_report_the_toolkit_wrote_still_validates(self):
+        for name in ('report-valid', 'report-partial-fault'):
+            self.assertEqual(report.validate(fixture(name)), [], name)
 
 
 class EnvironmentBuildMeasure(unittest.TestCase):
@@ -1762,7 +1810,9 @@ class ObservationPoints(unittest.TestCase):
         for point in ('before', 'after', 'after_background'):  # 執行前、執行後、背景工作完成後
             with self.subTest(point=point):
                 doc = valid_report()
-                self.observer_evidence(doc)['point'] = point
+                ev = self.observer_evidence(doc)
+                ev['point'] = point
+                ev['digest'] = report.evidence_digest(ev)
                 self.assertEqual(report.validate(doc), [])
 
     def test_unknown_observation_point_is_rejected(self):

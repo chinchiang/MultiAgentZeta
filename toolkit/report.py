@@ -81,6 +81,7 @@ EVIDENCE_TYPES = {'actor': 'request_response', 'observer': 'observation'}  # by 
 EVIDENCE_SOURCES = {'actor': "the application's API, as the identity named", 'observer': 'the database, as the read-only observer role'}
 EVIDENCE_ACCESS = 'restricted'  # evidence may hold test data and paths: it is not for general distribution
 REFERENCE_FIELDS = ('digest', 'type', 'captured_at', 'source', 'access_level')
+DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 
 
 def evidence_digest(evidence):
@@ -99,10 +100,31 @@ def evidence_reference(evidence, captured_at):
     return {**ref, 'digest': evidence_digest(ref)}
 
 
+def _digest_matches(evidence):
+    """Whether the evidence still has the content its digest was made over. A digest that is not
+    sha256:<64 hex>, or content that cannot be put into a digest at all, does not match."""
+    digest = evidence.get('digest')
+    if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+        return False
+    try:
+        return digest == evidence_digest(evidence)
+    except (TypeError, ValueError, RecursionError):
+        return False
+
+
 def changed_evidence(doc):
     """The ids of the evidence whose content no longer matches its digest (TK-DAT-009)."""
     return [ev.get('id') for e in _list(doc, 'execution_records') if isinstance(e, dict)
-            for ev in e.get('evidence') or [] if isinstance(ev, dict) and ev.get('digest') != evidence_digest(ev)]
+            for ev in _list(e, 'evidence') if isinstance(ev, dict) and not _digest_matches(ev)]
+
+
+def _evidence_digest_problems(doc):
+    """〈定義：測試結果〉 證據參照 (TK-DAT-009, #123): evidence whose content is not what its digest was made over
+    makes the report invalid. It notices changed bytes; it does not show where the evidence came from."""
+    return [f'execution_records/{i}: evidence {ev.get("id")!r} does not match its digest; its content was changed '
+            f'after the digest was made, or the digest is not sha256 and 64 hexadecimal digits'
+            for i, e in enumerate(_list(doc, 'execution_records')) if isinstance(e, dict)
+            for ev in _list(e, 'evidence') if isinstance(ev, dict) and not _digest_matches(ev)]
 
 
 def _texts(value):
@@ -786,7 +808,7 @@ def _requirement_problems(doc):
 
 def validate(doc):
     """Problems with a report, as human-readable strings; [] means valid."""
-    return _schema_problems(doc) + _cross_record_problems(doc)
+    return _schema_problems(doc) + _cross_record_problems(doc) + _evidence_digest_problems(doc)
 
 
 
