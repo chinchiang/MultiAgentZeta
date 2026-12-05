@@ -195,7 +195,7 @@ class WiredPipelineGovernanceTests(unittest.TestCase):
                 ledger = budget.CostLedger(0)
                 reserve = ledger.reserve
                 def only_one(job, cost, **kwargs):
-                    if job.endswith(f'part{allowed_index + 1}'):
+                    if job.startswith('probe:') or job.endswith(f'part{allowed_index + 1}'):  # the probe, then one part
                         return reserve(job, cost, **kwargs)
                     return False, 'budget exhausted'
                 with mock.patch.object(ledger, 'reserve', side_effect=only_one):

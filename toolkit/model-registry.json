@@ -40,7 +40,7 @@
       },
       "provider_origin": "local-test-double",
       "supports_per_call_cap": true,
-      "capability_verified_at": "2099-01-01T00:00:00Z"
+      "capability_verified_at": null
     },
     {
       "id": "gemini-flash",
