@@ -64,6 +64,20 @@ class GeminiAdapterMappingTests(unittest.TestCase):
         with mock.patch('urllib.request.urlopen', side_effect=TimeoutError):
             self.assertEqual(adapter.review(req).outcome, 'timeout')
 
+    def test_a_connection_that_ends_mid_response_is_a_truncated_answer_not_an_exception(self):
+        # TK-MOD-006 (#129): http.client.IncompleteRead is no OSError
+        import http.client
+        adapter = adapters.GeminiAdapter(api_key='fake-key')
+        req = {'prompt': 'p', 'checklist': [], 'slice': {}, 'output_format': {}, 'max_output_tokens': 32}
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b'{"cand')
+        with mock.patch('urllib.request.urlopen', return_value=response):
+            answer = adapter.review(req)
+        self.assertEqual((answer.outcome, answer.dispatched, answer.usage), ('truncated', True, None))
+        for error in (http.client.RemoteDisconnected('closed'), http.client.BadStatusLine('x')):
+            with mock.patch('urllib.request.urlopen', side_effect=error):
+                self.assertEqual(adapter.review(req).outcome, 'unavailable')
+
     @unittest.skipUnless(os.environ.get('MAZ_LIVE_MODEL_TESTS') == '1' and os.environ.get('GEMINI_API_KEY'),
                          'live provider integration tests require MAZ_LIVE_MODEL_TESTS=1 and GEMINI_API_KEY (#21)')
     def test_live_gemini_review_smoke(self):
@@ -78,6 +92,156 @@ class GeminiAdapterMappingTests(unittest.TestCase):
         self.assertEqual(t['outcome'], 'answered', t['detail'])
         self.assertEqual(t['coverage'], 'full')
         self.assertTrue(t['item_states'])
+
+
+def provider_reply(text='{"ok": true}', usage=None, finish='STOP'):
+    """A generateContent response body, as bytes behind a context manager, as urlopen gives it."""
+    body = {'candidates': [{'content': {'parts': [{'text': text}]}, 'finishReason': finish}],
+            'usageMetadata': usage if usage is not None else {'promptTokenCount': 20, 'candidatesTokenCount': 5,
+                                                              'totalTokenCount': 25}}
+    return io.BytesIO(json.dumps(body).encode())
+
+
+def http_error(code, body=b''):
+    return urllib.error.HTTPError('u', code, 'x', {}, io.BytesIO(body))
+
+
+class TheCapabilityProbe(unittest.TestCase):
+    """TK-MOD-011, 〈定義：模型審查的最小路徑〉 執行前能力檢查 (#129): one minimal structured-output request that
+    holds nothing of the project; account, model and structured output are answered apart."""
+
+    def probe(self, reply, key='fake-key'):
+        adapter = adapters.GeminiAdapter(api_key=key)
+        with mock.patch('urllib.request.urlopen', side_effect=[reply]) as sent:  # an exception is raised, else returned
+            return adapter.probe(), sent
+
+    def test_the_probe_is_a_fixed_request_with_nothing_of_the_project_and_no_tool(self):
+        got, sent = self.probe(provider_reply())
+        request = sent.call_args[0][0]
+        payload = json.loads(request.data)
+        self.assertEqual(payload, adapters.GeminiAdapter.PROBE_PAYLOAD)  # the same bytes whatever is under test
+        self.assertEqual(set(payload), {'contents', 'generationConfig'})  # no tools, no tool config (TK-MOD-008)
+        self.assertEqual(payload['generationConfig']['responseMimeType'], 'application/json')
+        self.assertIn('responseJsonSchema', payload['generationConfig'])
+        self.assertEqual(request.get_header('X-goog-api-key'), 'fake-key')
+        self.assertNotIn('fake-key', request.full_url)
+
+    def test_an_answer_in_the_asked_format_says_yes_to_all_three_and_reports_its_usage(self):
+        got, _ = self.probe(provider_reply())
+        self.assertEqual(got, {'account_available': True, 'model_exists': True, 'structured_output': True,
+                               'usage': (20, 0, 5)})
+
+    def test_an_answer_that_is_not_the_asked_format_says_no_to_structured_output_only(self):
+        for text in ('ok', '[true]', '"ok"'):
+            with self.subTest(text=text):
+                got, _ = self.probe(provider_reply(text))
+                self.assertEqual((got['account_available'], got['model_exists'], got['structured_output']), (True, True, False))
+
+    def test_how_a_refusal_of_the_provider_is_read(self):
+        for name, error, expect in (
+                ('unauthorized', http_error(401), {'account_available': False}),
+                ('forbidden', http_error(403), {'account_available': False}),
+                ('key not valid', http_error(400, b'{"error": {"details": [{"reason": "API_KEY_INVALID"}]}}'),
+                 {'account_available': False}),
+                ('no such model', http_error(404), {'model_exists': False}),
+                ('request refused', http_error(400, b'{"error": {"message": "Unknown name responseJsonSchema"}}'),
+                 {'structured_output': False})):
+            with self.subTest(name):
+                got, _ = self.probe(error)
+                unknown = {'account_available': None, 'model_exists': None, 'structured_output': None, 'usage': None}
+                self.assertEqual(got, {**unknown, **expect})
+
+    def test_an_answer_that_settles_nothing_is_undetermined(self):
+        import http.client
+        broken = mock.MagicMock()
+        broken.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b'{')
+        for name, reply in (('rate limited', http_error(429)), ('server error', http_error(500)), ('timeout', TimeoutError()),
+                            ('no route', urllib.error.URLError('down')), ('cut off', broken),
+                            ('not json', io.BytesIO(b'<html>')), ('no content', provider_reply('')),
+                            ('stopped at the limit', provider_reply('{"ok"', finish='MAX_TOKENS')),
+                            ('refused', provider_reply(finish='SAFETY'))):
+            with self.subTest(name):
+                with self.assertRaises(adapters.ProbeUndetermined):
+                    self.probe(reply)
+
+    def test_without_a_key_nothing_is_sent_and_the_account_is_not_available(self):
+        got, sent = self.probe(None, key='')
+        self.assertEqual((got['account_available'], got['usage'], sent.call_count), (False, (0, 0, 0), 0))
+
+    def test_the_bounds_cover_the_probe_as_it_is_sent(self):
+        adapter = adapters.GeminiAdapter(api_key='k')
+        inputs, outputs = adapter.probe_bounds()
+        self.assertEqual(inputs, len(json.dumps(adapter.PROBE_PAYLOAD).encode()))
+        self.assertEqual(outputs, adapter.PROBE_PAYLOAD['generationConfig']['maxOutputTokens'])
+
+    def test_recorded_responses_are_probed_without_a_request_or_a_cost(self):
+        replay = adapters.Replay({})
+        self.assertEqual(replay.probe(), {'account_available': True, 'model_exists': True, 'structured_output': True,
+                                          'usage': (0, 0, 0)})
+        self.assertEqual(replay.probe_bounds(), (0, 0))
+
+
+class AReviewProbesBeforeItDispatches(unittest.TestCase):
+    """#129: with no valid cached verification the review probes first; only three yeses let a task out."""
+
+    def review(self, replies, **options):
+        inv = sample_inventory()
+        inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
+        adapter = adapters.GeminiAdapter(api_key='fake-key')
+        ledger = options.pop('ledger', budget.CostLedger(100))
+        options.setdefault('allowlist', {'providers': ['google-gemini']})
+        with mock.patch('urllib.request.urlopen', side_effect=replies) as sent:
+            rec = model_review.review(inv, files(), REQUIREMENTS, adapter, scanner=secrets_scan.Scanner('salt-0123456789abcdef'),
+                                      data_context='public_approved_sample', ledger=ledger, **options)
+        return rec, [json.loads(c[0][0].data) for c in sent.call_args_list], ledger
+
+    def test_the_probe_goes_first_and_the_task_follows_it(self):
+        answer = provider_reply(json.dumps(output()), usage={'promptTokenCount': 900, 'candidatesTokenCount': 50,
+                                                              'totalTokenCount': 950})
+        rec, sent, ledger = self.review([provider_reply(), answer])
+        self.assertEqual(sent[0], adapters.GeminiAdapter.PROBE_PAYLOAD)
+        self.assertEqual(len(sent), 2)
+        self.assertNotEqual(sent[1], adapters.GeminiAdapter.PROBE_PAYLOAD)
+        task = rec['tasks'][0]
+        self.assertEqual((task['outcome'], task['coverage']), ('answered', 'full'), task['detail'])
+        check = rec['governance']['registry_check']
+        self.assertEqual((check['verification'], check['probed']), ('missing', True))
+        self.assertGreater(check['probe_reserved_usd'], 0)
+        after = ledger.snapshot()
+        self.assertAlmostEqual(after['spent_usd'], (20 * 0.5 + 5 * 3 + 900 * 0.5 + 50 * 3) / 1_000_000)
+        self.assertEqual((after['reserved_usd'], after['uncertain_usd']), (0.0, 0.0))
+
+    def test_a_probe_that_says_no_or_settles_nothing_lets_no_task_out(self):
+        for name, reply, said in (('account', http_error(403), 'the account cannot be used'),
+                                  ('model', http_error(404), 'the model does not exist'),
+                                  ('structured output', http_error(400), 'structured output is not supported'),
+                                  ('rate limited', http_error(429), 'capability probe failed: ProbeUndetermined: HTTP 429')):
+            with self.subTest(name):
+                rec, sent, ledger = self.review([reply])
+                self.assertEqual(sent, [adapters.GeminiAdapter.PROBE_PAYLOAD])  # the probe and nothing after it
+                task = rec['tasks'][0]
+                self.assertEqual((task['outcome'], task['coverage'], task['secrets']['sent']), ('unavailable', 'blocked', False))
+                self.assertIn('model capability check failed', task['detail'])
+                self.assertIn(said, task['detail'])
+                self.assertGreater(ledger.snapshot()['uncertain_usd'], 0)  # what the refused probe cost is not known
+
+    def test_no_probe_goes_to_a_provider_the_run_may_not_send_to_or_cannot_pay(self):
+        for name, options, said in (('not on the allowlist', {'allowlist': {'providers': []}}, 'route blocked'),
+                                    ('no allowlist', {'allowlist': None}, 'route blocked'),
+                                    ('no budget for the probe', {'ledger': budget.CostLedger(0)}, 'cannot reserve probe budget')):
+            with self.subTest(name):
+                rec, sent, _ = self.review([], **options)
+                self.assertEqual(sent, [])
+                self.assertIn(said, rec['tasks'][0]['detail'])
+
+    def test_a_response_cut_off_mid_stream_is_the_tasks_outcome_and_the_review_ends_with_a_record(self):
+        import http.client
+        broken = mock.MagicMock()
+        broken.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b'{"candidates": [')
+        rec, sent, ledger = self.review([provider_reply(), broken])
+        task = rec['tasks'][0]
+        self.assertEqual((task['outcome'], task['coverage'], task['secrets']['sent']), ('truncated', 'blocked', True))
+        self.assertGreater(ledger.snapshot()['uncertain_usd'], 0)  # sent, and what it cost is not known
 
 
 if __name__ == '__main__':

@@ -3,6 +3,11 @@
 Interface of an adapter:
   adapter_id, family         what it is and which model family it speaks to
   review(request) -> Answer  the model's answer to one review task
+  probe() -> dict            〈定義：模型審查的最小路徑〉 執行前能力檢查 (TK-MOD-011): whether the account can be
+                             used, the model exists and structured output is supported, each True, False or None
+                             (not learned), and 'usage' as review() reports it, or None; ProbeUndetermined when
+                             the provider gave no clear answer
+  probe_bounds() -> (input tokens, output tokens)   the most a probe can use, for the reservation before it
 
 An Answer is either the final content of the response, as text, or the reason there is none. The adapter takes
 the final content out of the provider's response by the type of the response; what the text means is checked
@@ -11,6 +16,7 @@ afterwards against the toolkit's own format, which no adapter relaxes (TK-MOD-00
 Replay supplies recorded responses for tests. GeminiAdapter sends a bounded structured-output request.
 """
 from dataclasses import dataclass, replace
+import http.client
 import json
 import os
 import urllib.error
@@ -18,6 +24,11 @@ import urllib.request
 
 # TK-MOD-006: what a worker can come back with besides an answer. None of them is "nothing found".
 FAILURES = ('refusal', 'empty', 'truncated', 'rate_limited', 'timeout', 'unavailable', 'format_error')
+
+
+class ProbeUndetermined(Exception):
+    """The capability probe got no clear answer (rate limit, timeout, server error, no final content): nothing is
+    learned from it, and a model that could not be checked is not dispatched to (TK-MOD-011)."""
 
 
 @dataclass(frozen=True)
@@ -76,6 +87,13 @@ class Replay:
         self.responses = dict(responses)
         self.requests = []
 
+    def probe(self):
+        """Recorded responses need no account and no model: nothing is sent and nothing is spent."""
+        return {'account_available': True, 'model_exists': True, 'structured_output': True, 'usage': (0, 0, 0)}
+
+    def probe_bounds(self):
+        return 0, 0
+
     def review(self, request):
         self.requests.append(request)
         if request['task']['id'] not in self.responses:
@@ -114,6 +132,63 @@ class GeminiAdapter:
                 'responseJsonSchema': request['output_format'],
             },
         }
+
+    # TK-MOD-011: the probe holds nothing of the project under test. The output bound leaves room for a model
+    # that thinks before it answers; the reservation before the probe is made from these bounds.
+    PROBE_MAX_OUTPUT = 1024
+    PROBE_PAYLOAD = {
+        'contents': [{'role': 'user', 'parts': [{'text': 'Reply with the JSON object {"ok": true}.'}]}],
+        'generationConfig': {
+            'maxOutputTokens': PROBE_MAX_OUTPUT,
+            'responseMimeType': 'application/json',
+            'responseJsonSchema': {'type': 'object', 'properties': {'ok': {'type': 'boolean'}}, 'required': ['ok']},
+        },
+    }
+
+    def probe_bounds(self):
+        """Each byte of the request is at most one input token (as the review reservation reckons it)."""
+        return len(json.dumps(self.PROBE_PAYLOAD).encode('utf-8')), self.PROBE_MAX_OUTPUT
+
+    def probe(self):
+        """One minimal structured-output request (TK-MOD-011). Account, model and structured output are told
+        apart by how the provider answers; an answer that settles none of them raises ProbeUndetermined.
+        The reading of the provider's status codes follows its documentation and is not verified against the
+        live endpoint here."""
+        unknown = {'account_available': None, 'model_exists': None, 'structured_output': None, 'usage': None}
+        if not self._api_key:  # nothing is sent, so nothing is spent
+            return {**unknown, 'account_available': False, 'usage': (0, 0, 0)}
+        req = urllib.request.Request(
+            self.endpoint, data=json.dumps(self.PROBE_PAYLOAD).encode('utf-8'),
+            headers={'Content-Type': 'application/json', 'x-goog-api-key': self._api_key}, method='POST')
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                body = json.loads(resp.read().decode('utf-8'))
+        except urllib.error.HTTPError as e:
+            with e:
+                try:
+                    said = e.read(4096).decode('utf-8', 'replace')
+                except (OSError, http.client.HTTPException):
+                    said = ''
+                if e.code in (401, 403) or (e.code == 400 and 'API_KEY_INVALID' in said):
+                    return {**unknown, 'account_available': False}
+                if e.code == 404:
+                    return {**unknown, 'model_exists': False}
+                if e.code == 400:  # the request itself was refused: the structured-output parameters
+                    return {**unknown, 'structured_output': False}
+                raise ProbeUndetermined(f'HTTP {e.code} from provider') from None
+        except TimeoutError:
+            raise ProbeUndetermined('provider request timed out') from None
+        except (urllib.error.URLError, http.client.HTTPException, ValueError, OSError) as e:
+            raise ProbeUndetermined(f'provider error: {type(e).__name__}') from None
+        answer = self.parse_provider_response(body)
+        if answer.outcome != 'answered':
+            raise ProbeUndetermined(f'the probe got no final content: {answer.outcome}')
+        try:
+            structured = isinstance(json.loads(answer.content), dict)
+        except ValueError:
+            structured = False
+        return {'account_available': True, 'model_exists': True, 'structured_output': structured,
+                'usage': self._usage(body)}
 
     def encode_request(self, request):
         """The same complete wire payload is bounded before reservation and sent by review()."""
@@ -181,5 +256,7 @@ class GeminiAdapter:
                 return Answer('unavailable', detail=f'HTTP {e.code} from provider')
         except TimeoutError:
             return Answer('timeout', detail='provider request timed out')
-        except (urllib.error.URLError, ValueError, OSError) as e:
+        except http.client.IncompleteRead:  # TK-MOD-006: the connection ended before the whole response arrived
+            return Answer('truncated', detail='stream interrupted before the response was complete')
+        except (urllib.error.URLError, http.client.HTTPException, ValueError, OSError) as e:
             return Answer('unavailable', detail=f'provider error: {type(e).__name__}')

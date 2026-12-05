@@ -112,9 +112,12 @@ def check_capabilities(entry, *, now=None, probe=None, ledger=None, ttl_hours=24
     support (without forced tool calling, TK-MOD-008), and verification freshness.
 
     Account availability, model existence, capability support, and data policy compliance are kept as
-    separate checks in `checks`. If cached verification is missing or expired, runs `probe(entry)` (a minimal
-    non-sensitive probe) and reserves its cost on `ledger` if provided.
-    Returns (ok: bool, record: dict).
+    separate checks in `checks`. If cached verification is missing, expired or dated in the future, runs
+    `probe(entry)` (a minimal non-sensitive probe) and reserves `probe_cost_usd`, the most it can cost, on
+    `ledger` if provided. The probe returns account_available, model_exists and structured_output, each True,
+    False or None (not learned), and cost_usd, or None when what it cost is not known: the reservation then
+    stays as uncertain. Every one of the three must be True.
+    Returns (ok: bool, record: dict); record['verification'] says how the cached verification stood.
     """
     now_dt = _parse_utc(now) if isinstance(now, str) else (now or datetime.now(timezone.utc))
     problems = entry_problems(entry)
@@ -131,6 +134,7 @@ def check_capabilities(entry, *, now=None, probe=None, ledger=None, ttl_hours=24
             'account_available': None,
             'capability_fresh': False,
         },
+        'verification': None,
         'probed': False,
         'probe_reserved_usd': 0.0,
         'problems': list(problems),
@@ -145,14 +149,19 @@ def check_capabilities(entry, *, now=None, probe=None, ledger=None, ttl_hours=24
         return False, record
 
     verified_at = _parse_utc(entry.get('capability_verified_at'))
-    fresh = verified_at is not None and (now_dt - verified_at) <= timedelta(hours=ttl_hours)
+    age = None if verified_at is None else now_dt - verified_at
+    # A verification dated after now was not made: it is no more valid than a missing one (TK-MOD-011)
+    record['verification'] = ('missing' if age is None else 'in_future' if age < timedelta(0)
+                              else 'fresh' if age <= timedelta(hours=ttl_hours) else 'expired')
+    fresh = record['verification'] == 'fresh'
     record['checks']['capability_fresh'] = fresh
     if fresh:
         record['checks']['account_available'] = True
         return True, record
 
     if probe is None:
-        record['problems'].append('cached capability verification is missing or expired and no probe was provided')
+        record['problems'].append(f'cached capability verification is {record["verification"].replace("_", " ")} '
+                                  'and no probe was provided')
         return False, record
 
     probe_job = f'probe:{entry["id"]}'
@@ -173,18 +182,26 @@ def check_capabilities(entry, *, now=None, probe=None, ledger=None, ttl_hours=24
         record['problems'].append(f'capability probe failed: {type(e).__name__}: {e}')
         return False, record
 
-    actual_cost = float(probe_res.get('cost_usd', probe_cost_usd)) if isinstance(probe_res, dict) else probe_cost_usd
-    if ledger is not None:
-        ledger.settle(probe_job, actual_cost, uncertain=False)
+    probe_res = probe_res if isinstance(probe_res, dict) else {}
+    actual_cost = probe_res.get('cost_usd')
+    known = isinstance(actual_cost, (int, float)) and not isinstance(actual_cost, bool) and math.isfinite(actual_cost)
+    if ledger is not None:  # TK-BUD-001: a cost that is not known is not taken for the estimate
+        ledger.settle(probe_job, actual_cost if known else 0.0, uncertain=not known)
 
-    acct_ok = bool(probe_res.get('account_available', False)) if isinstance(probe_res, dict) else False
-    model_ok = bool(probe_res.get('model_exists', False)) if isinstance(probe_res, dict) else False
-    struct_ok = bool(probe_res.get('structured_output', False)) if isinstance(probe_res, dict) else False
-    record['checks']['account_available'] = acct_ok
-    record['checks']['model_active'] = model_ok and record['checks']['model_active']
-    record['checks']['structured_output_supported'] = struct_ok
-    record['checks']['capability_fresh'] = acct_ok and model_ok and struct_ok
+    # Three separate answers (TK-MOD-011): None is "the probe did not learn it", which is not a yes
+    found = {name: probe_res.get(name) if isinstance(probe_res.get(name), bool) else None
+             for name in ('account_available', 'model_exists', 'structured_output')}
+    record['checks']['account_available'] = found['account_available']
+    record['checks']['model_exists'] = found['model_exists']
+    record['checks']['model_active'] = found['model_exists'] is True and record['checks']['model_active']
+    record['checks']['structured_output_supported'] = found['structured_output'] is True
+    record['checks']['capability_fresh'] = all(v is True for v in found.values())
     if not record['checks']['capability_fresh']:
-        record['problems'].append('capability probe reported missing account, model, or structured output support')
+        said = {'account_available': 'the account cannot be used', 'model_exists': 'the model does not exist',
+                'structured_output': 'structured output is not supported'}
+        no = [said[name] for name, v in found.items() if v is False]
+        unlearned = [name for name, v in found.items() if v is None]
+        record['problems'].append('capability probe: ' + '; '.join(
+            no + ([f'not learned: {", ".join(unlearned)}'] if unlearned else [])))
         return False, record
     return True, record

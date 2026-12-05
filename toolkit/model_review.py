@@ -420,18 +420,32 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
           or getattr(adapter, 'endpoint', entry.get('endpoint')) != entry.get('endpoint')):
         pre_block_detail = 'model capability check failed: adapter, model or endpoint differs from registry'
     else:
-        ok_cap, reg_check = model_registry.check_capabilities(entry, now=now, ledger=ledger)
-        if not ok_cap:
-            pre_block_detail = 'model capability check failed: ' + '; '.join(reg_check['problems'])
-        else:
+        # 〈定義：模型審查的最小路徑〉 執行前能力檢查: the route and the ledger are settled first, so that a probe
+        # is sent only to a provider this run may send to and pay.
+        usable = not model_registry.entry_problems(entry) and entry.get('status') == 'active'
+        unpaid = False
+        if usable:
             route_dec = routing.decide_route(
                 data_context, entry, legal_isolation=legal_isolation,
                 allowlist={'providers': []} if allowlist is None and entry['provider'] != 'replay' else allowlist,
             )
-            if ledger is None and any(entry['pricing'][key] for key in ('input_per_1m_usd', 'output_per_1m_usd')):
-                pre_block_detail = 'cost budget blocked: no ledger for a paid model'
-            if not route_dec['allowed']:
-                pre_block_detail = f'route blocked: {route_dec["reason"]}'
+            unpaid = ledger is None and any(entry['pricing'][key] for key in ('input_per_1m_usd', 'output_per_1m_usd'))
+        probe, probe_cost = None, 0.0
+        if usable and route_dec['allowed'] and not unpaid and callable(getattr(adapter, 'probe', None)):
+            probe_cost = _usage_cost(entry, (adapter.probe_bounds()[0], 0, adapter.probe_bounds()[1]))
+
+            def probe(checked):
+                found = dict(adapter.probe())
+                usage = found.pop('usage', None)
+                return {**found, 'cost_usd': None if usage is None else _usage_cost(checked, usage)}
+        ok_cap, reg_check = model_registry.check_capabilities(entry, now=now, ledger=ledger, probe=probe,
+                                                             probe_cost_usd=probe_cost)
+        if route_dec is not None and not route_dec['allowed']:
+            pre_block_detail = f'route blocked: {route_dec["reason"]}'
+        elif unpaid:
+            pre_block_detail = 'cost budget blocked: no ledger for a paid model'
+        elif not ok_cap:
+            pre_block_detail = 'model capability check failed: ' + '; '.join(reg_check['problems'])
 
     eff_input_budget = input_budget_limit
     if eff_input_budget is None and entry is not None and isinstance(entry.get('context_limit'), int):

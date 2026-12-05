@@ -60,6 +60,94 @@ class CapabilityCheckTests(unittest.TestCase):
         self.assertAlmostEqual(ledger.snapshot()['spent_usd'], 0.0005)
 
 
+class WhatACapabilityCheckAccepts(unittest.TestCase):
+    """TK-MOD-011, 〈定義：模型審查的最小路徑〉 執行前能力檢查 (#129): a verification dated in the future is none; the
+    three answers of a probe are separate; a probe whose cost is not known leaves its reservation uncertain."""
+    NOW = '2026-11-30T00:00:00Z'
+    YES = {'account_available': True, 'model_exists': True, 'structured_output': True, 'cost_usd': 0.0}
+
+    def entry(self, verified_at):
+        entry = copy.deepcopy(model_registry.find_model(model_registry.load_registry(), 'gemini-flash'))
+        entry['capability_verified_at'] = verified_at
+        return entry
+
+    def test_how_the_cached_verification_stands(self):
+        for verified_at, stands, ok in ((None, 'missing', False), ('2026-11-29T12:00:00Z', 'fresh', True),
+                                        ('2026-11-28T23:59:59Z', 'expired', False), ('2026-11-30T00:00:01Z', 'in_future', False),
+                                        ('2099-01-01T00:00:00Z', 'in_future', False), ('not a time', 'missing', False)):
+            with self.subTest(verified_at=verified_at):
+                got, rec = model_registry.check_capabilities(self.entry(verified_at), now=self.NOW)
+                self.assertEqual((got, rec['verification']), (ok, stands))
+                if not ok:
+                    self.assertIn(stands.replace('_', ' '), rec['problems'][0])
+
+    def test_a_verification_dated_in_the_future_is_probed_like_a_missing_one(self):
+        asked = []
+        ok, rec = model_registry.check_capabilities(self.entry('2099-01-01T00:00:00Z'), now=self.NOW,
+                                                    probe=lambda e: asked.append(e['id']) or dict(self.YES))
+        self.assertEqual((ok, rec['probed'], asked), (True, True, ['gemini-flash']))
+
+    def test_a_fresh_verification_is_not_probed(self):
+        ok, rec = model_registry.check_capabilities(self.entry('2026-11-29T12:00:00Z'), now=self.NOW,
+                                                    probe=lambda e: self.fail('probed'))
+        self.assertEqual((ok, rec['probed']), (True, False))
+
+    def test_each_answer_of_the_probe_blocks_on_its_own_and_is_named(self):
+        for name, said in (('account_available', 'the account cannot be used'), ('model_exists', 'the model does not exist'),
+                           ('structured_output', 'structured output is not supported')):
+            with self.subTest(name=name):
+                ok, rec = model_registry.check_capabilities(self.entry(None), now=self.NOW,
+                                                            probe=lambda e: {**self.YES, name: False})
+                self.assertFalse(ok)
+                self.assertEqual(rec['problems'], [f'capability probe: {said}'])
+
+    def test_an_answer_the_probe_did_not_learn_is_not_a_yes(self):
+        for missing in ({'account_available': None}, {'model_exists': None, 'structured_output': None}, {'model_exists': 'yes'}):
+            with self.subTest(missing=missing):
+                ok, rec = model_registry.check_capabilities(self.entry(None), now=self.NOW,
+                                                            probe=lambda e: {**self.YES, **missing})
+                self.assertFalse(ok)
+                self.assertIn('not learned: ' + ', '.join(missing), rec['problems'][0])
+        ok, rec = model_registry.check_capabilities(self.entry(None), now=self.NOW, probe=lambda e: None)
+        self.assertFalse(ok)
+
+    def test_the_most_a_probe_can_cost_is_reserved_before_it_and_what_it_cost_is_settled(self):
+        seen = []
+        ledger = budget.CostLedger(1.0)
+
+        def probe(entry):
+            seen.append(ledger.snapshot()['reserved_usd'])  # reserved while the probe is out
+            return {**self.YES, 'cost_usd': 0.0004}
+        ok, rec = model_registry.check_capabilities(self.entry(None), now=self.NOW, probe=probe, ledger=ledger,
+                                                    probe_cost_usd=0.003)
+        self.assertTrue(ok)
+        self.assertEqual((seen, rec['probe_reserved_usd']), ([0.003], 0.003))
+        after = ledger.snapshot()
+        self.assertEqual((after['spent_usd'], after['reserved_usd'], after['uncertain_usd']), (0.0004, 0.0, 0.0))
+
+    def test_a_probe_whose_cost_is_not_known_leaves_the_reservation_uncertain(self):
+        for cost in (None, 'free', float('nan'), True):
+            with self.subTest(cost=cost):
+                ledger = budget.CostLedger(1.0)
+                answer = {k: v for k, v in self.YES.items() if k != 'cost_usd'}
+                if cost is not None:
+                    answer['cost_usd'] = cost
+                ok, _ = model_registry.check_capabilities(self.entry(None), now=self.NOW, probe=lambda e: answer,
+                                                          ledger=ledger, probe_cost_usd=0.003)
+                after = ledger.snapshot()
+                self.assertEqual((ok, after['spent_usd'], after['uncertain_usd']), (True, 0.0, 0.003))
+
+    def test_a_probe_that_cannot_be_paid_for_is_not_made(self):
+        ok, rec = model_registry.check_capabilities(self.entry(None), now=self.NOW, probe=lambda e: self.fail('probed'),
+                                                    ledger=budget.CostLedger(0.001), probe_cost_usd=0.003)
+        self.assertEqual((ok, rec['probed']), (False, False))
+        self.assertIn('cannot reserve probe budget', rec['problems'][0])
+
+    def test_no_entry_of_the_registry_counts_on_a_future_verification(self):
+        for entry in model_registry.load_registry()['models']:
+            self.assertIsNone(entry['capability_verified_at'], entry['id'])
+
+
 class AdapterAcceptanceScenarios(unittest.TestCase):
     """TK-MOD-008, TK-MOD-009: all 9 required adapter acceptance scenarios on Replay."""
 
