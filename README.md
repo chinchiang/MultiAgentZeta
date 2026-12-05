@@ -15,7 +15,7 @@
 | 路徑 | 內容 |
 | :--- | :--- |
 | `docs/toolkit/` | 設計文件：規格 `spec.md`、設計說明 `design-notes.md`、審查處置紀錄 `review-log.md`、《v0.1 最小範圍》。維護規則見 [`docs/toolkit/README.md`](docs/toolkit/README.md) |
-| `docs/adr/` | 架構決策紀錄（文件拆分、實作語言 Python 與 Rust） |
+| `docs/adr/` | 架構決策紀錄（文件拆分、實作語言 Python 與 Rust、Python 與 Rust 的銜接方式） |
 | `docs/agents/` | 議題追蹤器、分流標籤與領域文件的使用約定 |
 | `toolkit/` | 原型程式、結構檔案（`schemas/`）、模型登錄表（`model-registry.json`）、政策範本、快速測試與環境測試（`tests/`） |
 | `rust/` | 零 `unsafe` Rust 元件工作區（`maz-secrets`、`maz-extract`、`maz-relay`，見 ADR-0003） |
