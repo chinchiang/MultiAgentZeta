@@ -85,7 +85,8 @@ CONFIG = 'docs/toolkit/tools/groups.json'
 VERSIONED = (SPEC, DESIGN, REVIEW)  # v0.1-scope.md takes its version from spec.md
 # README 版本規則: changing any of these (a trailing '/' means everything under it) needs a new shared version.
 VERSIONED_PATHS = ('docs/toolkit/', 'GLOSSARY.md', 'docs/adr/', 'CODING_STANDARDS.md',
-                   'AGENTS.md', 'docs/agents/', '.claude/agents/')
+                   'AGENTS.md', 'docs/agents/', '.claude/agents/',
+                   '.github/workflows/', '.githooks/')  # the checks themselves: a change to them leaves a record
 
 LEVELS = ('須', '不得', '宜', '可')
 # 必做 names the stage of prototype v0.1 that accepts the requirement (spec.md §0.3).
@@ -299,6 +300,34 @@ def validate_versions(snapshot):
     return problems
 
 
+# ADR-0003: every Rust crate forbids `unsafe` at its root, so the compiler refuses it.
+CRATE_ROOT = re.compile(r'rust/[^/]+/src/(main|lib)\.rs')
+FORBID_UNSAFE = re.compile(r'^#!\[forbid\(unsafe_code\)\]\s*$', re.M)
+# TK-SUP-002: an action is named by the commit it is, not by a tag that can be moved.
+WORKFLOW = re.compile(r'\.github/workflows/[^/]+\.ya?ml')
+USES = re.compile(r'^\s*(?:-\s*)?uses:\s*(\S+)', re.M)
+PINNED_ACTION = re.compile(r'[^@\s]+@[0-9a-f]{40}')
+
+
+def validate_rust_crates(snapshot):
+    """Each crate root (rust/<crate>/src/main.rs or lib.rs) declares #![forbid(unsafe_code)]."""
+    return [Problem('unsafe-allowed', path, 'the crate root does not declare #![forbid(unsafe_code)] (ADR-0003)')
+            for path in sorted(snapshot) if CRATE_ROOT.fullmatch(path) and not FORBID_UNSAFE.search(snapshot[path])]
+
+
+def validate_workflow_actions(snapshot):
+    """Each `uses:` of a workflow names its action by a 40-digit commit; an action of this repository
+    (./path) and a container image (docker://) are not actions fetched by tag."""
+    problems = []
+    for path in sorted(p for p in snapshot if WORKFLOW.fullmatch(p)):
+        for used in USES.findall(snapshot[path]):
+            used = used.strip('\'"')
+            if not used.startswith(('./', 'docker://')) and not PINNED_ACTION.fullmatch(used):
+                problems.append(Problem('action-unpinned', path,
+                                        f'{used} is not pinned to a 40-digit commit (TK-SUP-002)'))
+    return problems
+
+
 def validate_line_endings(snapshot):
     crlf = [f for f in lf_files(snapshot) if '\r' in snapshot[f]]
     if crlf:
@@ -420,7 +449,8 @@ def check_docs(snapshot):
 
     problems = (validate_requirements(reqs, spec, cfg) + validate_config(reqs, cfg)
                 + validate_cross_refs(reqs, snapshot) + validate_versions(snapshot)
-                + validate_line_endings(snapshot))
+                + validate_line_endings(snapshot) + validate_rust_crates(snapshot)
+                + validate_workflow_actions(snapshot))
     if problems:
         return Result(problems, {}, None)
 

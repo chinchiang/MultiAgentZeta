@@ -645,6 +645,71 @@ class LineEndings(unittest.TestCase):
                 self.assertEqual(rules({**make(), path: 'a\r\nb\n'}), set())
 
 
+class RustCrates(unittest.TestCase):
+    """ADR-0003: every crate root forbids unsafe code."""
+
+    def test_a_crate_root_that_forbids_unsafe_passes(self):
+        for path in ('rust/maz-x/src/main.rs', 'rust/maz-x/src/lib.rs'):
+            with self.subTest(path=path):
+                self.assertEqual(rules({**make(), path: '#![forbid(unsafe_code)]\n//! A crate.\nfn main() {}\n'}), set())
+        # a doc comment or an attribute before it is still the crate's own declaration
+        self.assertEqual(rules({**make(), 'rust/maz-x/src/main.rs': '//! A crate.\n#![forbid(unsafe_code)]\n'}), set())
+
+    def test_a_crate_root_without_it_is_a_problem(self):
+        for name, text in (('missing', '//! A crate.\nfn main() {}\n'), ('only denied', '#![deny(unsafe_code)]\n'),
+                           ('commented out', '// #![forbid(unsafe_code)]\nfn main() {}\n'),
+                           ('in a string', 'const A: &str = "#![forbid(unsafe_code)]";\n'), ('empty', '')):
+            with self.subTest(name):
+                self.assertEqual(rules({**make(), 'rust/maz-x/src/main.rs': text}), {('unsafe-allowed', 'rust/maz-x/src/main.rs')})
+
+    def test_other_rust_files_are_not_crate_roots(self):
+        for path in ('rust/maz-x/src/scan.rs', 'rust/maz-x/tests/main.rs', 'rust/maz-x/src/bin/main.rs',
+                     'samples/a/src/main.rs', 'rust/target/debug/src/main.rs.d'):
+            with self.subTest(path=path):
+                self.assertEqual(rules({**make(), path: 'fn helper() {}\n'}), set())
+
+
+WORKFLOW = '''name: w
+on: [push]
+jobs:
+  j:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: {used}
+      - name: n
+        uses: {used}
+'''
+COMMIT = 'a' * 40
+
+
+class WorkflowActions(unittest.TestCase):
+    """TK-SUP-002: an action is named by a commit, not by a tag or branch."""
+
+    def workflow(self, used, path='.github/workflows/w.yml'):
+        return rules({**make(), path: WORKFLOW.format(used=used)})
+
+    def test_an_action_pinned_to_a_commit_passes(self):
+        for used in (f'actions/checkout@{COMMIT}', f'actions/checkout@{COMMIT}  # v4.4.0', f'"owner/repo/path@{COMMIT}"',
+                     './.github/actions/local', 'docker://busybox@sha256:' + 'b' * 64):
+            with self.subTest(used=used):
+                self.assertEqual(self.workflow(used), set())
+        self.assertEqual(self.workflow(f'actions/checkout@{COMMIT}', '.github/workflows/w.yaml'), set())
+
+    def test_an_action_named_by_a_tag_a_branch_or_a_short_commit_is_a_problem(self):
+        for used in ('actions/checkout@v4', 'actions/checkout@main', 'actions/checkout', f'actions/checkout@{COMMIT[:7]}',
+                     f'actions/checkout@{COMMIT.upper()}', f'actions/checkout@{COMMIT}0'):
+            with self.subTest(used=used):
+                problems = [p for p in build.check_docs({**make(), '.github/workflows/w.yml': WORKFLOW.format(used=used)}).problems]
+                self.assertEqual([(p.rule, p.file) for p in problems], [('action-unpinned', '.github/workflows/w.yml')] * 2)
+                self.assertIn(used, problems[0].message)
+
+    def test_a_file_that_is_no_workflow_is_not_looked_at(self):
+        for path in ('.github/workflows/sub/w.yml', '.github/actions/a/action.yml', 'samples/a/.github/workflows/w.yml',
+                     '.github/workflows/notes.md'):
+            with self.subTest(path=path):
+                self.assertEqual(self.workflow('actions/checkout@v4', path), set())
+
+
 class Markers(unittest.TestCase):
     def test_missing_marker(self):
         snap = make()
@@ -666,9 +731,9 @@ BASE = revision('v1.4.5', rows=['v1.4.5'])
 BUMPED = revision('v1.4.6', rows=['v1.4.5', 'v1.4.6'])
 GOVERNED = ['docs/toolkit/spec.md', 'docs/toolkit/tools/build.py', 'docs/toolkit/README.md', 'GLOSSARY.md',
             'docs/adr/0001-x.md', 'CODING_STANDARDS.md', 'AGENTS.md', 'docs/agents/issue-tracker.md',
-            '.claude/agents/reviewer.md']
-EXEMPT = ['toolkit/scan.py', 'samples/a/b.json', 'README.md', 'CLAUDE.md', '.github/workflows/docs-check.yml',
-          '.githooks/pre-commit']
+            '.claude/agents/reviewer.md', '.github/workflows/docs-check.yml', '.githooks/pre-commit']
+EXEMPT = ['toolkit/scan.py', 'samples/a/b.json', 'README.md', 'CLAUDE.md', 'rust/maz-secrets/src/main.rs',
+          '.github/dependabot.yml']
 
 
 class RevisionMustBumpVersion(unittest.TestCase):
@@ -729,6 +794,16 @@ class RevisionMustBumpVersion(unittest.TestCase):
     def test_unreadable_version_is_a_problem(self):
         new = {**BASE, build.SPEC: '# 規格\n'}
         self.assertEqual([p.rule for p in build.check_revision(['GLOSSARY.md'], BASE, new)], ['header-missing'])
+
+    def test_a_change_to_a_workflow_or_a_hook_needs_a_bump(self):
+        # The checks themselves: a change to them leaves a record (CODING_STANDARDS rule 19)
+        for path in ('.github/workflows/env-tests.yml', '.githooks/pre-commit'):
+            with self.subTest(path=path):
+                self.assertEqual([p.rule for p in build.check_revision([path], BASE, BASE)], ['revision-version'])
+                self.assertEqual(build.check_revision([path], BASE, BUMPED), [])
+        for path in ('.github/ISSUE_TEMPLATE/bug.md', '.github/dependabot.yml', 'rust/maz-secrets/src/main.rs'):
+            with self.subTest(path=path):
+                self.assertEqual(build.check_revision([path], BASE, BASE), [])
 
     def test_readme_version_rule_lists_exactly_the_governed_paths(self):
         text = Path(build.REPO, build.README).read_text(encoding='utf-8')
