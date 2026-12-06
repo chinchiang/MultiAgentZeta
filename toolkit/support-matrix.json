@@ -39,6 +39,10 @@
      "components": ["supabase-cli", "docker-engine", "db", "auth", "rest", "kong", "busybox",
                     "kind:python_package", "kind:ci_action", "kind:rule"],
      "test_record": "GitHub Actions env-tests run 46201339483 and docs-check run 46201339465 on pull request 96 (2026-11-28): every environment test passed with these pins, and the EnvironmentProfile listed nothing outside the support matrix",
-     "rollback": "revert the commit that changed the pinned file (toolkit/support-matrix.json, toolkit/requirements.lock, .github/workflows/*.yml, toolkit/policy-templates/*, toolkit/extract.py); the earlier pins are in the version history"}
+     "rollback": "revert the commit that changed the pinned file (toolkit/support-matrix.json, toolkit/requirements.lock, .github/workflows/*.yml, toolkit/policy-templates/*, toolkit/extract.py); the earlier pins are in the version history"},
+    {"date": "2026-12-06",
+     "components": ["rustc"],
+     "test_record": "GitHub Actions docs-check run 47623890831 on pull request 140 (2026-12-06): rustup installed the toolchain rust-toolchain.toml names, toolkit/tools/check_rust_toolchain.py found version 1.93.1, commit 01f6ddf7588f42ae2d7eb0a2f21d44e8e96674cf and compiler digest bd1875234c27f9f0c9f9c700ade69f7e83d25e368f38407d32b4b0e2cbc2426d, as pinned here, and cargo test and cargo build of the three Rust components passed with --locked",
+     "rollback": "revert the commit that changed the pin (toolkit/support-matrix.json and rust-toolchain.toml together); the earlier pin is in the version history"}
   ]
 }
