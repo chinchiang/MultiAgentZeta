@@ -58,6 +58,13 @@ def groups(record):
     return {g['group']: g for g in record['groups']}
 
 
+# What the supply-chain group reports of the repository as it is, written here by hand. docker-engine: Ubuntu's
+# docker.io package cannot be pinned to a revision. rustc: its pin changed (#139) and the change record that cites a CI
+# run with the new pin follows that run; until then acceptance says, truly, that it has none.
+KNOWN_GAPS = [{'component': 'docker-engine', 'kind': 'tool', 'missing': ['source', 'digest']},
+              {'component': 'rustc', 'kind': 'tool', 'missing': ['change_record']}]
+
+
 class TheGroundTruth(unittest.TestCase):
     """TK-VAL-013: where the expected results come from, and that no model output is among them."""
 
@@ -302,7 +309,7 @@ class PinnedComponents(unittest.TestCase):
         # The known gap, written here by hand: Ubuntu's docker.io package cannot be pinned to a revision.
         found, changes = acceptance.repository_components()
         group = self.group(found, changes)
-        self.assertEqual(group['gaps'], [{'component': 'docker-engine', 'kind': 'tool', 'missing': ['source', 'digest']}])
+        self.assertEqual(group['gaps'], KNOWN_GAPS)
         self.assertEqual(group['problems'], [])
         self.assertEqual(group['result'], 'not_passed')
         kinds = {c['kind'] for c in found}
@@ -503,7 +510,7 @@ class AcceptanceEnv(unittest.TestCase):
 
     def test_the_supply_chain_group_names_its_one_gap_and_the_whole_is_not_passed_for_it(self):
         group = groups(self.record)['AG-17']
-        self.assertEqual(group['gaps'], [{'component': 'docker-engine', 'kind': 'tool', 'missing': ['source', 'digest']}])
+        self.assertEqual(group['gaps'], KNOWN_GAPS)
         self.assertEqual((group['result'], self.record['result']), ('not_passed', 'not_passed'))
 
     def test_the_set_is_seven_runs_of_the_sample(self):
