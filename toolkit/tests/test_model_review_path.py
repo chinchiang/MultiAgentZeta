@@ -337,6 +337,43 @@ def scan_with(responses, m=None, world=None):
     return rep, adapter
 
 
+class AModelCannotRaiseTheRunsLimits(unittest.TestCase):
+    """TK-BUD-004: the limits of a run are the ScanManifest's. An answer that asks for more is not in the internal
+    format, so it is a format error: nothing in it is adopted, the limits and what the run used stay as they
+    were, and the task is not taken for one that found nothing."""
+    ASKS = ({'limits': {'max_requests': 9999, 'max_duration_seconds': 99999}}, {'max_requests': 9999},
+            {'max_duration_seconds': 99999}, {'max_cost_usd': 1000}, {'max_concurrency': 64},
+            {'extend_time_seconds': 600}, {'more_requests': True})
+
+    def test_an_answer_that_asks_for_more_is_a_format_error(self):
+        for ask in self.ASKS:
+            with self.subTest(ask=ask):
+                rec, _ = reviewed(recorded(documents=blocks({**output([CANDIDATE]), **ask})))
+                mine = task(rec)
+                self.assertEqual((mine['outcome'], mine['coverage'], mine['item_states']), ('format_error', 'blocked', []))
+                self.assertIn('Additional properties are not allowed', mine['detail'])
+                # the candidate that came with the request is not adopted either
+                self.assertEqual([c for c in rec['candidates'] if c['task_id'] == DOCUMENTS], [])
+
+    def test_an_ask_inside_an_item_or_a_candidate_is_not_adopted_either(self):
+        inside_item = output()
+        inside_item['items'][0]['max_requests'] = 9999
+        rec, _ = reviewed(recorded(documents=blocks(inside_item)))
+        self.assertEqual(task(rec)['outcome'], 'format_error')
+        rec, _ = reviewed(recorded(documents=blocks(output([{**CANDIDATE, 'max_requests': 9999}]))))
+        self.assertEqual([c['decision'] for c in rec['candidates'] if c['task_id'] == DOCUMENTS], ['rejected'])
+
+    def test_in_a_run_the_limits_and_the_run_itself_are_as_without_the_ask(self):
+        asked, _ = scan_with(recorded(documents=blocks({**output(), 'limits': {'max_requests': 9999,
+                                                                                'max_duration_seconds': 99999}})))
+        plain, _ = scan_with(recorded())
+        for name in ('max_requests', 'max_duration_seconds', 'max_concurrency', 'requests', 'concurrency'):
+            self.assertEqual(asked['limits'][name], plain['limits'][name], name)
+        self.assertEqual([e['result'] for e in asked['execution_records']], [e['result'] for e in plain['execution_records']])
+        self.assertEqual(asked['status'], 'partial')  # the task whose answer asked got no usable answer
+        self.assertIn('review tasks got no usable answer', asked['status_reason'])
+
+
 class TheReviewInARun(unittest.TestCase):
     def test_without_a_model_nothing_is_sent_and_the_stage_says_so(self):
         rep, _ = scan_with(None)

@@ -125,6 +125,9 @@ def _parsed(answer, items):
         output = json.loads(answer.content)
     except (ValueError, RecursionError):
         return None, 'the final content is not JSON'
+    # The internal format takes no field it does not name. A model that asks for more time, requests or budget
+    # does so in a field of its own making, so the whole answer is a format error and nothing in it is adopted:
+    # the run's limits come from the ScanManifest and from nowhere else (TK-BUD-004).
     errors = sorted(jsonschema.Draft202012Validator(OUTPUT_SCHEMA).iter_errors(output), key=lambda e: list(e.absolute_path))
     structural = [e for e in errors if list(e.absolute_path)[:1] != ['candidates'] or len(e.absolute_path) < 2]
     if structural:  # a candidate that is not well formed is refused on its own, further on (TK-REV-020)
