@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 import toolkit
-from toolkit import (authorization, budget, confirmation, control, coverage, e1, environment, extract, inventory,
+from toolkit import (authorization, budget, capability_record, confirmation, control, coverage, e1, environment, extract, inventory,
                      item_rule, journal as run_journal, model_review, observer, policy, report, review,
                      secrets_scan, threats)
 
@@ -162,6 +162,7 @@ class _RunState:
     model: object = None  # the model adapter of the run (toolkit.adapters), or None: no model review
     scanner: object = None  # the secret scanner of the run (toolkit.secrets_scan), or None: the built-in one
     salt: bytes | None = None  # 〈定義：機密掃描與遮罩〉 鹽值: project-level salt from the control zone
+    capability_record: object = None  # path of the control zone's capability verification record, or None
     inputs: dict = field(default_factory=dict)
     jobs: dict = field(default_factory=dict)  # test_id -> {'job_id', 'input_digest'}
     dispatched: set = field(default_factory=set)
@@ -1405,7 +1406,7 @@ def _environment_report(profile):
 
 
 def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None, self_validation=False,
-        journal=None, resume=None, model=None, scanner=None, registry_entry=None):
+        journal=None, resume=None, model=None, scanner=None, registry_entry=None, capability_record=None):
     """Run the manifest's tests against its project and return the report and its Markdown.
 
     A run that cannot start (source digest mismatch, BuildRecipe step blocked) is
@@ -1420,12 +1421,15 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
     model adapter of the run (toolkit.adapters): with one, the review tasks of the inventory are sent to it
     (〈定義：模型審查的最小路徑〉); without one the model-review stage does not run. scanner is the secret
     scanner everything sent to the model passes through (〈定義：機密掃描與遮罩〉); the built-in one when None.
+    capability_record is the path of the control zone's capability verification record (TK-MOD-011): a probe
+    that succeeds is kept there, and a later run within the validity period does not probe again.
     """
     abort = abort or Abort(clock)
     run_start = datetime.now(timezone.utc)
     run_id = f'run-{run_start:%Y%m%d%H%M%S}-{secrets.token_hex(3)}'
     state = _RunState(manifest, _Records(run_id, _commit(manifest)), clock=clock, started=clock(),
-                      self_validation=self_validation, resume=resume, model=model, scanner=scanner, registry_entry=registry_entry)
+                      self_validation=self_validation, resume=resume, model=model, scanner=scanner, registry_entry=registry_entry,
+                      capability_record=capability_record)
     problem = _preflight(state, run_start)
     if problem:
         return _blocked(state, problem, stage='preflight')
@@ -1706,6 +1710,9 @@ def _model_review(state, inv):
         registry_entry=state.registry_entry, data_context=state.manifest.get('data_context', 'unknown'),
         legal_isolation=bool(state.manifest.get('legal_isolation', False)),
         allowlist=allowlist, ledger=ledger, time_left=time_left,
+        # the record's credential tags are keyed with the project's salt: without the salt there is no record
+        verifications=(capability_record.Store(state.capability_record, state.salt, project)
+                       if state.capability_record is not None and state.salt is not None else None),
     )
     found['tasks'] = [state.records.new('review', **task) for task in found['tasks']]
     return found
