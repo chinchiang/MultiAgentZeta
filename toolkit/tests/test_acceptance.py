@@ -58,9 +58,9 @@ def groups(record):
     return {g['group']: g for g in record['groups']}
 
 
-# What the supply-chain group reports of the repository as it is, written here by hand. docker-engine: Ubuntu's
-# docker.io package cannot be pinned to a revision.
-KNOWN_GAPS = [{'component': 'docker-engine', 'kind': 'tool', 'missing': ['source', 'digest']}]
+# What the supply-chain group reports of the repository as it is, written here by hand. docker-engine: its source
+# and digest are pinned (#147), and no change record names it until a CI run on that pin can be cited.
+KNOWN_GAPS = [{'component': 'docker-engine', 'kind': 'tool', 'missing': ['change_record']}]
 
 
 class TheGroundTruth(unittest.TestCase):
@@ -303,8 +303,7 @@ class PinnedComponents(unittest.TestCase):
     def test_no_component_at_all_does_not_pass(self):
         self.assertEqual(self.group([], CHANGES)['result'], 'not_passed')
 
-    def test_the_repository_pins_everything_but_the_digest_of_the_docker_engine(self):
-        # The known gap, written here by hand: Ubuntu's docker.io package cannot be pinned to a revision.
+    def test_the_repository_pins_everything_and_its_gaps_are_the_known_ones(self):
         found, changes = acceptance.repository_components()
         group = self.group(found, changes)
         self.assertEqual(group['gaps'], KNOWN_GAPS)

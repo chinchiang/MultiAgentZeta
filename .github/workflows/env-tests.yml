@@ -45,9 +45,11 @@ jobs:
         # The support matrix pins docker-engine (TK-SCP-001); any other version makes the E1
         # profile list it as unsupported, and test_e1 requires that list to be empty.
         # The runner ships a newer Moby engine, so replace it with Ubuntu's docker.io package,
-        # the same package as on the development machine. The package revision is not pinned:
-        # Ubuntu keeps only the latest revision in -updates/-security, so the gate is the engine
-        # version from the support matrix. A red run here means the matrix needs re-verifying.
+        # the same package as on the development machine. Which revision apt installs cannot be
+        # chosen: Ubuntu keeps only the latest in -updates/-security. So the support matrix pins the
+        # revision and the digest of its dockerd, and the check at the end compares what was installed
+        # with them (#147). A red run here means a new revision was published: the matrix needs
+        # re-verifying against it.
         run: |
           installed=$(dpkg-query -W -f='${Package}\n' 'moby-*' 'docker-ce*' 'containerd.io' 2>/dev/null || true)
           if [ -n "$installed" ]; then sudo apt-get remove -y $installed; fi
@@ -57,6 +59,7 @@ jobs:
           got=$(docker version --format '{{.Server.Version}}')
           echo "docker-engine: matrix $want, installed $got ($(dpkg-query -W -f='${Version}' docker.io))"
           test "$got" = "$want"
+          python3 -I toolkit/tools/check_docker_engine.py
 
       - name: Install Supabase CLI verified against the support matrix
         # The same script developers use; it reads version and digests from the support matrix,
