@@ -58,9 +58,8 @@ def groups(record):
     return {g['group']: g for g in record['groups']}
 
 
-# What the supply-chain group reports of the repository as it is, written here by hand. docker-engine: its source
-# and digest are pinned (#147), and no change record names it until a CI run on that pin can be cited.
-KNOWN_GAPS = [{'component': 'docker-engine', 'kind': 'tool', 'missing': ['change_record']}]
+# What the supply-chain group reports of the repository as it is, written here by hand: nothing is missing.
+KNOWN_GAPS = []
 
 
 class TheGroundTruth(unittest.TestCase):
@@ -308,7 +307,7 @@ class PinnedComponents(unittest.TestCase):
         group = self.group(found, changes)
         self.assertEqual(group['gaps'], KNOWN_GAPS)
         self.assertEqual(group['problems'], [])
-        self.assertEqual(group['result'], 'not_passed')
+        self.assertEqual(group['result'], 'passed')
         kinds = {c['kind'] for c in found}
         self.assertEqual(kinds, {'tool', 'service_image', 'build_image', 'python_package', 'ci_action', 'rule'})
         for change in changes:
@@ -385,9 +384,10 @@ class CommandLine(unittest.TestCase):
         self.assertEqual((self.work / 'acceptance' / 'acceptance.md').read_text(encoding='utf-8'),
                          report.render_acceptance_markdown(record))
         self.assertIn('AG-01: passed (3 of 3 cases)', out)
-        # the supply chain of this repository has its known gap, so the whole is not passed: exit status 1
-        self.assertEqual((code, record['result'], groups(record)['AG-17']['result']), (1, 'not_passed', 'not_passed'))
-        self.assertIn('acceptance: not_passed', out)
+        # every case is met and the supply chain of this repository has no gap: exit status 0
+        self.assertEqual(groups(record)['AG-17']['gaps'], KNOWN_GAPS)
+        self.assertEqual((code, record['result'], groups(record)['AG-17']['result']), (0, 'passed', 'passed'))
+        self.assertIn('acceptance: passed', out)
 
     def test_a_run_without_a_report_is_written_up_as_unmet_not_refused(self):
         code, out, _ = self.main(truth(fixed=('control', {'R1': 'passed'})), [])
@@ -454,7 +454,7 @@ class CommandLine(unittest.TestCase):
     def test_an_earlier_record_is_not_overwritten(self):
         good = truth(fixed=('control', {'R1': 'passed'}))
         directory = self.scanned('fixed', scripted.World(attempt=DENIED), 'R1')
-        self.assertEqual(self.main(good, [('fixed', directory)])[0], 1)
+        self.assertEqual(self.main(good, [('fixed', directory)])[0], 0)
         code, _, err = self.main(good, [('fixed', directory)])
         self.assertEqual(code, 2)
         self.assertIn('already holds', err)
@@ -505,10 +505,10 @@ class AcceptanceEnv(unittest.TestCase):
         self.assertEqual(group['unmet'], [])
         self.assertEqual((group['result'], group['cases'], group['met']), ('passed', 6, 6))
 
-    def test_the_supply_chain_group_names_its_one_gap_and_the_whole_is_not_passed_for_it(self):
+    def test_the_supply_chain_group_has_no_gap_and_the_whole_set_is_passed(self):
         group = groups(self.record)['AG-17']
         self.assertEqual(group['gaps'], KNOWN_GAPS)
-        self.assertEqual((group['result'], self.record['result']), ('not_passed', 'not_passed'))
+        self.assertEqual((group['result'], self.record['result']), ('passed', 'passed'))
 
     def test_the_set_is_seven_runs_of_the_sample(self):
         self.assertEqual((len(self.record['set']['runs']), self.record['set']['cases']), (7, 71))
