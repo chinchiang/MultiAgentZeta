@@ -460,6 +460,142 @@ class TheReviewInARun(unittest.TestCase):
         self.assertEqual((rep['model_review'], adapter.requests), (None, []))
 
 
+class TheRunsTimeLimitHoldsForTheReview(unittest.TestCase):
+    """TK-BUD-003, 〈定義：執行限制的執行〉 時間 (#131): no request to the model, the capability probe included, is
+    sent that the time left may not cover; the task is blocked and says so."""
+
+    class Slow(adapters.Replay):
+        """Recorded responses behind an adapter that may wait `timeout` seconds for each, and takes `takes`."""
+
+        def __init__(self, responses, clock, timeout=60.0, takes=0.0):
+            super().__init__(responses)
+            self.timeout, self.clock, self.takes, self.probes = timeout, clock, takes, 0
+
+        def probe(self):
+            self.probes += 1
+            self.clock[0] += self.takes
+            return super().probe()
+
+        def review(self, request):
+            self.clock[0] += self.takes
+            return super().review(request)
+
+    def review(self, left, timeout=60.0, takes=0.0, **options):
+        clock = [0.0]
+        adapter = self.Slow(recorded(), clock, timeout, takes)
+        rec = model_review.review(sample_inventory(), files(), REQUIREMENTS, adapter, data_context='public_approved_sample',
+                                  time_left=None if left is None else (lambda: left - clock[0]), **options)
+        return rec, adapter
+
+    def test_with_less_time_left_than_a_request_may_take_nothing_is_sent_not_even_the_probe(self):
+        for left in (59.9, 1, 0, -5):
+            with self.subTest(left=left):
+                rec, adapter = self.review(left)
+                self.assertEqual((adapter.requests, adapter.probes), ([], 0))
+                self.assertEqual(len(rec['tasks']), len(TABLES))
+                for t in rec['tasks']:
+                    self.assertEqual((t['outcome'], t['coverage'], t['secrets']['sent']), ('unavailable', 'blocked', False))
+                    self.assertEqual(t['detail'], f'time limit: a request to the model may take 60 s and {max(left, 0):.0f} s '
+                                                  f"of the run's time limit are left")
+
+    def test_with_time_for_every_request_nothing_changes(self):
+        for left in (None, 60, 10_000):
+            with self.subTest(left=left):
+                rec, adapter = self.review(left)
+                self.assertEqual((len(adapter.requests), adapter.probes), (len(TABLES), 1))
+                self.assertEqual({t['coverage'] for t in rec['tasks']}, {'full'})
+
+    def test_the_tasks_that_fit_are_sent_and_the_later_ones_are_not(self):
+        # Each request takes 50 s and may take 60: of 200 s the probe uses 50, then two tasks fit (at 150 s, 150 + 60 > 200)
+        rec, adapter = self.review(200, takes=50.0)
+        self.assertEqual((adapter.probes, len(adapter.requests)), (1, 2))
+        self.assertEqual([t['coverage'] for t in rec['tasks']], ['full', 'full'] + ['blocked'] * (len(TABLES) - 2))
+        self.assertIn('50 s of the run', rec['tasks'][2]['detail'])
+
+    def test_recorded_responses_that_take_no_time_are_held_back_only_once_the_time_has_passed(self):
+        rec, adapter = self.review(0.5, timeout=0)
+        self.assertEqual(len(adapter.requests), len(TABLES))
+        rec, adapter = self.review(0, timeout=0)
+        self.assertEqual(adapter.requests, [])
+        self.assertIn('time limit', rec['tasks'][0]['detail'])
+
+    def test_a_split_task_keeps_the_parts_that_were_sent_and_is_blocked_for_the_rest(self):
+        inv = sample_inventory()
+        for item in inv['items']:
+            if item.get('ref') != 'public.documents':
+                continue
+            item['policies'] = [{'kind': 'policy', 'name': f'p{n}', 'table': 'public.documents', 'permissive': True,
+                                 'command': 'select', 'roles': ['authenticated'], 'using': str(n) * 800, 'with_check': None,
+                                 'source': {'file': 'supabase/migrations/20261031000002_document_policies.sql', 'line': 1},
+                                 'method': 'sql-rls-v1', 'supported_version': 'postgresql-17'} for n in range(3)]
+        inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
+        clock = [0.0]
+        adapter = self.Slow({DOCUMENTS: blocks(output())}, clock, takes=50.0)
+        items = model_review.applicable(model_review.bundle(adapter)['checklist'], {'kind': 'database'})
+        prefix = (len(model_review.bundle(adapter)['prompt'] + json.dumps(model_review.OUTPUT_SCHEMA))
+                  + len(json.dumps(items, ensure_ascii=False)) + len(json.dumps(sorted(REQUIREMENTS), ensure_ascii=False)))
+        rec = model_review.review(inv, files(), REQUIREMENTS, adapter, input_budget_limit=prefix + 1200,
+                                  data_context='public_approved_sample', time_left=lambda: 150 - clock[0])
+        task_ = rec['tasks'][0]
+        self.assertGreater(len(task_['parts']), 1)
+        # of 150 s the probe uses 50, the first part 50; at 100 s a second request (60 s) does not fit
+        self.assertEqual([p['sent'] for p in task_['parts']], [True] + [False] * (len(task_['parts']) - 1))
+        self.assertEqual((task_['coverage'], task_['secrets']['sent']), ('blocked', True))
+        self.assertIn('time limit', task_['detail'])
+        self.assertEqual(len(adapter.requests), 1)
+
+    def test_in_a_run_the_time_the_cases_used_counts_and_the_report_says_how_long_the_review_took(self):
+        ticks = iter(range(0, 100_000, 30))  # every look at the clock is 30 s later
+        clock = lambda: next(ticks)  # noqa: E731
+        m = cases(('READ-other-tenant', 'R1', {}))
+        m['limits']['max_duration_seconds'] = 300
+        adapter = adapters.Replay(recorded())
+        adapter.timeout = 120.0
+        prepare, _ = scripted.prepare_with(scripted.World(attempt=(403, [])))
+        rep = scan.run(m, prepare=prepare, model=adapter, clock=clock).report
+        self.assertEqual(report.validate(rep), [])
+        tasks = rep['model_review']['tasks']
+        sent = [t for t in tasks if t['secrets']['sent']]
+        held = [t for t in tasks if not t['secrets']['sent']]
+        self.assertTrue(held)  # the limit was reached during the review
+        self.assertLess(len(sent), len(tasks))
+        self.assertTrue(all('time limit' in t['detail'] for t in held))
+        self.assertEqual(len(adapter.requests), len(sent))
+        self.assertEqual(rep['status'], 'partial')
+        self.assertIn('review tasks got no usable answer', rep['status_reason'])
+        # what the run used is read after the review, not before it
+        self.assertGreater(rep['limits']['elapsed_seconds'], 300 - 120)
+
+    def test_a_run_with_time_to_spare_reviews_every_task(self):
+        rep, adapter = scan_with(recorded())
+        self.assertEqual(len(adapter.requests), len(TABLES))
+        self.assertEqual(rep['status'], 'completed')
+
+
+class AReportSaysWhyATaskWasNotSent(unittest.TestCase):
+    """TK-SEC-002 in the report: a task that was not sent failed its secret scan or was held back before
+    sending for a reason the toolkit names; the run's time limit is one of them (#131)."""
+
+    def held_back(self, detail):
+        rep, _ = scan_with(recorded())
+        task_ = rep['model_review']['tasks'][0]
+        task_.update(outcome='unavailable', coverage='blocked', item_states=[], detail=detail, input_digest=None)
+        task_['secrets'].update(sent=False, input_masked=0, output_masked=0)
+        rep['model_review']['secrets']['not_sent'] = [task_['task_id']]
+        rep['model_review']['candidates'] = [c for c in rep['model_review']['candidates'] if c['task_id'] != task_['task_id']]
+        rep['status'], rep['status_reason'] = 'partial', 'a review task got no usable answer'
+        return [p for p in report.validate(rep) if 'was not sent exactly' in p]
+
+    def test_a_task_held_back_by_the_time_limit_is_a_valid_record(self):
+        self.assertEqual(self.held_back("time limit: a request to the model may take 60 s and 5 s of the run's "
+                                        'time limit are left'), [])
+
+    def test_a_task_not_sent_for_no_named_reason_is_refused(self):
+        for detail in ('', 'the model was busy', 'timed out', 'no time limit: all is well'):
+            with self.subTest(detail=detail):
+                self.assertTrue(self.held_back(detail))
+
+
 class TheReportIsCheckedAgainstItsModelReview(unittest.TestCase):
     def setUp(self):
         self.rep, _ = scan_with(recorded(documents=blocks(output([CANDIDATE], **{'CL-AUTHZ-OBJ-001': 'candidate'}))))
