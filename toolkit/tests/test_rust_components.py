@@ -223,16 +223,13 @@ class WiredPipelineGovernanceTests(unittest.TestCase):
             relay.close()
         self.assertIsNotNone(relay.proc.poll())
 
-    def test_cli_model_flag_refuses_unknown_model_and_rustc_is_pinned(self):
+    def test_cli_model_flag_refuses_unknown_model(self):
         import io
-        from toolkit import e1, scan
+        from toolkit import scan
         err = io.StringIO()
         code = scan.main(['--manifest', 'nonexistent.json', '--out', '/tmp/x', '--model', 'no-such-model'], io.StringIO(), err)
         self.assertEqual(code, scan.EXIT_REFUSED)
         self.assertIn('not in toolkit/model-registry.json', err.getvalue())
-        matrix = e1.load_matrix()
-        self.assertEqual(matrix['tools']['rustc']['version'], '1.93.1')
-        self.assertTrue(matrix['tools']['rustc']['binary_sha256'])
 
 
 if __name__ == '__main__':

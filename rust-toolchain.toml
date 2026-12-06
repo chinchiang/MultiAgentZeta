@@ -1,0 +1,6 @@
+# The Rust toolchain the components in rust/ are built and tested with (TK-SUP-002, TK-SCP-001). rustup reads this
+# file from the directory cargo is run in; toolkit/support-matrix.json pins the same version with the digest of its
+# compiler, and toolkit/tools/check_rust_toolchain.py compares the toolchain in use with both.
+[toolchain]
+channel = "1.93.1"
+profile = "minimal"
