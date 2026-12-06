@@ -1,9 +1,10 @@
 #![forbid(unsafe_code)]
 //! Secret scanner and masker (TK-SEC-001..005, ADR-0003).
 //!
-//! Zero external crates, zero `unsafe`, no backtracking regular expressions. Not linear in the input: a
-//! `-----BEGIN ... PRIVATE KEY-----` without its end is searched for to the end of the input each time, so
-//! many of them cost quadratic time (measured, ADR-0003 revision v1.4.96). The caller's timeout bounds it.
+//! Zero external crates, zero `unsafe`, no backtracking regular expressions. The scan was quadratic in the
+//! number of hits and of unfinished private-key headers (measured, ADR-0003 revisions v1.4.96 and v1.4.103);
+//! the three causes are gone and the measured time now grows with the size of the input. That is a
+//! measurement on the shapes tried, not a proof for every input; the caller's timeout still bounds a scan.
 //! Protocol (stdin -> stdout, single JSON object):
 //!   Input:  {"op": "scan" | "mask", "salt_hex": "<hex>", "text": "<string>"}
 //!   Output: {"rule_version": "maz-secrets-rules-v1", "masked": "<string>", "hits": [...]}
@@ -211,34 +212,58 @@ struct Hit {
     fp: String,
 }
 
-fn overlaps(found: &[(usize, usize, &'static str)], start: usize, end: usize) -> bool {
-    found.iter().any(|&(s, e, _)| s < end && start < e)
+/// The spans found so far. None of them overlaps another, so whether a new span overlaps one is settled by the
+/// span that starts last before the new one ends: looking at every span for every hit made the scan quadratic in
+/// the number of hits (#142).
+struct Spans {
+    by_start: std::collections::BTreeMap<usize, (usize, &'static str)>,
+}
+
+impl Spans {
+    fn new() -> Self {
+        Self { by_start: std::collections::BTreeMap::new() }
+    }
+
+    fn overlaps(&self, start: usize, end: usize) -> bool {
+        self.by_start.range(..end).next_back().is_some_and(|(_, &(e, _))| start < e)
+    }
+
+    fn push(&mut self, (start, end, kind): (usize, usize, &'static str)) {
+        self.by_start.insert(start, (end, kind));
+    }
+
+    /// In the order of their start.
+    fn into_sorted(self) -> Vec<(usize, usize, &'static str)> {
+        self.by_start.into_iter().map(|(s, (e, k))| (s, e, k)).collect()
+    }
+}
+
+fn overlaps(found: &Spans, start: usize, end: usize) -> bool {
+    found.overlaps(start, end)
 }
 
 fn find_spans(text: &str) -> Vec<(usize, usize, &'static str)> {
     let bytes = text.as_bytes();
     let n = bytes.len();
-    let mut found: Vec<(usize, usize, &'static str)> = Vec::new();
+    let mut found = Spans::new();
 
-    // 1. Private key blocks
+    // 1. Private key blocks: from a BEGIN, the next "PRIVATE KEY-----", the next "-----END " after it and the
+    // next "PRIVATE KEY-----" after that. Each of the three is looked for to the end of the text, and when one
+    // is not there it is not there for any later BEGIN either: a later BEGIN looks in a part of the same text.
+    // So the first BEGIN that cannot be completed ends the search; trying each later one made it quadratic (#142).
     let mut i = 0;
     while let Some(rel) = text[i..].find("-----BEGIN ") {
         let start = i + rel;
-        if let Some(hdr_end_rel) = text[start..].find("PRIVATE KEY-----") {
-            let after_hdr = start + hdr_end_rel + "PRIVATE KEY-----".len();
-            if let Some(end_rel) = text[after_hdr..].find("-----END ") {
-                let end_start = after_hdr + end_rel;
-                if let Some(tail_rel) = text[end_start..].find("PRIVATE KEY-----") {
-                    let end = end_start + tail_rel + "PRIVATE KEY-----".len();
-                    if !overlaps(&found, start, end) {
-                        found.push((start, end, "private_key"));
-                    }
-                    i = end;
-                    continue;
-                }
-            }
+        let Some(hdr_end_rel) = text[start..].find("PRIVATE KEY-----") else { break };
+        let after_hdr = start + hdr_end_rel + "PRIVATE KEY-----".len();
+        let Some(end_rel) = text[after_hdr..].find("-----END ") else { break };
+        let end_start = after_hdr + end_rel;
+        let Some(tail_rel) = text[end_start..].find("PRIVATE KEY-----") else { break };
+        let end = end_start + tail_rel + "PRIVATE KEY-----".len();
+        if !overlaps(&found, start, end) {
+            found.push((start, end, "private_key"));
         }
-        i = start + 11;
+        i = end;
     }
 
     // 2. Prefix-based linear scans: sb_secret_, sk-, AIza, gh[pousr]_, AKIA, eyJ (JWT)
@@ -389,8 +414,7 @@ fn find_spans(text: &str) -> Vec<(usize, usize, &'static str)> {
         }
     }
 
-    found.sort_by_key(|&(s, _, _)| s);
-    found
+    found.into_sorted()
 }
 
 fn mask_text(salt: &[u8], text: &str) -> (String, Vec<Hit>) {
@@ -398,8 +422,11 @@ fn mask_text(salt: &[u8], text: &str) -> (String, Vec<Hit>) {
     let mut out = String::with_capacity(text.len());
     let mut hits = Vec::with_capacity(spans.len());
     let mut at = 0;
+    let mut line = 1;
+    let mut counted = 0; // the lines up to here are counted: the spans come in order, so no line is counted twice
     for (start, end, kind) in spans {
-        let line = text[..start].bytes().filter(|&b| b == b'\n').count() + 1;
+        line += text.as_bytes()[counted..start].iter().filter(|&&b| b == b'\n').count();
+        counted = start;
         let fp = fingerprint(salt, &text[start..end]);
         out.push_str(&text[at..start]);
         out.push_str(&format!("<SECRET:{}:fp={}>", kind, fp));
@@ -714,6 +741,54 @@ mod tests {
         // Second scan finds nothing
         let (_, second) = mask_text(salt, &masked);
         assert!(second.is_empty());
+    }
+
+    fn kinds(text: &str) -> Vec<(&'static str, String)> {
+        find_spans(text).into_iter().map(|(s, e, k)| (k, text[s..e].to_string())).collect()
+    }
+
+    #[test]
+    fn private_key_blocks_are_found_whole_and_in_order() {
+        let one = "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----";
+        let two = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----";
+        // two blocks with text between them, and two that touch
+        assert_eq!(kinds(&format!("a\n{one}\nb\n{two}\nc")), vec![("private_key", one.to_string()), ("private_key", two.to_string())]);
+        assert_eq!(kinds(&format!("{one}{two}")), vec![("private_key", one.to_string()), ("private_key", two.to_string())]);
+        // the kinds named at BEGIN and END need not be the same: the block runs to the next "PRIVATE KEY-----" after an END
+        let mixed = "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END EC PRIVATE KEY-----";
+        assert_eq!(kinds(mixed), vec![("private_key", mixed.to_string())]);
+    }
+
+    #[test]
+    fn a_header_that_is_never_completed_is_no_private_key_and_ends_the_search() {
+        for text in ["-----BEGIN RSA PRIVATE KEY-----\nAAAA\n", "-----BEGIN something\n"] {
+            assert!(kinds(&text.repeat(50)).iter().all(|(k, _)| *k != "private_key"), "{text}");
+        }
+        // an END that names no private key completes nothing on its own ...
+        assert!(kinds("-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END nothing\n").is_empty());
+        // ... but the block runs on to the next "PRIVATE KEY-----", here the header of the block that follows
+        let run_on = "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END nothing\n-----BEGIN RSA PRIVATE KEY-----";
+        assert_eq!(kinds(run_on), vec![("private_key", run_on.to_string())]);
+        // a complete block before the unfinished headers is still found; nothing after them can be one
+        let one = "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----";
+        let text = format!("{one}\n-----BEGIN RSA PRIVATE KEY-----\n-----BEGIN x\n");
+        assert_eq!(kinds(&text), vec![("private_key", one.to_string())]);
+    }
+
+    #[test]
+    fn a_span_inside_one_already_found_is_not_found_again() {
+        // the assignment's value lies inside the private key block: one hit, the block
+        let text = "-----BEGIN RSA PRIVATE KEY-----\nAPI_KEY = \"abcdefghijklmnop1234\"\n-----END RSA PRIVATE KEY-----\nAPI_KEY = \"zyxwvutsrqponmlk9876\"";
+        let found = kinds(text);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].0, "private_key");
+        assert_eq!(found[1], ("assigned_secret", "zyxwvutsrqponmlk9876".to_string()));
+    }
+
+    #[test]
+    fn hits_carry_the_line_they_start_on() {
+        let (_, hits) = mask_text(b"0123456789abcdef", "a\nb\nk = sb_secret_ABCDEFGHIJKLMNOPQRST\n\n\nk = sb_secret_ZYXWVUTSRQPONMLKJIHG\nsb_secret_AAAAAAAAAAAAAAAAAAAA sb_secret_BBBBBBBBBBBBBBBBBBBB");
+        assert_eq!(hits.iter().map(|h| h.line).collect::<Vec<_>>(), vec![3, 6, 7, 7]);
     }
 
     #[test]
