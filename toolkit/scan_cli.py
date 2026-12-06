@@ -83,6 +83,21 @@ def _read_manifest(path):
     return manifest
 
 
+def _capability_record(path, manifest):
+    """The path of the capability verification record, or None when none was named. Like every record of the
+    control zone it may not be inside the source under test, where the code under test could write it."""
+    if not path:
+        return None
+    target = manifest.get('target')
+    project = target.get('project') if isinstance(target, dict) else None
+    if not isinstance(project, str) or not project:
+        raise _Refused('the capability verification record cannot be placed: the ScanManifest names no target.project')
+    try:
+        return control.outside_source(path, project, 'capability verification record')
+    except control.RecordUnusable as e:
+        raise _Refused(str(e)) from e
+
+
 def _output_directory(path, manifest):
     """The directory the report goes to, created and checked before the run so that a run is never made
     whose report cannot be written: outside the source under test, which the code under test could write
@@ -212,11 +227,16 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
     parser.add_argument('--resume', help='the output directory of an earlier run of the same ScanManifest inputs: '
                                          'its judged cases are carried over, the others run again')
     parser.add_argument('--model', help='optional model id from toolkit/model-registry.json (TK-MOD-001)')
+    parser.add_argument('--capability-record', help='with --model: a file of the control zone that keeps a '
+                                                    'capability probe that succeeded, so that a run within its '
+                                                    'validity period does not probe again (TK-MOD-011)')
     args = parser.parse_args(argv)
     resume = None
     entry = None
     model_adapter = None
     try:
+        if args.capability_record and not args.model:
+            raise _Refused('--capability-record is only used with --model')
         if args.model:
             from toolkit import adapters, model_registry
             try:
@@ -232,6 +252,7 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
             else:
                 raise _Refused(f'provider {entry.get("provider")!r} has no CLI adapter enabled in this version')
         manifest = _read_manifest(args.manifest)
+        capability_record = _capability_record(args.capability_record, manifest)
         if args.resume:
             resume = load_resume(args.resume)
         directory = _output_directory(args.out, manifest)
@@ -259,7 +280,8 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
     signals = _Signals(abort, err)
     try:
         done = scan.run(manifest, prepare=prepare, abort=abort, self_validation=args.self_validation, journal=log,
-                        resume=resume, model=model_adapter, registry_entry=entry)
+                        resume=resume, model=model_adapter, registry_entry=entry,
+                        capability_record=capability_record)
         if signals.forced:  # forced while the stack was being removed: that is over, and there is still no report
             raise KeyboardInterrupt
         log.write('ended', status=done.report['status'])

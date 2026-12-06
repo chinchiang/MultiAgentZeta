@@ -118,6 +118,12 @@ class GeminiAdapter:
         self.endpoint = endpoint or f'https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent'
         self.timeout = timeout
 
+    def credential_tag(self, salt):
+        """What this adapter's credential is known by in the control zone's capability verification record
+        (TK-MOD-011): a hash keyed with the project's salt, never the credential. None without a credential."""
+        from toolkit import capability_record
+        return capability_record.credential_tag(salt, self._api_key)
+
     def _build_payload(self, request):
         prompt = (
             f"{request['prompt']}\n\n"

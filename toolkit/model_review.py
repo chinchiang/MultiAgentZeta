@@ -10,6 +10,7 @@ import copy
 import hashlib
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 import jsonschema
@@ -430,16 +431,33 @@ def _time_short(adapter, time_left):
     return None
 
 
+def _keep_verification(verifications, entry, tag, ok, check, checked_at):
+    """Write a probe that succeeded to the control zone's record. Returns what became of the record in this
+    run: 'no credential', 'unreadable: why', 'used', 'written', 'not written: why' or 'unchanged'."""
+    if not tag:
+        return 'no credential'
+    unreadable = verifications.problem
+    if ok and check['probed']:
+        moment = checked_at if isinstance(checked_at, str) else checked_at.strftime('%Y-%m-%dT%H:%M:%SZ')
+        problem = verifications.record(entry, tag, moment)
+        return f'not written: {problem}' if problem else 'written'
+    if unreadable:
+        return f'unreadable: {unreadable}'
+    return 'used' if check.get('verification_source') == 'control_zone' and check['verification'] == 'fresh' else 'unchanged'
+
+
 def review(inventory, files, requirements, adapter, checklist=None, scanner=None, project=None, *,
            registry_entry=None, data_context='unknown', legal_isolation=False,
-           allowlist=None, ledger=None, input_budget_limit=None, now=None, time_left=None):
+           allowlist=None, ledger=None, input_budget_limit=None, now=None, time_left=None, verifications=None):
     """Review every task of the inventory with one model (#13, #14, #16, #17, #18).
 
     Enforces model registry & capability check (TK-MOD-010, TK-MOD-011), data routing & allowlist
     (TK-RTE-001..005, TK-REV-010), input budget (TK-REV-006..009), atomic pre-dispatch cost ledger
     (TK-BUD-001, TK-BUD-002), secret scanning & masking (TK-SEC-001..006), and prompt-injection
     provenance/signals (TK-PIJ-001..005). time_left() gives the seconds left of the run's time limit; no
-    request, the capability probe included, is sent that it may not cover (TK-BUD-003).
+    request, the capability probe included, is sent that it may not cover (TK-BUD-003). verifications is the
+    control zone's capability verification record (capability_record.Store): a probe that succeeds is written to
+    it, and a verification it holds of this model and credential stands in for the registry's time (TK-MOD-011).
     """
     refuse_write_access(adapter)
     scanner = scanner if scanner is not None else secrets_scan.Scanner(os.urandom(32))
@@ -481,8 +499,18 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                 found = dict(adapter.probe())
                 usage = found.pop('usage', None)
                 return {**found, 'cost_usd': None if usage is None else _usage_cost(checked, usage)}
-        ok_cap, reg_check = model_registry.check_capabilities(entry, now=now, ledger=ledger, probe=probe,
-                                                             probe_cost_usd=probe_cost)
+        # 執行前能力檢查: a verification kept in the control zone, of this entry and this credential, is the time
+        # the freshness is judged by; whether it is fresh is still check_capabilities' to say.
+        tag = verifications.tag(adapter) if verifications is not None else None
+        kept = verifications.verified_at(entry, tag) if tag else None
+        checked_at = now if now is not None else datetime.now(timezone.utc)
+        ok_cap, reg_check = model_registry.check_capabilities(
+            {**entry, 'capability_verified_at': kept} if kept else entry, now=checked_at, ledger=ledger, probe=probe,
+            probe_cost_usd=probe_cost)
+        if reg_check['verification'] is not None:
+            reg_check['verification_source'] = 'control_zone' if kept else 'registry'
+        if verifications is not None:
+            reg_check['verification_record'] = _keep_verification(verifications, entry, tag, ok_cap, reg_check, checked_at)
         if route_dec is not None and not route_dec['allowed']:
             pre_block_detail = f'route blocked: {route_dec["reason"]}'
         elif unpaid:
