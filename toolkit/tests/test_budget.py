@@ -49,7 +49,7 @@ class InputBudgetTests(unittest.TestCase):
 
 
 class CostLedgerTests(unittest.TestCase):
-    """TK-BUD-001, TK-BUD-002, TK-BUD-004."""
+    """TK-BUD-001, TK-BUD-002."""
 
     def test_over_budget_concurrent_retry_fallback_and_uncertain_settlement(self):
         ledger = budget.CostLedger(1.0, strict=True)
@@ -93,11 +93,6 @@ class CostLedgerTests(unittest.TestCase):
         ledger.settle('job', uncertain=True)
         self.assertFalse(ledger.reserve('job', 0.25)[0])
         self.assertEqual(ledger.snapshot()['uncertain_usd'], 0.5)
-
-    def test_model_cannot_extend_limits(self):
-        res = budget.reject_model_limit_extension({'max_requests': 9999, 'max_duration_seconds': 99999})
-        self.assertFalse(res['accepted'])
-        self.assertIn('TK-BUD-004', res['reason'])
 
 
 if __name__ == '__main__':

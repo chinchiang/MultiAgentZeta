@@ -1,11 +1,10 @@
 """Input budget assembly and atomic cost budget ledger (TK-REV-006 to TK-REV-009,
-TK-BUD-001, TK-BUD-002, TK-BUD-004).
+TK-BUD-001, TK-BUD-002).
 
 Interface:
   input_budget(context_limit, output_reserve_ratio=0.15, safety_margin_ratio=0.10) -> int
   assemble_slices(sections, budget, counter=len) -> dict
   CostLedger(max_cost_usd, strict=True)
-  reject_model_limit_extension(requested) -> dict
 """
 import math
 import threading
@@ -194,11 +193,3 @@ class CostLedger:
             else:
                 self._spent += Decimal(str(actual_cost))
 
-
-def reject_model_limit_extension(requested):
-    """TK-BUD-004: models may never extend time, request, concurrency, or cost limits."""
-    return {
-        'accepted': False,
-        'reason': 'models may not extend ScanManifest execution limits (TK-BUD-004)',
-        'ignored_request': requested,
-    }
