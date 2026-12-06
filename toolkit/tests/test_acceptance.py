@@ -59,10 +59,8 @@ def groups(record):
 
 
 # What the supply-chain group reports of the repository as it is, written here by hand. docker-engine: Ubuntu's
-# docker.io package cannot be pinned to a revision. rustc: its pin changed (#139) and the change record that cites a CI
-# run with the new pin follows that run; until then acceptance says, truly, that it has none.
-KNOWN_GAPS = [{'component': 'docker-engine', 'kind': 'tool', 'missing': ['source', 'digest']},
-              {'component': 'rustc', 'kind': 'tool', 'missing': ['change_record']}]
+# docker.io package cannot be pinned to a revision.
+KNOWN_GAPS = [{'component': 'docker-engine', 'kind': 'tool', 'missing': ['source', 'digest']}]
 
 
 class TheGroundTruth(unittest.TestCase):
