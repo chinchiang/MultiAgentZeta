@@ -68,9 +68,17 @@ jobs:
           python3 -m venv .venv
           .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r toolkit/requirements.lock
 
+      - name: Pull the build images pinned by the support matrix
+        # The sandbox runs a build image by its digest, so pulling it here changes nothing about what runs. Left
+        # to the first sandbox test, a registry that refuses the pull surfaced about 35 minutes into the run as
+        # "the sandbox could not be started" (#107); here it fails in the first minutes and prints what the
+        # registry said. The attempts and waits are bounded in the tool, with their reasons (#145).
+        run: python3 -I toolkit/tools/pull_build_images.py
+
       - name: Run toolkit tests, environment tests included
         # Service images are not pre-pulled or cached: supabase start pulls by tag, as on a
-        # user's machine, so a moved tag fails the digest check here too.
+        # user's machine, so a moved tag fails the digest check here too. The build images above are
+        # another matter: they are only ever pulled by digest.
         env:
           MAZ_ENV_TESTS: '1'
         run: .venv/bin/python -I -m unittest discover -s toolkit/tests -t . -v
