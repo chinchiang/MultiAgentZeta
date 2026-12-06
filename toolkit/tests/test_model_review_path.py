@@ -572,6 +572,175 @@ class TheRunsTimeLimitHoldsForTheReview(unittest.TestCase):
         self.assertEqual(rep['status'], 'completed')
 
 
+class InTurn(adapters.Replay):
+    """Recorded responses given back in the order of the requests: one for each part of a split task."""
+
+    def __init__(self, answers):
+        super().__init__({})
+        self.answers = list(answers)
+
+    def review(self, request):
+        self.requests.append(request)
+        return adapters.final_content(self.answers[len(self.requests) - 1])
+
+
+# How much room beyond the fixed part of a request splits the five policies of the documents table into that many
+# parts (found by trying; test_the_review_is_split_as_the_tests_here_assume holds it).
+ROOM_FOR_PARTS = {2: 1200, 3: 800}
+
+
+def split_review(answers, **options):
+    """The review of the documents table with an input budget too small for its policies in one request: it is
+    sent in as many parts as there are answers (two or three). Returns the task's record, the whole record and
+    the adapter."""
+    inv = sample_inventory()
+    inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
+    adapter = InTurn(answers)
+    items = model_review.applicable(model_review.bundle(adapter)['checklist'], {'kind': 'database'})
+    prefix = (len(model_review.bundle(adapter)['prompt'] + json.dumps(model_review.OUTPUT_SCHEMA))
+              + len(json.dumps(items, ensure_ascii=False)) + len(json.dumps(sorted(REQUIREMENTS), ensure_ascii=False)))
+    rec = model_review.review(inv, files(), REQUIREMENTS, adapter, input_budget_limit=prefix + ROOM_FOR_PARTS[len(answers)],
+                              data_context='public_approved_sample', **options)
+    return rec['tasks'][0], rec, adapter
+
+
+def states(items):
+    return {i['item_id']: i['state'] for i in items}
+
+
+class WhatASplitTaskSaysOfItsItems(unittest.TestCase):
+    """TK-REV-019, 〈定義：模型審查的最小路徑〉 分片紀錄 (#133): each part keeps what it said of every checklist item,
+    and the task says the more cautious of it. Nothing a later part said is dropped."""
+    A, B, C, D = ITEMS
+
+    def test_the_review_is_split_as_the_tests_here_assume(self):
+        for n in ROOM_FOR_PARTS:
+            task_, _, adapter = split_review([blocks(output())] * n)
+            self.assertEqual((len(task_['parts']), len(adapter.requests), task_['coverage']), (n, n, 'full'))
+
+    def test_an_item_a_later_part_could_not_determine_is_undetermined_and_names_that_part(self):
+        task_, _, _ = split_review([blocks(output()), blocks(output(**{self.B: 'undetermined'}))])
+        self.assertEqual(task_['coverage'], 'full')
+        self.assertEqual(states(task_['item_states']), {self.A: 'checked_none', self.B: 'undetermined',
+                                                        self.C: 'checked_none', self.D: 'checked_none'})
+        said = next(i for i in task_['item_states'] if i['item_id'] == self.B)
+        self.assertEqual(said['reason'], 'part 2: the slice lacks the column grants')
+
+    def test_an_item_any_part_has_a_candidate_for_is_a_candidate(self):
+        with_candidate = blocks(output([CANDIDATE], **{self.A: 'candidate'}))
+        for answers in ([blocks(output()), with_candidate], [with_candidate, blocks(output())],
+                        [blocks(output(**{self.A: 'undetermined'})), with_candidate]):
+            task_, rec, _ = split_review(answers)
+            self.assertEqual(states(task_['item_states'])[self.A], 'candidate')
+            self.assertNotIn('reason', next(i for i in task_['item_states'] if i['item_id'] == self.A))
+            self.assertEqual(len(rec['candidates']), 1)
+
+    def test_an_item_is_checked_none_only_when_every_part_says_so(self):
+        task_, _, _ = split_review([blocks(output())] * 3)
+        self.assertEqual(set(states(task_['item_states']).values()), {'checked_none'})
+        task_, _, _ = split_review([blocks(output()), blocks(output()), blocks(output(**{self.D: 'undetermined'}))])
+        self.assertEqual(states(task_['item_states'])[self.D], 'undetermined')
+
+    def test_parts_that_could_not_determine_the_same_item_are_all_named(self):
+        task_, _, _ = split_review([blocks(output(**{self.C: 'undetermined'})), blocks(output()),
+                                    blocks(output(**{self.C: 'undetermined'}))])
+        said = next(i for i in task_['item_states'] if i['item_id'] == self.C)
+        self.assertEqual(said['reason'], 'part 1: the slice lacks the column grants; part 3: the slice lacks the column grants')
+
+    def test_each_part_keeps_what_it_said_as_it_said_it(self):
+        first, second = output(**{self.A: 'undetermined'}), output(**{self.B: 'undetermined'})
+        task_, _, _ = split_review([blocks(first), blocks(second)])
+        self.assertEqual([p['item_states'] for p in task_['parts']], [first['items'], second['items']])
+
+    def test_a_part_without_an_answer_blocks_the_task_and_the_answered_part_keeps_its_words(self):
+        said = output(**{self.A: 'undetermined'})
+        for answers, kept in (([blocks(said), blocks(output(), stop='refusal')], 0),
+                              ([blocks(output(), stop='max_tokens'), blocks(said)], 1)):
+            task_, _, _ = split_review(answers)
+            self.assertEqual((task_['coverage'], task_['item_states']), ('blocked', []))  # nothing is said for the task
+            self.assertEqual(task_['parts'][kept]['item_states'], said['items'])
+            self.assertEqual(task_['parts'][1 - kept]['item_states'], [])
+
+    def test_a_task_that_is_not_split_is_as_before(self):
+        rec, _ = reviewed(recorded(documents=blocks(output(**{self.B: 'undetermined'}))))
+        whole = task(rec)
+        self.assertNotIn('parts', whole)
+        self.assertEqual(states(whole['item_states'])[self.B], 'undetermined')
+        self.assertEqual(next(i for i in whole['item_states'] if i['item_id'] == self.B)['reason'],
+                         'the slice lacks the column grants')
+
+    # --- the report -----------------------------------------------------------------------------------------
+
+    def report_with_split(self, answers):
+        task_, _, _ = split_review(answers)
+        rep, _ = scan_with(recorded())
+        mine = next(t for t in rep['model_review']['tasks'] if t['task_id'] == DOCUMENTS)
+        mine.update(parts=task_['parts'], input_digest=None, item_states=task_['item_states'],
+                    outcome=task_['outcome'], coverage=task_['coverage'], detail=task_['detail'])
+        return rep, mine
+
+    def problems(self, rep):
+        return [p for p in report.validate(rep) if 'TK-REV-019' in p or 'item states and no answer' in p]
+
+    def test_the_report_holds_the_task_to_what_its_parts_said_together(self):
+        rep, mine = self.report_with_split([blocks(output()), blocks(output(**{self.B: 'undetermined'}))])
+        self.assertEqual(report.validate(rep), [])
+        for item in mine['item_states']:  # the report now says less than the second part did
+            item['state'] = 'checked_none'
+            item.pop('reason', None)
+        self.assertEqual(len(self.problems(rep)), 1)
+
+    def test_a_task_that_states_fewer_or_other_items_than_its_parts_is_refused(self):
+        for change in (lambda items: items.pop(), lambda items: items[0].update(item_id='CL-OTHER'),
+                       lambda items: items.append({'item_id': 'CL-EXTRA', 'state': 'checked_none'})):
+            rep, mine = self.report_with_split([blocks(output())] * 2)
+            change(mine['item_states'])
+            self.assertEqual(len(self.problems(rep)), 1)
+
+    def test_a_part_that_states_items_without_an_answer_is_refused(self):
+        rep, mine = self.report_with_split([blocks(output()), blocks(output(), stop='refusal')])
+        rep['status'], rep['status_reason'] = 'partial', 'a review task got no usable answer'
+        self.assertEqual(self.problems(rep), [])
+        mine['parts'][1]['item_states'] = [{'item_id': self.A, 'state': 'checked_none'}]
+        self.assertEqual(len(self.problems(rep)), 1)
+
+    def test_a_part_must_say_what_it_said(self):
+        rep, mine = self.report_with_split([blocks(output())] * 2)
+        del mine['parts'][0]['item_states']
+        self.assertTrue(any('item_states' in p for p in report.validate(rep)))
+
+    def test_the_markdown_shows_each_parts_words_beside_the_tasks(self):
+        rep, _ = self.report_with_split([blocks(output()), blocks(output(**{self.B: 'undetermined'}))])
+        row = next(line for line in report.render_markdown(rep).splitlines() if DOCUMENTS in line and '切片 1' in line)
+        self.assertIn(f'合併：`{self.A}` 已檢查未發現、`{self.B}` 無法判定', row)  # written here by hand
+        self.assertIn(f'切片 1：`{self.A}` 已檢查未發現、`{self.B}` 已檢查未發現', row)
+        self.assertIn(f'切片 2：`{self.A}` 已檢查未發現、`{self.B}` 無法判定', row)
+
+
+class TheOrderOfCaution(unittest.TestCase):
+    """report.combined_item_states: candidate before undetermined before checked_none."""
+
+    def combined(self, *parts):
+        return report.combined_item_states([[{'item_id': 'X', 'state': s, **({'reason': f'r{n}'} if s == 'undetermined' else {})}]
+                                            for n, s in enumerate(parts, 1)])
+
+    def test_every_pair_of_states(self):
+        expected = {('checked_none', 'checked_none'): 'checked_none', ('checked_none', 'undetermined'): 'undetermined',
+                    ('undetermined', 'checked_none'): 'undetermined', ('undetermined', 'undetermined'): 'undetermined',
+                    ('candidate', 'checked_none'): 'candidate', ('checked_none', 'candidate'): 'candidate',
+                    ('candidate', 'undetermined'): 'candidate', ('undetermined', 'candidate'): 'candidate',
+                    ('candidate', 'candidate'): 'candidate'}
+        for pair, state in expected.items():
+            with self.subTest(pair=pair):
+                self.assertEqual(self.combined(*pair)[0]['state'], state)
+
+    def test_an_item_only_some_parts_speak_of_keeps_what_they_said(self):
+        got = report.combined_item_states([[{'item_id': 'X', 'state': 'checked_none'}],
+                                           [{'item_id': 'Y', 'state': 'undetermined', 'reason': 'why'}], []])
+        self.assertEqual(got, [{'item_id': 'X', 'state': 'checked_none'},
+                               {'item_id': 'Y', 'state': 'undetermined', 'reason': 'part 2: why'}])
+
+
 class AReportSaysWhyATaskWasNotSent(unittest.TestCase):
     """TK-SEC-002 in the report: a task that was not sent failed its secret scan or was held back before
     sending for a reason the toolkit names; the run's time limit is one of them (#131)."""

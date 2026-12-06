@@ -100,6 +100,31 @@ def evidence_reference(evidence, captured_at):
     return {**ref, 'digest': evidence_digest(ref)}
 
 
+# 〈定義：模型審查的最小路徑〉 分片紀錄 (TK-REV-019): the more cautious of what the parts said comes first.
+ITEM_STATE_ORDER = ('candidate', 'undetermined', 'checked_none')
+
+
+def combined_item_states(parts):
+    """What a split task says of each checklist item, from what each of its parts said (their item_states, in
+    the order of the parts): 'candidate' when any part says so; else 'undetermined' when any part does, with the
+    parts and their reasons; 'checked_none' only when every part says it. Nothing a part said is dropped."""
+    said = {}
+    for number, states in enumerate(parts, 1):
+        for item in states:
+            said.setdefault(item['item_id'], []).append((number, item))
+    combined = []
+    for item_id, by_part in said.items():
+        state = min((item['state'] for _, item in by_part), key=ITEM_STATE_ORDER.index)
+        entry = {'item_id': item_id, 'state': state}
+        if state == 'undetermined':
+            reasons = [f'part {number}: {item["reason"]}' for number, item in by_part
+                       if item['state'] == 'undetermined' and item.get('reason')]
+            if reasons:
+                entry['reason'] = '; '.join(reasons)
+        combined.append(entry)
+    return combined
+
+
 def _digest_matches(evidence):
     """Whether the evidence still has the content its digest was made over. A digest that is not
     sha256:<64 hex>, or content that cannot be put into a digest at all, does not match."""
@@ -360,6 +385,19 @@ def _model_review_problems(doc):
                     or t.get('outcome') not in [p.get('outcome') for p in parts]
                     or (t.get('outcome') == 'answered') != all(p.get('outcome') == 'answered' for p in parts)):
                 problems.append('model_review: inconsistent split task dispatch or outcome')
+            # TK-REV-019: each part keeps what it said, and the task says the more cautious of it
+            stated = [p.get('item_states') for p in parts]
+            if not all(isinstance(s, list) and all(isinstance(i, dict) and i.get('state') in ITEM_STATE_ORDER
+                                                   and isinstance(i.get('item_id'), str) for i in s) for s in stated):
+                continue  # the schema reports the malformed states
+            if any(s and p.get('outcome') != 'answered' for s, p in zip(stated, parts)):
+                problems.append(f'model_review: task {t.get("task_id")!r} has a part with item states and no answer')
+            if t.get('outcome') == 'answered':
+                want = [(i['item_id'], i['state']) for i in combined_item_states(stated)]
+                have = [(i.get('item_id'), i.get('state')) for i in t.get('item_states') or [] if isinstance(i, dict)]
+                if sorted(want) != sorted(have):
+                    problems.append(f'model_review: task {t.get("task_id")!r} states its items otherwise than its '
+                                    f'parts do together (TK-REV-019)')
             continue
         if (t.get('outcome') == 'secret_scan_failed' and sent and not detail.startswith('the answer was not used')) \
                 or (sent is False and t.get('outcome') != 'secret_scan_failed' and not gov_blocked):

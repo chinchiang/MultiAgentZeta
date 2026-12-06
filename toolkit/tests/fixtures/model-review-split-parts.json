@@ -1,11 +1,13 @@
 [
   {
     "input_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "item_states": [],
     "outcome": "answered",
     "sent": true
   },
   {
     "input_digest": null,
+    "item_states": [],
     "outcome": "unavailable",
     "sent": false
   }
