@@ -412,8 +412,13 @@
                 "detail": {"type": ["string", "null"]},
                 "coverage": {"enum": ["full", "partial", "blocked"]},
                 "parts": {"type": "array", "minItems": 2, "items": {
-                  "type": "object", "additionalProperties": false, "required": ["sent", "input_digest", "outcome"],
+                  "type": "object", "additionalProperties": false, "required": ["sent", "input_digest", "outcome", "item_states"],
                   "properties": {"sent": {"type": "boolean"},
+                                 "item_states": {"description": "TK-REV-019: what this part said of each checklist item, as it said it; empty when the part got no answer.",
+                                                 "type": "array", "items": {
+                                   "type": "object", "additionalProperties": false, "required": ["item_id", "state"],
+                                   "properties": {"item_id": {"$ref": "#/$defs/text"}, "state": {"enum": ["candidate", "checked_none", "undetermined"]},
+                                                  "reason": {"type": "string"}}}},
                                  "input_digest": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
                                  "outcome": {"enum": ["answered", "refusal", "empty", "truncated", "rate_limited", "timeout", "unavailable", "format_error", "secret_scan_failed"]}}}},
                 "omitted_symbols": {"type": "array", "items": {"$ref": "#/$defs/text"}},

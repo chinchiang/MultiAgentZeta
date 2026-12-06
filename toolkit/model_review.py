@@ -14,7 +14,8 @@ from pathlib import Path
 
 import jsonschema
 
-from toolkit import adapters, budget, extract, injection, inventory as inventory_module, model_registry, routing, secrets_scan
+from toolkit import (adapters, budget, extract, injection, inventory as inventory_module, model_registry, report,
+                     routing, secrets_scan)
 
 BUNDLE_DIR = Path(__file__).with_name('review-bundle')
 OUTPUT_SCHEMA = json.loads((Path(__file__).with_name('schemas') / 'review-output-v1.json').read_text(encoding='utf-8'))
@@ -516,7 +517,8 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                 part_rec, part_raw = review_task(task, sub_sl, review_bundle, adapter, scanner,
                                                  entry=entry, ledger=ledger, job_key=job_key)
             parts.append({'input_digest': part_rec['input_digest'], 'sent': part_rec['secrets']['sent'],
-                          'outcome': part_rec['outcome']})
+                          'outcome': part_rec['outcome'],
+                          'item_states': copy.deepcopy(part_rec['item_states'])})  # as this part said it (TK-REV-019)
 
             if record is None:
                 record = part_rec
@@ -535,6 +537,8 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
         if len(parts) > 1:
             record['parts'] = parts
             record['input_digest'] = None  # multiple independent inputs
+            if record['coverage'] == FULL:  # every part answered: the task says the more cautious of what they said
+                record['item_states'] = report.combined_item_states([p['item_states'] for p in parts])
 
         if omitted_symbols and record['coverage'] == FULL:
             record['coverage'] = PARTIAL
@@ -589,6 +593,8 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
         for t in record['tasks']:
             t['detail'] = None if t['outcome'] == 'answered' else 'withheld: the record could not be scanned for secrets'
             t['item_states'] = [{k: v for k, v in i.items() if k != 'reason'} for i in t['item_states']]
+            for part in t.get('parts') or []:
+                part['item_states'] = [{k: v for k, v in i.items() if k != 'reason'} for i in part['item_states']]
         record['secrets']['record_masked'] = None
         record['secrets']['record_problem'] = str(e)
     return record

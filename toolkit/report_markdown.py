@@ -274,6 +274,12 @@ def _model_review_section(doc):
             for number, part in enumerate(t['parts'], 1):
                 state = '已送出' if part['sent'] else '未送出'
                 cov_label += f'（切片 {number}：{state}，{_tcode(part["input_digest"] or "—")}）'
+            # TK-REV-019: what each part said, beside what the task says of them together
+            each = '；'.join(
+                f'切片 {number}：' + ('、'.join(f'{_tcode(i["item_id"])} {ITEM_STATE_LABELS[i["state"]]}'
+                                             for i in part['item_states']) or '—')
+                for number, part in enumerate(t['parts'], 1))
+            said = (f'合併：{said}（{each}）' if t['item_states'] else each)
         if t.get('omitted_symbols'):
             cov_label += f'（未送審符號：{_codes(t["omitted_symbols"])}）'
         lines.append(f'| {_tcode(t["task_id"])} | {outcome} | {cov_label} | {said} |')
