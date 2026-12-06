@@ -390,15 +390,29 @@ def _blocked_task(task, slice_, review_bundle, adapter, outcome, detail):
             'input_digest': None, 'injection_signals': []}
 
 
+def _time_short(adapter, time_left):
+    """Why the run's time limit leaves no room for one more request to the model, or None (TK-BUD-003,
+    〈定義：執行限制的執行〉 時間). A request may take as long as the adapter waits for it; an adapter that
+    waits for nothing (recorded responses) is held back only once the time has passed altogether."""
+    if time_left is None:
+        return None
+    need, left = float(getattr(adapter, 'timeout', 0) or 0), time_left()
+    if left <= 0 or left < need:
+        return (f'time limit: a request to the model may take {need:g} s and {max(left, 0):.0f} s of the run\'s '
+                f'time limit are left')
+    return None
+
+
 def review(inventory, files, requirements, adapter, checklist=None, scanner=None, project=None, *,
            registry_entry=None, data_context='unknown', legal_isolation=False,
-           allowlist=None, ledger=None, input_budget_limit=None, now=None):
+           allowlist=None, ledger=None, input_budget_limit=None, now=None, time_left=None):
     """Review every task of the inventory with one model (#13, #14, #16, #17, #18).
 
     Enforces model registry & capability check (TK-MOD-010, TK-MOD-011), data routing & allowlist
     (TK-RTE-001..005, TK-REV-010), input budget (TK-REV-006..009), atomic pre-dispatch cost ledger
     (TK-BUD-001, TK-BUD-002), secret scanning & masking (TK-SEC-001..006), and prompt-injection
-    provenance/signals (TK-PIJ-001..005).
+    provenance/signals (TK-PIJ-001..005). time_left() gives the seconds left of the run's time limit; no
+    request, the capability probe included, is sent that it may not cover (TK-BUD-003).
     """
     refuse_write_access(adapter)
     scanner = scanner if scanner is not None else secrets_scan.Scanner(os.urandom(32))
@@ -431,7 +445,9 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
             )
             unpaid = ledger is None and any(entry['pricing'][key] for key in ('input_per_1m_usd', 'output_per_1m_usd'))
         probe, probe_cost = None, 0.0
-        if usable and route_dec['allowed'] and not unpaid and callable(getattr(adapter, 'probe', None)):
+        no_time = _time_short(adapter, time_left)  # the probe is a request too
+        if (usable and route_dec['allowed'] and not unpaid and not no_time
+                and callable(getattr(adapter, 'probe', None))):
             probe_cost = _usage_cost(entry, (adapter.probe_bounds()[0], 0, adapter.probe_bounds()[1]))
 
             def probe(checked):
@@ -444,6 +460,8 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
             pre_block_detail = f'route blocked: {route_dec["reason"]}'
         elif unpaid:
             pre_block_detail = 'cost budget blocked: no ledger for a paid model'
+        elif no_time:
+            pre_block_detail = no_time
         elif not ok_cap:
             pre_block_detail = 'model capability check failed: ' + '; '.join(reg_check['problems'])
 
@@ -491,8 +509,12 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
         record = None
         for part_idx, sub_sl in enumerate(sub_slices, 1):
             job_key = task['id'] if len(sub_slices) == 1 else f'{task["id"]}#part{part_idx}'
-            part_rec, part_raw = review_task(task, sub_sl, review_bundle, adapter, scanner,
-                                             entry=entry, ledger=ledger, job_key=job_key)
+            short = _time_short(adapter, time_left)  # before every request, as before every case (TK-BUD-003)
+            if short:
+                part_rec, part_raw = _blocked_task(task, sub_sl, review_bundle, adapter, 'unavailable', short), []
+            else:
+                part_rec, part_raw = review_task(task, sub_sl, review_bundle, adapter, scanner,
+                                                 entry=entry, ledger=ledger, job_key=job_key)
             parts.append({'input_digest': part_rec['input_digest'], 'sent': part_rec['secrets']['sent'],
                           'outcome': part_rec['outcome']})
 

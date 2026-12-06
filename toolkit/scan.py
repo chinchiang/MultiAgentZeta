@@ -1698,11 +1698,14 @@ def _model_review(state, inv):
     max_cost = limits.get('max_cost_usd')
     ledger = budget.CostLedger(max_cost, strict=True) if isinstance(max_cost, (int, float)) and not isinstance(max_cost, bool) else None
     allowlist = {'providers': limits['model_providers']}
+    # 〈定義：執行限制的執行〉 時間: the review's requests count against the run's time like the cases' do
+    limit = limits.get('max_duration_seconds')
+    time_left = (lambda: limit - state.elapsed()) if _is_positive_int(limit) else None
     found = model_review.review(
         inv, files, in_scope, state.model, scanner=scanner, project=project,
         registry_entry=state.registry_entry, data_context=state.manifest.get('data_context', 'unknown'),
         legal_isolation=bool(state.manifest.get('legal_isolation', False)),
-        allowlist=allowlist, ledger=ledger,
+        allowlist=allowlist, ledger=ledger, time_left=time_left,
     )
     found['tasks'] = [state.records.new('review', **task) for task in found['tasks']]
     return found
@@ -1829,6 +1832,7 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
     doc['observations'] = _observations(state, executions)
     doc['threats'], doc['conversions'] = _threat_planning(state, inv)
     doc['model_review'] = _model_review(state, inv)
+    doc['limits'] = _limits_report(state)  # the time the review took is part of what the run used
     if doc['model_review']:
         doc['threats'] = doc['threats'] + _model_threats(state, doc['model_review'])
         blocked = [t['task_id'] for t in doc['model_review']['tasks'] if t['coverage'] != model_review.FULL]
