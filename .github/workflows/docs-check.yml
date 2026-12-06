@@ -39,9 +39,16 @@ jobs:
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r toolkit/requirements.lock
+      # TK-SUP-002: the toolchain is the one rust-toolchain.toml names and the support matrix pins (version, commit
+      # and compiler digest), and Cargo.lock is used as it is: a lock file cargo would change fails the build.
+      - name: Check the Rust toolchain against the support matrix
+        run: |
+          rustc --version --verbose
+          cargo --version
+          python3 -I toolkit/tools/check_rust_toolchain.py
       - name: Build and test Rust components (ADR-0003)
         run: |
-          cargo test --manifest-path rust/Cargo.toml
-          cargo build --manifest-path rust/Cargo.toml
+          cargo test --locked --manifest-path rust/Cargo.toml
+          cargo build --locked --manifest-path rust/Cargo.toml
       - name: Test toolkit (fast tests; environment tests need MAZ_ENV_TESTS=1 and Docker)
         run: .venv/bin/python -I -m unittest discover -s toolkit/tests -t . -v
