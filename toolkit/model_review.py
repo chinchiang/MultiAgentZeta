@@ -140,6 +140,28 @@ def _parsed(answer, items):
 SCAN_FAILED = 'secret_scan_failed'  # TK-SEC-002: the content was not sent, or the answer was not used
 
 
+def request_for(task, slice_, review_bundle, entry=None):
+    """The request of one task (or one part of it): everything the model is sent, before masking."""
+    items = applicable(review_bundle['checklist'], task)
+    request = {'bundle_version': review_bundle['version'], 'task': dict(task), 'slice': slice_,
+               'prompt': review_bundle['prompt'],
+               'checklist': [{k: i[k] for k in ('id', 'look_for', 'requirement', 'root_cause', 'false_positives')} for i in items],
+               'output_format': OUTPUT_SCHEMA}
+    if entry is not None and entry['provider'] == 'google-gemini':
+        request['max_output_tokens'] = entry['max_output_tokens']
+    return request
+
+
+def request_size(adapter, request):
+    """How much of the input budget a request takes (TK-REV-006, 〈定義：模型審查的最小路徑〉 輸入預算): the bytes
+    of the complete request as the adapter puts it on the wire, or of its JSON when the adapter has no wire form.
+    A token is at least one byte, so the bytes are never fewer than the tokens: no factor is assumed."""
+    encode = getattr(adapter, 'encode_request', None)
+    if callable(encode):
+        return len(encode(request))
+    return len(json.dumps(request, ensure_ascii=False).encode('utf-8'))
+
+
 def review_task(task, slice_, review_bundle, adapter, scanner, *, entry=None, ledger=None, job_key=None):
     """Send one task to the model and read its answer. Returns the task's record and its raw candidates.
 
@@ -151,12 +173,7 @@ def review_task(task, slice_, review_bundle, adapter, scanner, *, entry=None, le
     back for the whole slice, 'blocked' for anything else, with the worker's outcome (TK-MOD-006). The item
     states are kept as the model's words: they are no coverage and no evidence of safety (TK-REV-019)."""
     items = applicable(review_bundle['checklist'], task)
-    request = {'bundle_version': review_bundle['version'], 'task': dict(task), 'slice': slice_,
-               'prompt': review_bundle['prompt'],
-               'checklist': [{k: i[k] for k in ('id', 'look_for', 'requirement', 'root_cause', 'false_positives')} for i in items],
-               'output_format': OUTPUT_SCHEMA}
-    if entry is not None and entry['provider'] == 'google-gemini':
-        request['max_output_tokens'] = entry['max_output_tokens']
+    request = request_for(task, slice_, review_bundle, entry)
     record = {'task_id': task['id'], 'kind': task['kind'], 'unit': task['unit'], 'slice_digest': slice_['digest'],
               'bundle_version': review_bundle['version'], 'adapter_id': adapter.adapter_id, 'family': adapter.family,
               'outcome': SCAN_FAILED, 'detail': None, 'coverage': BLOCKED, 'item_states': [],
@@ -168,8 +185,14 @@ def review_task(task, slice_, review_bundle, adapter, scanner, *, entry=None, le
         return {**record, 'detail': f'nothing was sent: {e}'}, []
     if isinstance(adapter, adapters.GeminiAdapter) and entry is None:
         return {**record, 'outcome': 'unavailable', 'detail': 'model capability check failed: missing registry entry'}, []
-    if isinstance(adapter, adapters.GeminiAdapter) and len(adapter.encode_request(sent)) > entry['context_limit']:
-        return {**record, 'outcome': 'unavailable', 'detail': 'input budget exceeded: complete provider request exceeds the conservative byte limit'}, []
+    # Masking can lengthen what was measured before it: the request as it will be sent is measured once more,
+    # against the whole input window of the model, whatever the adapter (TK-REV-006)
+    if entry is not None and isinstance(entry.get('context_limit'), int) and not isinstance(entry['context_limit'], bool):
+        size = request_size(adapter, sent)
+        if size > entry['context_limit']:
+            return {**record, 'outcome': 'unavailable',
+                    'detail': f'input budget exceeded: the complete provider request takes {size} bytes after masking '
+                              f'and the model takes {entry["context_limit"]} tokens of input'}, []
     if ledger is not None:
         # TK-BUD-001: without a provider tokenizer reserve its entire input window.
         # This bounds the full serialized request, including the prompt, schema and checklist.
@@ -468,7 +491,9 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
 
     eff_input_budget = input_budget_limit
     if eff_input_budget is None and entry is not None and isinstance(entry.get('context_limit'), int):
-        eff_input_budget = budget.input_budget(entry['context_limit']) * 4  # conservative char budget
+        # TK-REV-006: the model's input window less the output reserve and the safety margin, in tokens; requests
+        # are measured in bytes (request_size), which are never fewer
+        eff_input_budget = budget.input_budget(entry['context_limit'])
 
     tasks, candidates = [], []
     for task in review_tasks(inventory):
@@ -479,21 +504,23 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
         omitted_symbols = []
         sub_slices = [sl]
         if eff_input_budget is not None:
-            items = applicable(review_bundle['checklist'], task)
+            # 〈定義：模型審查的最小路徑〉 輸入預算: what is measured is the request that would be sent. The request
+            # without any policy is the fixed part (prompt, checklist, output format, the table and everything
+            # unresolved); a policy costs what it adds to it, and the separator between two policies.
+            fixed = request_size(adapter, request_for(task, {**sl, 'policies': []}, review_bundle, entry))
             policy_items = [
-                {'symbol': p.get('name') or f'policy[{idx}]', 'content': json.dumps(p, ensure_ascii=False)}
+                {'symbol': p.get('name') or f'policy[{idx}]',
+                 'content': request_size(adapter, request_for(task, {**sl, 'policies': [p]}, review_bundle, entry)) - fixed + 2}
                 for idx, p in enumerate(sl.get('policies') or [])
             ]
-            prefix_sections = {
-                'instructions_and_schema': review_bundle['prompt'] + json.dumps(OUTPUT_SCHEMA),
-                'checklist': json.dumps(items, ensure_ascii=False),
-                'requirements': json.dumps(sorted(requirements), ensure_ascii=False),
-                'schema_and_policies': policy_items,
-            }
-            assembled = budget.assemble_slices(prefix_sections, eff_input_budget)
+            assembled = budget.assemble_slices(
+                {'instructions_and_schema': [{'symbol': 'request', 'content': fixed}], 'schema_and_policies': policy_items},
+                eff_input_budget, counter=int)
             if assembled['status'] == 'blocked':
-                tasks.append(_blocked_task(task, sl, review_bundle, adapter, 'unavailable',
-                                           f'input budget exceeded: {assembled["reason"]}'))
+                tasks.append(_blocked_task(
+                    task, sl, review_bundle, adapter, 'unavailable',
+                    f'input budget exceeded: the complete provider request without any policy of the slice takes '
+                    f'{fixed} bytes and the input budget is {eff_input_budget}'))
                 continue
             if assembled['status'] in ('split', 'partial'):
                 omitted_symbols = list(assembled['omitted_symbols'])

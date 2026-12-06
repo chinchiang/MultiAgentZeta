@@ -596,12 +596,18 @@ def split_review(answers, **options):
     inv = sample_inventory()
     inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
     adapter = InTurn(answers)
-    items = model_review.applicable(model_review.bundle(adapter)['checklist'], {'kind': 'database'})
-    prefix = (len(model_review.bundle(adapter)['prompt'] + json.dumps(model_review.OUTPUT_SCHEMA))
-              + len(json.dumps(items, ensure_ascii=False)) + len(json.dumps(sorted(REQUIREMENTS), ensure_ascii=False)))
-    rec = model_review.review(inv, files(), REQUIREMENTS, adapter, input_budget_limit=prefix + ROOM_FOR_PARTS[len(answers)],
+    rec = model_review.review(inv, files(), REQUIREMENTS, adapter,
+                              input_budget_limit=fixed_size(adapter, inv) + ROOM_FOR_PARTS[len(answers)],
                               data_context='public_approved_sample', **options)
     return rec['tasks'][0], rec, adapter
+
+
+def fixed_size(adapter, inv, entry=None):
+    """What the request of the inventory's first task takes of the input budget without any policy."""
+    first = next(iter(model_review.review_tasks(inv)))
+    whole = model_review.slice_of(first, inv)
+    return model_review.request_size(adapter, model_review.request_for(first, {**whole, 'policies': []},
+                                                                      model_review.bundle(adapter), entry))
 
 
 def states(items):
@@ -739,6 +745,134 @@ class TheOrderOfCaution(unittest.TestCase):
                                            [{'item_id': 'Y', 'state': 'undetermined', 'reason': 'why'}], []])
         self.assertEqual(got, [{'item_id': 'X', 'state': 'checked_none'},
                                {'item_id': 'Y', 'state': 'undetermined', 'reason': 'part 2: why'}])
+
+
+def documents_inventory(policies, unresolved=()):
+    """The inventory of the sample with only the documents table, its policies replaced by `policies` (name ->
+    USING text) and `unresolved` as the content the extraction could not read."""
+    inv = sample_inventory()
+    proto = next(f for f in inv['facts'] if f['kind'] == 'policy' and f['table'] == 'public.documents')
+    inv['facts'] = [f for f in inv['facts'] if not (f['kind'] == 'policy' and f['table'] == 'public.documents')]
+    inv['facts'] += [{**proto, 'name': name, 'using': using} for name, using in policies.items()]
+    inv['unresolved'] = [{'file': POLICIES, 'line': n + 1, 'reason': text} for n, text in enumerate(unresolved)]
+    inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
+    return inv
+
+
+class TheInputBudgetIsWhatIsSent(unittest.TestCase):
+    """TK-REV-006..008, 〈定義：模型審查的最小路徑〉 輸入預算 (#135): the budget is held against the complete
+    request as it is sent, in bytes; a slice that does not fit is sent in parts, not given up."""
+
+    def review(self, inv, limit=None, answers=20, adapter=None, **options):
+        adapter = adapter or InTurn([blocks(output())] * answers)
+        rec = model_review.review(inv, files(), REQUIREMENTS, adapter, input_budget_limit=limit,
+                                  data_context='public_approved_sample', **options)
+        return rec['tasks'][0], adapter
+
+    def sizes(self, adapter):
+        return [model_review.request_size(adapter, r) for r in adapter.requests]
+
+    def test_no_request_is_larger_than_the_budget_whatever_else_the_slice_holds(self):
+        # 50 KB of unresolved content is part of every request and is counted
+        inv = documents_inventory({f'p{n}': 'x' * 500 for n in range(6)}, unresolved=['y' * 1000] * 50)
+        fixed = fixed_size(InTurn([]), inv)
+        self.assertGreater(fixed, 50_000)
+        limit = fixed + 1500
+        task_, adapter = self.review(inv, limit)
+        self.assertGreater(len(adapter.requests), 1)
+        self.assertLessEqual(max(self.sizes(adapter)), limit)
+        self.assertEqual((task_['coverage'], len(task_['parts'])), ('full', len(adapter.requests)))
+        sent = [p['name'] for r in adapter.requests for p in r['slice']['policies']]
+        self.assertEqual(sorted(sent), sorted(f'p{n}' for n in range(6)))  # every policy went out, once
+
+    def test_a_slice_that_fits_goes_out_whole_in_one_request(self):
+        inv = documents_inventory({'p0': 'x' * 500, 'p1': 'x' * 500})
+        whole = fixed_size(InTurn([]), inv) + 2 * 700
+        task_, adapter = self.review(inv, whole)
+        self.assertEqual((len(adapter.requests), task_['coverage']), (1, 'full'))
+        self.assertNotIn('parts', task_)
+
+    def test_a_fixed_part_larger_than_the_budget_blocks_the_task_and_says_how_large(self):
+        inv = documents_inventory({'p0': 'x'}, unresolved=['y' * 1000] * 5)
+        fixed = fixed_size(InTurn([]), inv)
+        task_, adapter = self.review(inv, fixed - 1)
+        self.assertEqual((adapter.requests, task_['coverage'], task_['outcome']), ([], 'blocked', 'unavailable'))
+        self.assertEqual(task_['detail'], f'input budget exceeded: the complete provider request without any policy of the '
+                                          f'slice takes {fixed} bytes and the input budget is {fixed - 1}')
+        task_, adapter = self.review(inv, fixed + 200)  # one byte more room than the fixed part needs is enough
+        self.assertEqual(len(adapter.requests), 1)
+
+    def test_a_policy_that_fits_in_no_part_is_named_and_the_task_is_partial(self):
+        inv = documents_inventory({'small': 'x' * 100, 'huge': 'x' * 5000, 'small2': 'x' * 100})
+        limit = fixed_size(InTurn([]), inv) + 1000
+        task_, adapter = self.review(inv, limit)
+        self.assertEqual((task_['coverage'], task_['omitted_symbols']), ('partial', ['huge']))
+        self.assertLessEqual(max(self.sizes(adapter)), limit)
+        self.assertNotIn('huge', [p['name'] for r in adapter.requests for p in r['slice']['policies']])
+
+    def test_text_is_counted_in_bytes_not_in_characters(self):
+        # 300 CJK characters are 900 bytes: a budget with room for 600 does not take them, one for 1100 does
+        inv = documents_inventory({'cjk': '租' * 300})
+        fixed = fixed_size(InTurn([]), inv)
+        task_, adapter = self.review(inv, fixed + 600)
+        self.assertEqual((task_['coverage'], task_['omitted_symbols']), ('partial', ['cjk']))
+        task_, adapter = self.review(inv, fixed + 1100)
+        self.assertEqual(task_['coverage'], 'full')
+        self.assertLessEqual(max(self.sizes(adapter)), fixed + 1100)
+
+    def test_without_a_stated_budget_it_is_the_models_window_less_reserve_and_margin_with_no_factor(self):
+        from toolkit import budget as budget_module, model_registry
+        entry = copy.deepcopy(model_registry.find_model(model_registry.load_registry(), 'replay-v1'))
+        entry['context_limit'] = 40_000
+        limit = budget_module.input_budget(40_000)  # 30,000: bytes, not 120,000 characters
+        inv = documents_inventory({f'p{n}': 'x' * 8000 for n in range(6)})  # 48 KB of policies
+        task_, adapter = self.review(inv, None, registry_entry=entry)
+        self.assertGreater(len(adapter.requests), 1)
+        self.assertLessEqual(max(self.sizes(adapter)), limit)
+        self.assertEqual(task_['coverage'], 'full')
+
+    def test_a_request_that_masking_made_larger_than_the_models_window_is_not_sent_by_any_adapter(self):
+        from toolkit import model_registry
+        entry = copy.deepcopy(model_registry.find_model(model_registry.load_registry(), 'replay-v1'))
+        inv = documents_inventory({'p0': 'x' * 300})
+        entry['context_limit'] = fixed_size(InTurn([]), inv) + 100  # the request as sent is a little larger
+        task_, adapter = self.review(inv, 10 ** 9, registry_entry=entry)  # the stated budget lets it through
+        self.assertEqual((adapter.requests, task_['coverage'], task_['secrets']['sent']), ([], 'blocked', False))
+        self.assertRegex(task_['detail'], r'^input budget exceeded: the complete provider request takes \d+ bytes after masking')
+
+    def test_a_slice_of_megabytes_is_sent_to_a_real_adapter_in_parts_and_not_given_up(self):
+        import io
+        from datetime import datetime, timezone
+        from toolkit import budget as budget_module, model_registry, secrets_scan
+        entry = copy.deepcopy(model_registry.find_model(model_registry.load_registry(), 'gemini-flash'))
+        entry['capability_verified_at'] = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        inv = documents_inventory({f'p{n}': 'x' * 100_000 for n in range(15)})  # 1.5 MB; the window is 1,000,000
+        adapter = adapters.GeminiAdapter(api_key='k')
+        sent = []
+
+        def reply(request, timeout):
+            sent.append(len(request.data))
+            body = {'candidates': [{'content': {'parts': [{'text': json.dumps(output())}]}, 'finishReason': 'STOP'}],
+                    'usageMetadata': {'promptTokenCount': 10, 'candidatesTokenCount': 5, 'totalTokenCount': 15}}
+            return io.BytesIO(json.dumps(body).encode())
+        with mock.patch('urllib.request.urlopen', side_effect=reply):
+            rec = model_review.review(inv, files(), REQUIREMENTS, adapter, registry_entry=entry,
+                                      scanner=secrets_scan.Scanner('s' * 20), data_context='public_approved_sample',
+                                      allowlist={'providers': ['google-gemini']}, ledger=budget_module.CostLedger(100))
+        task_ = rec['tasks'][0]
+        self.assertEqual(task_['coverage'], 'full', task_['detail'])
+        self.assertGreaterEqual(len(sent), 2)
+        self.assertEqual(len(task_['parts']), len(sent))
+        self.assertLessEqual(max(sent), budget_module.input_budget(entry['context_limit']))
+
+    def test_the_size_of_a_request_is_what_the_adapter_puts_on_the_wire(self):
+        request = model_review.request_for({'id': 't', 'kind': 'database', 'unit': 'public.documents'},
+                                           {'policies': [], 'note': '租戶'}, model_review.bundle(adapters.Replay({})))
+        self.assertEqual(model_review.request_size(adapters.Replay({}), request),
+                         len(json.dumps(request, ensure_ascii=False).encode('utf-8')))
+        gemini = adapters.GeminiAdapter(api_key='k')
+        request['max_output_tokens'] = 64
+        self.assertEqual(model_review.request_size(gemini, request), len(gemini.encode_request(request)))
 
 
 class AReportSaysWhyATaskWasNotSent(unittest.TestCase):
