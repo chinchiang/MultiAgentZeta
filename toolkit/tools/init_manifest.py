@@ -1,47 +1,62 @@
-"""Scaffold control-zone templates for ScanManifest, authorization, and secret_salt.
+"""Start a control zone for one scan: a ScanManifest, the secret salt and an unissued authorization template.
 
     python3 -I toolkit/tools/init_manifest.py --project SAMPLE_DIR --control-dir CONTROL_DIR
+    python3 -I toolkit/tools/init_manifest.py --reference-authorization --control-dir CONTROL_DIR
+
+The tool never issues a test authorization (〈定義：測試授權紀錄〉, TK-ENV-002): it writes a template without an
+issuer, roles, period or operations, under another name than the record's, and a ScanManifest that references no
+authorization digest, so no run starts before the application owner has issued the record. The second form puts
+the digest of the record the owner issued into the ScanManifest.
+
+Nothing that exists is overwritten: a second salt would change the fingerprint of every secret (TK-SEC-003), and
+a record a person filled in is not the tool's to replace.
 """
 import argparse
+import hashlib
 import json
 import secrets
 import sys
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from toolkit import control, e1  # noqa: E402
+from toolkit import authorization, control, e1  # noqa: E402
+
+MANIFEST, SALT, AUTHORIZATION, TEMPLATE = 'manifest.json', 'secret-salt.json', 'authorization.json', 'authorization.template.json'
+
+
+class Refused(Exception):
+    """The tool does not act: nothing was written or changed."""
+
+
+def authorization_template(sample_id):
+    """A test authorization record nobody issued: who issues it, who is responsible, for how long and for which
+    operations are left empty, so it is not a valid record until the application owner fills it in."""
+    return {'schema_version': '1', 'targets': [sample_id], 'environment': 'E1', 'data_scope': '',
+            'valid_from': '', 'valid_until': '', 'operations': [],
+            'roles': {'app_owner': '', 'operator': ''}, 'issued_by': '', 'issued_at': '', 'extra_approvals': []}
+
+
+def _write_new(path, doc):
+    with open(path, 'x', encoding='utf-8', newline='\n') as f:  # exclusive: never over a file that appeared meanwhile
+        f.write(json.dumps(doc, ensure_ascii=False, indent=2) + '\n')
 
 
 def scaffold(project_dir, control_dir, *, manifest_id='scan-manifest-1', commit='HEAD', sample_id='sample/app'):
-    """Write authorization.json, secret-salt.json, and manifest.json into `control_dir` outside `project_dir`."""
+    """Write manifest.json, secret-salt.json and authorization.template.json into `control_dir`, outside
+    `project_dir`. Raises Refused when any of them, or an issued authorization.json, is already there."""
     project = Path(project_dir)
     out = control.outside_source(control_dir, project, 'control directory')
+    existing = [name for name in (MANIFEST, SALT, TEMPLATE, AUTHORIZATION) if (out / name).exists()]
+    if existing:
+        raise Refused(f'{out} already holds {", ".join(existing)}; nothing was written. A control zone is started '
+                      f'once: choose a new directory, or edit the files that are there')
     out.mkdir(parents=True, exist_ok=True)
-
-    now = datetime.now(timezone.utc)
-    auth_doc = {
-        'schema_version': '1',
-        'targets': [sample_id],
-        'environment': 'E1',
-        'data_scope': 'synthetic sample data only',
-        'valid_from': now.strftime('%Y-%m-%dT%H:%M:%SZ'),
-        'valid_until': (now + timedelta(days=7)).strftime('%Y-%m-%dT%H:%M:%SZ'),
-        'operations': [{'resource': 'documents', 'methods': ['GET', 'POST', 'PATCH', 'DELETE']}],
-        'roles': {'app_owner': 'app-owner', 'operator': 'toolkit-operator'},
-        'issued_by': 'app-owner',
-        'issued_at': now.strftime('%Y-%m-%dT%H:%M:%SZ'),
-        'extra_approvals': [],
-    }
-    auth_path = out / 'authorization.json'
-    auth_digest = control.write(auth_path, auth_doc, project, what='authorization record')
-
-    salt_path = out / 'secret-salt.json'
-    salt_digest = control.write(salt_path, {'salt': secrets.token_hex(32)}, project, what='secret salt')
-
+    salt_path = out / SALT
+    _write_new(salt_path, {'salt': secrets.token_hex(32)})
+    _write_new(out / TEMPLATE, authorization_template(sample_id))
     manifest_doc = {
         'schema_version': '1',
         'id': manifest_id,
@@ -49,13 +64,14 @@ def scaffold(project_dir, control_dir, *, manifest_id='scan-manifest-1', commit=
         'target': {'project': str(project.resolve()), 'source_digest': e1.source_digest(project)},
         'requirements': [],
         'confirmation_list': {'path': str(out / 'confirmation-list.json')},
-        'authorization': {'path': str(auth_path), 'digest': auth_digest},
-        'secret_salt': {'path': str(salt_path), 'digest': salt_digest},
+        # No digest: the record does not exist until the application owner issues it, and no run starts without one
+        'authorization': {'path': str(out / AUTHORIZATION), 'digest': None},
+        'secret_salt': {'path': str(salt_path), 'digest': control.file_digest(salt_path)},
         'scope': {
             'endpoints': ['/rest/v1/documents'],
             'resources': [{'name': 'documents', 'impact': ['confidential']}],
-            'allowed_operations': ['GET', 'POST', 'PATCH', 'DELETE'],
-            'data_scope': 'synthetic sample data only',
+            'allowed_operations': [],
+            'data_scope': '',
         },
         'limits': {
             'max_cost_usd': 1.0,
@@ -67,25 +83,65 @@ def scaffold(project_dir, control_dir, *, manifest_id='scan-manifest-1', commit=
         },
         'tests': [],
     }
-    manifest_path = out / 'manifest.json'
-    manifest_path.write_text(json.dumps(manifest_doc, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    return {'manifest': manifest_path, 'authorization': auth_path, 'secret_salt': salt_path}
+    manifest_path = out / MANIFEST
+    _write_new(manifest_path, manifest_doc)
+    return {'manifest': manifest_path, 'authorization_template': out / TEMPLATE, 'secret_salt': salt_path}
+
+
+def reference_authorization(control_dir):
+    """Put the digest of authorization.json, as the application owner issued it, into manifest.json. Raises
+    Refused, changing nothing, when either file is missing or unreadable or the record is not a valid test
+    authorization record. Whether the issuer is who they say is not something a file can show."""
+    out = Path(control_dir)
+    manifest_path, record_path = out / MANIFEST, out / AUTHORIZATION
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as e:
+        raise Refused(f'{manifest_path} cannot be read: {e}') from e
+    if not isinstance(manifest, dict):
+        raise Refused(f'{manifest_path} is not a ScanManifest')
+    try:
+        data = record_path.read_bytes()
+        record = json.loads(data.decode('utf-8'))
+    except (OSError, ValueError) as e:
+        raise Refused(f'{record_path} cannot be read: {e}. The application owner fills in {TEMPLATE} and saves it '
+                      f'as {AUTHORIZATION}') from e
+    problems = authorization.validate(record) if isinstance(record, dict) else ['the record is not an object']
+    if problems:
+        raise Refused(f'{record_path} is not a valid test authorization record: ' + '; '.join(problems[:3]))
+    digest = 'sha256:' + hashlib.sha256(data).hexdigest()  # of the bytes that were checked
+    manifest['authorization'] = {'path': str(record_path), 'digest': digest}
+    partial = manifest_path.with_name(manifest_path.name + '.partial')
+    partial.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    partial.replace(manifest_path)
+    return digest
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog='init_manifest.py', description='Scaffold control-zone manifest and records.')
-    parser.add_argument('--project', required=True, help='path to project under test')
+    parser = argparse.ArgumentParser(prog='init_manifest.py',
+                                     description='Start a control zone; the test authorization is issued by a person.')
+    parser.add_argument('--project', help='path to project under test')
     parser.add_argument('--control-dir', required=True, help='control-zone directory outside project')
     parser.add_argument('--id', default='scan-manifest-1', help='ScanManifest id')
     parser.add_argument('--sample-id', default='sample/app', help='BuildRecipe sample identifier')
+    parser.add_argument('--reference-authorization', action='store_true',
+                        help='put the digest of the issued authorization.json into manifest.json')
     args = parser.parse_args(argv)
     try:
+        if args.reference_authorization:
+            digest = reference_authorization(args.control_dir)
+            print(f'authorization: {Path(args.control_dir) / AUTHORIZATION} ({digest})')
+            return 0
+        if not args.project:
+            parser.error('--project is required to start a control zone')
         paths = scaffold(args.project, args.control_dir, manifest_id=args.id, sample_id=args.sample_id)
-    except control.RecordUnusable as e:
+    except (control.RecordUnusable, Refused) as e:
         print(f'refused: {e}', file=sys.stderr)
         return 2
     for name, path in paths.items():
         print(f'{name}: {path}')
+    print(f'next: the application owner fills in {TEMPLATE}, saves it as {AUTHORIZATION}, and '
+          f'--reference-authorization puts its digest into {MANIFEST}; no run starts before that', file=sys.stderr)
     return 0
 
 

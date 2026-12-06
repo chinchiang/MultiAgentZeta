@@ -68,9 +68,15 @@ toolkit/tools/run-env-tests.sh --status NAME                       # 查進度�
   --control-dir scratch/control-example
 ```
 
-1. 工具寫出 `manifest.json`、測試授權範本 `authorization.json` 和控制區鹽值 `secret-salt.json`。`--sample-id` 應與建置配方的 `sample` 相符。
-2. 依實際授權核對提交、範圍、角色與期限，填入測試宣告及對應需求；範本的 `tests` 為空。修改控制區紀錄後，更新 manifest 引用的內容摘要。確認清單在範本中只有路徑；清單的產生、負責人確認與摘要引用見[確認清單規格](docs/toolkit/spec.md#定義確認清單)。完整輸入範例見 [test_scan.py](toolkit/tests/test_scan.py) 的 `manifest()`。
-3. 預設掃描不呼叫模型。控制區若選用 `--model gemini-flash`，須有有效的能力驗證、核准的資料分類與供應商、可用預算及測試憑證。隨附的 Gemini 登錄項目 `capability_verified_at` 為空，正式入口尚未接上重新探測，因此原始配置即使提供金鑰也會在能力檢查受阻。初始化範本的供應商允許清單同樣預設為空。
+1. 工具寫出 `manifest.json`、控制區鹽值 `secret-salt.json` 和未簽發的授權範本 `authorization.template.json`。`--sample-id` 應與建置配方的 `sample` 相符。目錄裡已有其中任何一個檔案（或已簽發的 `authorization.json`）時工具拒絕執行、不改動任何檔案：鹽值一換，先前報告的機密指紋就對不起來。
+2. **測試授權由應用負責人簽發，工具不代簽。** 負責人填好範本的簽發者、責任角色、期間、資料範圍與允許操作，存成 `authorization.json`；接著執行下面的指令，把它的內容摘要寫進 `manifest.json`。在這之前執行掃描只會得到受阻的報告，不會啟動環境。
+
+   ```sh
+   .venv/bin/python -I toolkit/tools/init_manifest.py --reference-authorization --control-dir scratch/control-example
+   ```
+
+3. 在 `manifest.json` 填入提交、受測範圍（允許的操作與資料範圍在範本中是空的）、測試宣告及對應需求；範本的 `tests` 為空。修改其他控制區紀錄後，更新 manifest 引用的內容摘要。確認清單在範本中只有路徑；清單的產生、負責人確認與摘要引用見[確認清單規格](docs/toolkit/spec.md#定義確認清單)。完整輸入範例見 [test_scan.py](toolkit/tests/test_scan.py) 的 `manifest()`。
+4. 預設掃描不呼叫模型。控制區若選用 `--model gemini-flash`，須有核准的資料分類與供應商、可用預算及測試憑證（`GEMINI_API_KEY`）。隨附的 Gemini 登錄項目沒有快取的能力驗證，所以每次執行會先送出一個不含受測內容的最小探測請求，帳號、模型與結構化輸出三項都成立才派送審查任務；探測對供應商回應碼的判讀尚未對真實端點驗證。初始化範本的供應商允許清單預設為空，不加入供應商就不會送出任何請求。
 
 準備好控制區輸入後執行：
 
