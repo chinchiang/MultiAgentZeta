@@ -15,16 +15,43 @@ from toolkit import control, e1, environment, journal as run_journal, report
 REPORT_JSON, REPORT_MARKDOWN, SEAL = 'report.json', 'report.md', 'seal.json'
 
 
-def _seal(directory):
+def _write_new(directory, name, text, created):
+    """Write a file of the report that must not exist yet (exclusive creation: a report that appeared during the
+    run is not overwritten either). Its name goes into `created` before the file can exist, so that an
+    interrupt at any point leaves nothing of the report unaccounted for."""
+    created.append(name)
+    try:
+        f = open(directory / name, 'x', encoding='utf-8', newline='\n')
+    except FileExistsError:
+        created.remove(name)  # not ours
+        raise
+    with f:
+        f.write(text)
+
+
+def _seal(directory, created):
     """TK-DAT-009 封存: record the digest of each file of the report and make the files read-only. The seal lets
     a later change of bytes be noticed; who may write to the directory is for the control area to settle, and
     the directory is never inside the source under test (TK-SBX-005)."""
     names = [REPORT_JSON, REPORT_MARKDOWN] + [n for n in (run_journal.FILE,) if (directory / n).exists()]
     digests = {name: 'sha256:' + hashlib.sha256((directory / name).read_bytes()).hexdigest() for name in names}
-    with open(directory / SEAL, 'x', encoding='utf-8', newline='\n') as f:
-        f.write(json.dumps({'sealed_at': __import__("toolkit.scan", fromlist=["_now"])._now(), 'files': digests}, indent=2) + '\n')
+    _write_new(directory, SEAL, json.dumps({'sealed_at': __import__("toolkit.scan", fromlist=["_now"])._now(),
+                                            'files': digests}, indent=2) + '\n', created)
     for name in (*names, SEAL):
         (directory / name).chmod(0o444)
+
+
+def _remove_report(directory, created):
+    """〈定義：中止與清理〉 強制中斷: a forced stop makes no report. What of it was written before the stop is
+    removed, so that the directory holds the journal alone, which --resume takes; a report without its seal
+    would refuse the resume. Returns what could not be removed."""
+    left = []
+    for name in created:
+        try:
+            (directory / name).unlink(missing_ok=True)
+        except OSError:
+            left.append(name)
+    return left
 
 
 SEAL_DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
@@ -278,6 +305,7 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
     from toolkit import scan
     abort = scan.Abort()
     signals = _Signals(abort, err)
+    created = []  # the files of the report written so far
     try:
         done = scan.run(manifest, prepare=prepare, abort=abort, self_validation=args.self_validation, journal=log,
                         resume=resume, model=model_adapter, registry_entry=entry,
@@ -286,16 +314,20 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
             raise KeyboardInterrupt
         log.write('ended', status=done.report['status'])
         log.close()
-        # Exclusive creation: a report that appeared during the run is not overwritten either.
-        with open(directory / REPORT_JSON, 'x', encoding='utf-8', newline='\n') as f:
-            f.write(json.dumps(done.report, ensure_ascii=False, indent=2) + '\n')
-        with open(directory / REPORT_MARKDOWN, 'x', encoding='utf-8', newline='\n') as f:
-            f.write(done.markdown)
-        _seal(directory)
+        _write_new(directory, REPORT_JSON, json.dumps(done.report, ensure_ascii=False, indent=2) + '\n', created)
+        _write_new(directory, REPORT_MARKDOWN, done.markdown, created)
+        _seal(directory, created)
     except (RuntimeError, OSError) as e:
         print(f'failed: {type(e).__name__}: {e}', file=err)
         return EXIT_TOOL_ERROR
     except KeyboardInterrupt:  # the second signal: no report is made; what is left of the stack is checked
+        left = _remove_report(directory, created)
+        if left:  # the directory cannot be resumed from as it is: say so instead of offering it
+            print(f'interrupted: the run was forced to stop while its report was being written, and '
+                  f'{" and ".join(left)} could not be removed; the report is not sealed and is not a report of the '
+                  f'run. {_after_forced_stop(manifest, clear)}. Remove {" and ".join(left)} from {directory} '
+                  f'before giving that directory to --resume', file=err)
+            return EXIT_TOOL_ERROR
         print(f'interrupted: the run was forced to stop; no report was written. '
               f'{_after_forced_stop(manifest, clear)}. Its journal is in {directory}: '
               f'give that directory to --resume to carry over the cases it judged', file=err)

@@ -63,8 +63,11 @@ jobs:
 
       - name: Install Supabase CLI verified against the support matrix
         # The same script developers use; it reads version and digests from the support matrix,
-        # the single source. e1.py checks the binary digest again before use.
-        run: echo "MAZ_SUPABASE_BIN=$(toolkit/tools/fetch-supabase-cli.sh "$RUNNER_TEMP/supabase-cli")" >> "$GITHUB_ENV"
+        # the single source. e1.py checks the binary digest again before use. The path is taken in an
+        # assignment of its own: inside echo, a failed fetch would leave the step with echo's exit status.
+        run: |
+          bin=$(toolkit/tools/fetch-supabase-cli.sh "$RUNNER_TEMP/supabase-cli")
+          echo "MAZ_SUPABASE_BIN=$bin" >> "$GITHUB_ENV"
 
       - name: Install toolkit dependencies (hash-pinned)
         run: |

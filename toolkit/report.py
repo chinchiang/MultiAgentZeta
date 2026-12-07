@@ -369,7 +369,8 @@ def _model_review_problems(doc):
         problems.append('status: a run with a review task that got no usable answer is not completed (TK-MOD-006)')
     # TK-SEC-002: a task that was not sent has no answer, and a task whose scan failed is not sent
     pre_block_prefixes = ('model capability check failed:', 'route blocked:', 'input budget exceeded:', 'cost budget blocked:',
-                          'time limit:')  # 〈定義：執行限制的執行〉 時間: held back before sending, like the others
+                          'time limit:',  # 〈定義：執行限制的執行〉 時間: held back before sending, like the others
+                          'aborted:')  # 〈定義：中止與清理〉: after the abort nothing more is sent (TK-RUN-005)
     for t in tasks:
         sent = (t.get('secrets') or {}).get('sent')
         detail = str(t.get('detail') or '')

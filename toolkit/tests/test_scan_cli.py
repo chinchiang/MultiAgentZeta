@@ -266,6 +266,33 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(self.cleared, [m['target']['project']])
         self.assertIn('Docker lists nothing of the stack', err)
 
+    def test_a_forced_stop_while_the_report_is_written_leaves_the_journal_to_resume_from(self):
+        # 〈定義：中止與清理〉 強制中斷: no report, and the --resume the message offers is one load_resume takes
+        import os
+        import signal
+        from toolkit import scan_cli
+        write_new = scan_cli._write_new
+        for name in (scan_cli.REPORT_JSON, scan_cli.REPORT_MARKDOWN, scan_cli.SEAL):
+            for when in ('before', 'after'):
+                with self.subTest(name=name, when=when):
+                    out_dir = self.work / f'report-{name}-{when}'
+
+                    def interrupted(directory, written, text, created, name=name, when=when):
+                        if written == name and when == 'before':
+                            os.kill(os.getpid(), signal.SIGTERM)
+                            os.kill(os.getpid(), signal.SIGTERM)
+                        write_new(directory, written, text, created)
+                        if written == name and when == 'after':
+                            os.kill(os.getpid(), signal.SIGTERM)
+                            os.kill(os.getpid(), signal.SIGTERM)
+                    m, world = passing_read()
+                    with mock.patch.object(scan_cli, '_write_new', interrupted):
+                        code, out, err, _ = self.run_main(m, world, out_dir=out_dir)
+                    self.assertEqual((code, out), (3, ''))
+                    self.assertIn('no report was written', err)
+                    self.assertEqual(sorted(p.name for p in out_dir.iterdir()), ['journal.jsonl'])
+                    self.assertEqual(scan_cli.load_resume(out_dir).source, 'journal')
+
     def destroyed_with_signals(self, world, sends):
         """A `prepare` whose stack gets `sends` signals while it is being destroyed (e1.stopping() is true then,
         as it is in e1.destroy). Returns it, the lifecycle and what the destroy got to do."""

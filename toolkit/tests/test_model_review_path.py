@@ -581,6 +581,49 @@ class TheRunsTimeLimitHoldsForTheReview(unittest.TestCase):
         self.assertIn('time limit', task_['detail'])
         self.assertEqual(len(adapter.requests), 1)
 
+    def test_once_the_run_is_aborted_no_further_request_goes_to_the_model(self):
+        # TK-RUN-005 step 1: the abort stops the review as it stops the cases, before every request, the probe included
+        why = 'aborted: not sent, the run was aborted by the operator: stopped by the operator (SIGINT)'
+        for after in (None, 0, 1, 2):  # review requests the model answered before the abort; None: before the probe
+            with self.subTest(after=after):
+                adapter, reason = self.Slow(recorded(), [0.0]), []
+                answer = adapter.review
+
+                def review(request):
+                    try:
+                        return answer(request)
+                    finally:
+                        if len(adapter.requests) >= after:
+                            reason.append(why)
+                adapter.review = review
+                if after is None:
+                    reason.append(why)
+                elif after == 0:
+                    probe = adapter.probe
+                    adapter.probe = lambda: (reason.append(why), probe())[1]
+                rec = model_review.review(sample_inventory(), files(), REQUIREMENTS, adapter,
+                                          data_context='public_approved_sample',
+                                          stopped=lambda: reason[0] if reason else None)
+                self.assertEqual((adapter.probes, len(adapter.requests)), (0 if after is None else 1, after or 0))
+                held = [t for t in rec['tasks'] if not t['secrets']['sent']]
+                self.assertEqual(len(held), len(TABLES) - (after or 0))
+                self.assertTrue(all((t['detail'], t['coverage']) == (why, 'blocked') for t in held))
+
+    def test_in_a_run_an_abort_leaves_the_model_without_a_request_and_the_tasks_blocked(self):
+        prepare, _ = scripted.prepare_with(scripted.World(attempt=(403, [])))
+        adapter = adapters.Replay(recorded())
+        abort = scan.Abort()
+        abort.request('stopped by the operator (SIGINT)')
+        rep = scan.run(cases(('READ-other-tenant', 'R1', {})), prepare=prepare, model=adapter, abort=abort).report
+        self.assertEqual(report.validate(rep), [])
+        self.assertEqual(rep['status'], 'cancelled')
+        self.assertEqual(adapter.requests, [])
+        self.assertTrue(rep['model_review']['tasks'])
+        for t in rep['model_review']['tasks']:
+            self.assertEqual((t['coverage'], t['secrets']['sent']), ('blocked', False))
+            self.assertEqual(t['detail'], 'aborted: not sent, the run was aborted by the operator: stopped by the '
+                                          'operator (SIGINT)')
+
     def test_in_a_run_the_time_the_cases_used_counts_and_the_report_says_how_long_the_review_took(self):
         ticks = iter(range(0, 100_000, 30))  # every look at the clock is 30 s later
         clock = lambda: next(ticks)  # noqa: E731

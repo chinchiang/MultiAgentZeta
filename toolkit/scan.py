@@ -163,6 +163,7 @@ class _RunState:
     scanner: object = None  # the secret scanner of the run (toolkit.secrets_scan), or None: the built-in one
     salt: bytes | None = None  # 〈定義：機密掃描與遮罩〉 鹽值: project-level salt from the control zone
     capability_record: object = None  # path of the control zone's capability verification record, or None
+    abort: object = None  # the run's Abort: once requested, nothing more is sent to the model either
     inputs: dict = field(default_factory=dict)
     jobs: dict = field(default_factory=dict)  # test_id -> {'job_id', 'input_digest'}
     dispatched: set = field(default_factory=set)
@@ -1430,6 +1431,7 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
     state = _RunState(manifest, _Records(run_id, _commit(manifest)), clock=clock, started=clock(),
                       self_validation=self_validation, resume=resume, model=model, scanner=scanner, registry_entry=registry_entry,
                       capability_record=capability_record)
+    state.abort = abort  # the review stops at it too (TK-RUN-005 step 1)
     problem = _preflight(state, run_start)
     if problem:
         return _blocked(state, problem, stage='preflight')
@@ -1710,6 +1712,9 @@ def _model_review(state, inv):
         registry_entry=state.registry_entry, data_context=state.manifest.get('data_context', 'unknown'),
         legal_isolation=bool(state.manifest.get('legal_isolation', False)),
         allowlist=allowlist, ledger=ledger, time_left=time_left,
+        # TK-RUN-005 step 1: an abort stops what goes to the model as it stops the cases, before every request
+        stopped=lambda: (f'aborted: not sent, the run was aborted by the {state.abort.source}: {state.abort.reason}'
+                         if state.abort is not None and state.abort.requested else None),
         # the record's credential tags are keyed with the project's salt: without the salt there is no record
         verifications=(capability_record.Store(state.capability_record, state.salt, project)
                        if state.capability_record is not None and state.salt is not None else None),

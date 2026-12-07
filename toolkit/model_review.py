@@ -418,10 +418,14 @@ def _blocked_task(task, slice_, review_bundle, adapter, outcome, detail):
             'input_digest': None, 'injection_signals': []}
 
 
-def _time_short(adapter, time_left):
-    """Why the run's time limit leaves no room for one more request to the model, or None (TK-BUD-003,
-    〈定義：執行限制的執行〉 時間). A request may take as long as the adapter waits for it; an adapter that
-    waits for nothing (recorded responses) is held back only once the time has passed altogether."""
+def _time_short(adapter, time_left, stopped=None):
+    """Why no more request may go to the model, or None: the run was aborted (TK-RUN-005 step 1,
+    〈定義：中止與清理〉), or its time limit leaves no room for one more (TK-BUD-003, 〈定義：執行限制的執行〉 時間).
+    A request may take as long as the adapter waits for it; an adapter that waits for nothing (recorded
+    responses) is held back only once the time has passed altogether."""
+    aborted = stopped() if stopped is not None else None
+    if aborted:
+        return aborted
     if time_left is None:
         return None
     need, left = float(getattr(adapter, 'timeout', 0) or 0), time_left()
@@ -448,14 +452,16 @@ def _keep_verification(verifications, entry, tag, ok, check, checked_at):
 
 def review(inventory, files, requirements, adapter, checklist=None, scanner=None, project=None, *,
            registry_entry=None, data_context='unknown', legal_isolation=False,
-           allowlist=None, ledger=None, input_budget_limit=None, now=None, time_left=None, verifications=None):
+           allowlist=None, ledger=None, input_budget_limit=None, now=None, time_left=None, verifications=None,
+           stopped=None):
     """Review every task of the inventory with one model (#13, #14, #16, #17, #18).
 
     Enforces model registry & capability check (TK-MOD-010, TK-MOD-011), data routing & allowlist
     (TK-RTE-001..005, TK-REV-010), input budget (TK-REV-006..009), atomic pre-dispatch cost ledger
     (TK-BUD-001, TK-BUD-002), secret scanning & masking (TK-SEC-001..006), and prompt-injection
     provenance/signals (TK-PIJ-001..005). time_left() gives the seconds left of the run's time limit; no
-    request, the capability probe included, is sent that it may not cover (TK-BUD-003). verifications is the
+    request, the capability probe included, is sent that it may not cover (TK-BUD-003). stopped() gives why the
+    run was aborted, or None: once it gives a reason, no further request goes out (TK-RUN-005). verifications is the
     control zone's capability verification record (capability_record.Store): a probe that succeeds is written to
     it, and a verification it holds of this model and credential stands in for the registry's time (TK-MOD-011).
     """
@@ -490,7 +496,7 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
             )
             unpaid = ledger is None and any(entry['pricing'][key] for key in ('input_per_1m_usd', 'output_per_1m_usd'))
         probe, probe_cost = None, 0.0
-        no_time = _time_short(adapter, time_left)  # the probe is a request too
+        no_time = _time_short(adapter, time_left, stopped)  # the probe is a request too
         if (usable and route_dec['allowed'] and not unpaid and not no_time
                 and callable(getattr(adapter, 'probe', None))):
             probe_cost = _usage_cost(entry, (adapter.probe_bounds()[0], 0, adapter.probe_bounds()[1]))
@@ -568,7 +574,7 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
         record = None
         for part_idx, sub_sl in enumerate(sub_slices, 1):
             job_key = task['id'] if len(sub_slices) == 1 else f'{task["id"]}#part{part_idx}'
-            short = _time_short(adapter, time_left)  # before every request, as before every case (TK-BUD-003)
+            short = _time_short(adapter, time_left, stopped)  # before every request, as before every case
             if short:
                 part_rec, part_raw = _blocked_task(task, sub_sl, review_bundle, adapter, 'unavailable', short), []
             else:
