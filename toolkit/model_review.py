@@ -418,6 +418,15 @@ def _blocked_task(task, slice_, review_bundle, adapter, outcome, detail):
             'input_digest': None, 'injection_signals': []}
 
 
+def _policy_symbol(policies, idx):
+    """How an omitted policy is named (TK-REV-008 未送審符號): by its name, and by its place in the slice as well
+    when another policy of the slice has the same name or it has none, so that the one left out is the one named."""
+    name = policies[idx].get('name')
+    if isinstance(name, str) and name and sum(p.get('name') == name for p in policies) == 1:
+        return name
+    return f'{name} (policy[{idx}])' if isinstance(name, str) and name else f'policy[{idx}]'
+
+
 def _time_short(adapter, time_left, stopped=None):
     """Why no more request may go to the model, or None: the run was aborted (TK-RUN-005 step 1,
     〈定義：中止與清理〉), or its time limit leaves no room for one more (TK-BUD-003, 〈定義：執行限制的執行〉 時間).
@@ -544,11 +553,14 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
             # 〈定義：模型審查的最小路徑〉 輸入預算: what is measured is the request that would be sent. The request
             # without any policy is the fixed part (prompt, checklist, output format, the table and everything
             # unresolved); a policy costs what it adds to it, and the separator between two policies.
+            # A policy is told apart by its place in the slice, not by its name: a migration may create, drop and
+            # create again a policy of the same name, and both are in the slice. Its name is what is reported.
             fixed = request_size(adapter, request_for(task, {**sl, 'policies': []}, review_bundle, entry))
+            policies = sl.get('policies') or []
             policy_items = [
-                {'symbol': p.get('name') or f'policy[{idx}]',
+                {'symbol': idx,
                  'content': request_size(adapter, request_for(task, {**sl, 'policies': [p]}, review_bundle, entry)) - fixed + 2}
-                for idx, p in enumerate(sl.get('policies') or [])
+                for idx, p in enumerate(policies)
             ]
             assembled = budget.assemble_slices(
                 {'instructions_and_schema': [{'symbol': 'request', 'content': fixed}], 'schema_and_policies': policy_items},
@@ -560,14 +572,11 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                     f'{fixed} bytes and the input budget is {eff_input_budget}'))
                 continue
             if assembled['status'] in ('split', 'partial'):
-                omitted_symbols = list(assembled['omitted_symbols'])
+                omitted_symbols = [_policy_symbol(policies, idx) for idx in assembled['omitted_symbols']]
                 sub_slices = []
                 for part in assembled['slices']:
-                    kept_names = {x['symbol'] for x in part['schema_and_policies']}
-                    sub_slices.append({**sl, 'policies': [
-                        p for idx, p in enumerate(sl.get('policies') or [])
-                        if (p.get('name') or f'policy[{idx}]') in kept_names
-                    ]})
+                    kept = {x['symbol'] for x in part['schema_and_policies']}
+                    sub_slices.append({**sl, 'policies': [p for idx, p in enumerate(policies) if idx in kept]})
 
         parts = []
         raw = []

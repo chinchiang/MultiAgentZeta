@@ -497,6 +497,50 @@ class TheReviewInARun(unittest.TestCase):
         self.assertEqual((rep['model_review'], adapter.requests), (None, []))
 
 
+class PoliciesOfTheSameName(unittest.TestCase):
+    """〈定義：模型審查的最小路徑〉 輸入預算 (TK-REV-007, TK-REV-008): a split slice tells its policies apart by their place,
+    not their name. A migration may create, drop and create again a policy of one name, and both are in the slice."""
+
+    def review(self, *policies):
+        """The review of public.documents with these (name, size of using) policies, under an input budget that
+        takes the request without policies and one policy of 800 characters, not two."""
+        inv = sample_inventory()
+        src = {'file': 'supabase/migrations/20261031000002_document_policies.sql', 'line': 1}
+        inv['facts'] = [f for f in inv['facts'] if not (f['kind'] == 'policy' and f['table'] == 'public.documents')] + [
+            {'kind': 'policy', 'name': name, 'table': 'public.documents', 'permissive': True, 'command': 'select',
+             'roles': ['authenticated'], 'using': str(n) * size, 'with_check': None, 'source': src,
+             'method': 'sql-rls-v1', 'supported_version': 'postgresql-17'} for n, (name, size) in enumerate(policies)]
+        inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
+        adapter = adapters.Replay({DOCUMENTS: blocks(output())})
+        task = model_review.review_tasks(inv)[0]
+        sl = model_review.slice_of(task, inv)
+        bundle = model_review.bundle(adapter)
+        bare = model_review.request_size(adapter, model_review.request_for(task, {**sl, 'policies': []}, bundle, None))
+        limit = bare + 1500
+        rec = model_review.review(inv, files(), REQUIREMENTS, adapter, input_budget_limit=limit,
+                                  data_context='public_approved_sample')
+        return rec['tasks'][0], adapter, limit
+
+    def sent(self, adapter):
+        return [[p['using'][0] for p in r['slice']['policies']] for r in adapter.requests]
+
+    def test_two_policies_of_one_name_go_in_parts_of_their_own_within_the_budget(self):
+        task, adapter, limit = self.review(('dup', 800), ('dup', 800), ('other', 800))
+        self.assertEqual(self.sent(adapter), [['0'], ['1'], ['2']])  # each once
+        self.assertTrue(all(model_review.request_size(adapter, r) <= limit for r in adapter.requests))
+        self.assertEqual((task['coverage'], len(task['parts'])), ('full', 3))
+
+    def test_the_policy_left_out_is_the_one_named_and_it_is_not_sent(self):
+        task, adapter, limit = self.review(('dup', 3000), ('dup', 800))
+        self.assertEqual(self.sent(adapter), [['1']])
+        self.assertTrue(all(model_review.request_size(adapter, r) <= limit for r in adapter.requests))
+        self.assertEqual((task['coverage'], task['omitted_symbols']), ('partial', ['dup (policy[0])']))
+
+    def test_a_name_of_its_own_is_named_alone(self):
+        task, adapter, _ = self.review(('big', 3000), ('small', 800))
+        self.assertEqual((self.sent(adapter), task['omitted_symbols']), ([['1']], ['big']))
+
+
 class TheRunsTimeLimitHoldsForTheReview(unittest.TestCase):
     """TK-BUD-003, 〈定義：執行限制的執行〉 時間 (#131): no request to the model, the capability probe included, is
     sent that the time left may not cover; the task is blocked and says so."""
