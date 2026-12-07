@@ -60,6 +60,72 @@ class TheEngineInUseIsThePinnedOne(unittest.TestCase):
                 self.assertTrue(check.problems(pinned, found(binary_sha256='e' * 64)))
 
 
+RUNTIME = {'containerd': {'version': '2.2.2', 'source': 'an archive', 'package': 'containerd 2.2.2-0ubuntu1.2',
+                          'binary_sha256': 'a' * 64, 'binary_sha256_other_builds': {'amd64': 'b' * 64}},
+           'runc': {'version': '1.4.0', 'source': 'an archive', 'package': 'runc 1.4.0-0ubuntu1', 'binary_sha256': 'c' * 64}}
+
+
+def runtime(**changes):
+    """What is found of each runtime component: the pinned ones, with changes by 'name.field'."""
+    got = {name: {'package': pin['package'], 'binary': f'/usr/bin/{name}', 'binary_sha256': pin['binary_sha256']}
+           for name, pin in RUNTIME.items()}
+    for key, value in changes.items():
+        name, field = key.split('__')
+        got[name][field] = value
+    return got
+
+
+class TheRuntimeTheEngineUsesIsThePinnedOne(unittest.TestCase):
+    """#153: containerd and runc, by the revision of their packages and the digest of their programs."""
+
+    def test_the_pinned_runtime_has_no_problem_and_another_build_of_the_revision_is_pinned_too(self):
+        self.assertEqual(check.runtime_problems(RUNTIME, runtime()), [])
+        self.assertEqual(check.runtime_problems(RUNTIME, runtime(containerd__binary_sha256='b' * 64)), [])
+
+    def test_a_revision_or_a_program_that_differs_is_a_problem_of_that_component_and_says_both_values(self):
+        self.assertEqual(check.runtime_problems(RUNTIME, runtime(containerd__package='containerd 2.2.2-0ubuntu1.3')),
+                         ['containerd package is containerd 2.2.2-0ubuntu1.3, the support matrix pins containerd 2.2.2-0ubuntu1.2'])
+        self.assertEqual(check.runtime_problems(RUNTIME, runtime(runc__binary_sha256='f' * 64)),
+                         [f'runc binary_sha256 is {"f" * 64}, the support matrix pins {"c" * 64}'])
+        self.assertEqual(len(check.runtime_problems(RUNTIME, runtime(containerd__binary_sha256='c' * 64))), 1)  # runc's digest
+
+    def test_what_could_not_be_learned_is_not_a_match(self):
+        for key in ('containerd__package', 'containerd__binary_sha256', 'runc__package', 'runc__binary_sha256'):
+            with self.subTest(key=key):
+                problems = check.runtime_problems(RUNTIME, runtime(**{key: None}))
+                self.assertEqual(len(problems), 1)
+                self.assertIn('is not known', problems[0])
+
+    def test_a_matrix_without_a_component_or_one_of_its_fields_is_a_problem(self):
+        for name in RUNTIME:
+            self.assertEqual(check.runtime_problems({k: v for k, v in RUNTIME.items() if k != name}, runtime()),
+                             [f'the support matrix has no tools.{name}'])
+            for field in check.PINNED_FIELDS:
+                with self.subTest(name=name, field=field):
+                    lacking = {**RUNTIME, name: {**RUNTIME[name], field: ''}}
+                    self.assertEqual(check.runtime_problems(lacking, runtime()), [f'the support matrix pins no {field} of {name}'])
+
+    def test_the_version_of_a_runtime_component_is_not_compared_only_recorded(self):
+        other = {**RUNTIME, 'runc': {**RUNTIME['runc'], 'version': '9.9.9'}}
+        self.assertEqual(check.runtime_problems(other, runtime()), [])
+
+    def test_a_component_is_read_from_its_package_and_its_program_on_the_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            program = Path(d) / 'runc'
+            program.write_bytes(b'the runtime')
+            asked = []
+
+            def run(argv):
+                asked.append(argv)
+                return '1.4.0-0ubuntu1'
+            got = check.found_package('runc', run=run, which=lambda name: str(program) if name == 'runc' else None)
+        self.assertEqual(asked, [['dpkg-query', '-W', '-f=${Version}', 'runc']])
+        self.assertEqual(got, {'package': 'runc 1.4.0-0ubuntu1', 'binary': str(program),
+                               'binary_sha256': hashlib.sha256(b'the runtime').hexdigest()})
+        self.assertEqual(check.found_package('runc', run=lambda argv: None, which=lambda name: None),
+                         {'package': None, 'binary': None, 'binary_sha256': None})
+
+
 class ReadingTheEngine(unittest.TestCase):
     def test_the_engine_is_read_from_the_daemon_the_package_and_the_dockerd_on_the_path(self):
         with tempfile.TemporaryDirectory() as d:
@@ -97,6 +163,22 @@ class TheRepositoryAsItIs(unittest.TestCase):
         for digest in check.pinned_digests(self.engine)[1:]:
             self.assertRegex(digest, r'^[0-9a-f]{64}$')
         self.assertEqual(len(set(check.pinned_digests(self.engine))), len(check.pinned_digests(self.engine)))
+
+    def test_the_matrix_pins_the_runtime_like_the_engine_and_acceptance_lists_it(self):
+        found_, _ = acceptance.repository_components()
+        for name in check.RUNTIME:
+            with self.subTest(name=name):
+                pinned = self.matrix['tools'][name]
+                self.assertRegex(pinned['version'], r'^\d+\.\d+\.\d+$')
+                self.assertTrue(pinned['package'].startswith(f'{name} {pinned["version"]}-'), pinned['package'])
+                self.assertTrue(pinned['source'].strip())
+                digests = check.pinned_digests(pinned)
+                self.assertTrue(all(len(d) == 64 for d in digests) and len(set(digests)) == len(digests))
+                listed = next(c for c in found_ if c['component'] == name)
+                self.assertEqual((listed['kind'], listed['digest']), ('tool', 'sha256:' + pinned['binary_sha256']))
+                for change in self.matrix['changes']:  # pinned on 2026-12-07: no earlier run was on this pin
+                    if name in change['components']:
+                        self.assertGreaterEqual(change['date'], '2026-12-07', change)
 
     def test_acceptance_lists_the_engine_with_nothing_missing(self):
         found_, _ = acceptance.repository_components()

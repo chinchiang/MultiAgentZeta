@@ -22,6 +22,22 @@
       "package": "docker.io 29.1.3-0ubuntu4.1",
       "binary_sha256": "97a2b11ef12534c97222c21ccb7ec5c80e8fae923a48d608e06d58c990ac3f54",
       "binary_sha256_other_builds": {"amd64": "8f1c19d27e182ce6c82ddfd900d596195b0fd9d6740a9ff1ccac584e04355cb0"}
+    },
+    "containerd": {
+      "_說明": "Docker Engine 執行容器所用的 containerd，Ubuntu 26.04 的 containerd 套件，CI 安裝 docker.io 時由 apt 一併安裝。固定方式與 docker-engine 相同：binary_sha256 是該修訂 amd64v3 建置中 usr/bin/containerd 的摘要，2026-12-07 自套件庫下載套件檔（amd64v3 套件檔 sha256 974597f3f8a75d9289689c781859faadba28104d41d10a775ceabac0edf3d31f，amd64 套件檔 sha256 0ae213a9640206f12edb11cf0aa7fd90f42de0a22a73883f06da002e4381eecc，與套件索引所列相同）解開後計算。CI 比對套件修訂與摘要。",
+      "version": "2.2.2",
+      "source": "http://archive.ubuntu.com/ubuntu resolute-updates/main, pool/main/c/containerd-app/",
+      "package": "containerd 2.2.2-0ubuntu1.2",
+      "binary_sha256": "82319d8364d04c2f814d641a9f4adaf17d820ee30018d8613f3a0597ea5737ee",
+      "binary_sha256_other_builds": {"amd64": "1def697d999879bff6f19f686465b06fcdbb0fa18f1511ab9e371d90da734fcd"}
+    },
+    "runc": {
+      "_說明": "containerd 啟動容器所用的 runc，Ubuntu 26.04 的 runc 套件，由 apt 一併安裝。binary_sha256 是該修訂 amd64v3 建置中 usr/bin/runc（與 usr/sbin/runc 相同）的摘要，2026-12-07 自套件庫下載套件檔（amd64v3 套件檔 sha256 25fe46ea0cba37e7d2503ad1f1c111ddf74e6307703e011776f9c0e8a7e33e24，amd64 套件檔 sha256 7282e0d92acb54eefb57f84849ab8b0102fdc5a64459a95194101718b283ceff，與套件索引所列相同）解開後計算。CI 比對套件修訂與摘要。",
+      "version": "1.4.0",
+      "source": "http://archive.ubuntu.com/ubuntu resolute/main, pool/main/r/runc-app/",
+      "package": "runc 1.4.0-0ubuntu1",
+      "binary_sha256": "087f6c5d405335be64dd9a92dff43cb8dc3aa54b166f66ee165590305230a341",
+      "binary_sha256_other_builds": {"amd64": "dc61317da24db892bd614ef8af0ec54f22b2b8235e0fcdcda51b3a82e4ee61c5"}
     }
   },
   "_services": "supabase-cli 2.122.0 所使用的服務映像，2026-10-31 於 E1 實際啟動後記錄。",
