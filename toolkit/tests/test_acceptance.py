@@ -58,8 +58,12 @@ def groups(record):
     return {g['group']: g for g in record['groups']}
 
 
-# What the supply-chain group reports of the repository as it is, written here by hand: nothing is missing.
-KNOWN_GAPS = []
+# What the supply-chain group reports of the repository as it is, written here by hand. containerd and runc:
+# pinned (#153), and no change record names them until a CI run on those pins can be cited.
+KNOWN_GAPS = [{'component': 'containerd', 'kind': 'tool', 'missing': ['change_record']},
+              {'component': 'runc', 'kind': 'tool', 'missing': ['change_record']}]
+# What that comes to: the group, and the exit status of the acceptance of the repository's own set
+SUPPLY_CHAIN, EXIT = ('not_passed', 1) if KNOWN_GAPS else ('passed', 0)
 
 
 class TheGroundTruth(unittest.TestCase):
@@ -307,7 +311,7 @@ class PinnedComponents(unittest.TestCase):
         group = self.group(found, changes)
         self.assertEqual(group['gaps'], KNOWN_GAPS)
         self.assertEqual(group['problems'], [])
-        self.assertEqual(group['result'], 'passed')
+        self.assertEqual(group['result'], SUPPLY_CHAIN)
         kinds = {c['kind'] for c in found}
         self.assertEqual(kinds, {'tool', 'service_image', 'build_image', 'python_package', 'ci_action', 'rule'})
         for change in changes:
@@ -384,10 +388,10 @@ class CommandLine(unittest.TestCase):
         self.assertEqual((self.work / 'acceptance' / 'acceptance.md').read_text(encoding='utf-8'),
                          report.render_acceptance_markdown(record))
         self.assertIn('AG-01: passed (3 of 3 cases)', out)
-        # every case is met and the supply chain of this repository has no gap: exit status 0
+        # every case is met, so the whole is what the supply chain of this repository comes to
         self.assertEqual(groups(record)['AG-17']['gaps'], KNOWN_GAPS)
-        self.assertEqual((code, record['result'], groups(record)['AG-17']['result']), (0, 'passed', 'passed'))
-        self.assertIn('acceptance: passed', out)
+        self.assertEqual((code, record['result'], groups(record)['AG-17']['result']), (EXIT, SUPPLY_CHAIN, SUPPLY_CHAIN))
+        self.assertIn(f'acceptance: {SUPPLY_CHAIN}', out)
 
     def test_a_run_without_a_report_is_written_up_as_unmet_not_refused(self):
         code, out, _ = self.main(truth(fixed=('control', {'R1': 'passed'})), [])
@@ -454,7 +458,7 @@ class CommandLine(unittest.TestCase):
     def test_an_earlier_record_is_not_overwritten(self):
         good = truth(fixed=('control', {'R1': 'passed'}))
         directory = self.scanned('fixed', scripted.World(attempt=DENIED), 'R1')
-        self.assertEqual(self.main(good, [('fixed', directory)])[0], 0)
+        self.assertEqual(self.main(good, [('fixed', directory)])[0], EXIT)
         code, _, err = self.main(good, [('fixed', directory)])
         self.assertEqual(code, 2)
         self.assertIn('already holds', err)
@@ -505,10 +509,10 @@ class AcceptanceEnv(unittest.TestCase):
         self.assertEqual(group['unmet'], [])
         self.assertEqual((group['result'], group['cases'], group['met']), ('passed', 6, 6))
 
-    def test_the_supply_chain_group_has_no_gap_and_the_whole_set_is_passed(self):
+    def test_the_supply_chain_group_has_the_known_gaps_only_and_the_whole_set_follows_it(self):
         group = groups(self.record)['AG-17']
         self.assertEqual(group['gaps'], KNOWN_GAPS)
-        self.assertEqual((group['result'], self.record['result']), ('passed', 'passed'))
+        self.assertEqual((group['result'], self.record['result']), (SUPPLY_CHAIN, SUPPLY_CHAIN))
 
     def test_the_set_is_seven_runs_of_the_sample(self):
         self.assertEqual((len(self.record['set']['runs']), self.record['set']['cases']), (7, 71))
