@@ -16,6 +16,7 @@ A scanner misses what its rules do not describe. Masked content is therefore not
 (TK-SEC-004); what may leave is decided by the data routing, which this module knows nothing of.
 """
 import base64
+import bisect
 import hashlib
 import hmac
 import json
@@ -52,6 +53,94 @@ RULES = (
         r'(?i)' + _B + r'[A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|SERVICE_ROLE_KEY)[A-Z0-9_]*'
         r'''\s*[:=]\s*["']([^"'\s<>]{12,})["']'''), 1),
 )
+# 〈定義：機密掃描與遮罩〉 掃描失敗 (TK-SEC-002): RULES define what each rule finds; four of them are not searched with their pattern.
+# Matched from every position of a text, the patterns of private_key, jwt, connection_password and
+# assigned_secret look again at the same stretch for every place a match could start, so some texts took a time
+# that grows with the square of their length: 40 KB of "a." took 5 seconds, and past 10 the scan failed
+# (TK-SEC-002). The finders below give exactly what pattern.finditer gives and look at each stretch once. Each
+# part of these patterns is decided once its start is fixed (every repeated class is followed by a character the
+# class excludes), so a start that fails fails for every later start that ends the same stretch, and the search
+# goes on after that stretch. Their small patterns are the classes of RULES, with the same flags.
+_PEM_HEAD = re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----')
+_PEM_TAIL = re.compile(r'-----END [A-Z ]*PRIVATE KEY-----')
+_JWT_WHOLE = re.compile(_JWT)
+_TOKEN_RUN = re.compile(r'[A-Za-z0-9_-]*')
+_SCHEME = re.compile(_B + r'(?i:[a-z][a-z0-9+.-]*)')  # the earliest start of a scheme, to the end of its stretch
+_CREDENTIALS = re.compile(r'://[^\s:/@\'"]+:([^\s@/\'"]{4,})@')
+_NAME = re.compile(r'(?i)' + _B + r'[A-Z0-9_]+')  # a whole name: _B allows no start inside one
+_KEYWORD = re.compile(r'(?i)SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|SERVICE_ROLE_KEY')
+_ASSIGNED = re.compile(r'''\s*[:=]\s*["']([^"'\s<>]{12,})["']''')
+
+
+def _private_keys(text):
+    """(start, end, match) of RULES private_key. A block ends at the first end line after its header; when
+    there is none, no later header has one either, since it would look in a part of the same text."""
+    at = 0
+    while (begin := text.find('-----BEGIN ', at)) != -1:
+        head = _PEM_HEAD.match(text, begin)
+        if head is None:
+            at = begin + 1
+            continue
+        end = text.find('-----END ', head.end())
+        while end != -1 and (tail := _PEM_TAIL.match(text, end)) is None:
+            end = text.find('-----END ', end + 1)
+        if end == -1:
+            return
+        yield begin, tail.end(), text[begin:tail.end()]
+        at = tail.end()
+
+
+def _jwts(text):
+    """(start, end, match) of RULES jwt. Its first part runs to the end of a stretch of token characters, the
+    same end for every "eyJ" in that stretch: when one fails, the later ones fail too."""
+    at = 0
+    while (start := text.find('eyJ', at)) != -1:
+        m = _JWT_WHOLE.match(text, start)
+        if m:
+            yield start, m.end(), m.group(0)
+            at = m.end()
+        else:
+            at = max(start + 1, _TOKEN_RUN.match(text, start).end())
+
+
+def _connection_passwords(text):
+    """(start, end, match) of the password of RULES connection_password. Every start of a scheme in one stretch
+    reaches the same end, and what follows the scheme decides alone: the earliest start is the match."""
+    at = 0
+    while (scheme := _SCHEME.search(text, at)) is not None:
+        rest = _CREDENTIALS.match(text, scheme.end())
+        if rest:
+            yield rest.start(1), rest.end(1), text[scheme.start():rest.end()]
+            at = rest.end()
+        else:
+            at = scheme.end()
+
+
+def _assigned_secrets(text):
+    """(start, end, match) of the value of RULES assigned_secret: a whole name holding one of its words, and the
+    assignment after it."""
+    at = 0
+    while (name := _NAME.search(text, at)) is not None:
+        value = _KEYWORD.search(text, name.start(), name.end()) and _ASSIGNED.match(text, name.end())
+        if value:
+            yield value.start(1), value.end(1), text[name.start():value.end()]
+            at = value.end()
+        else:
+            at = name.end()
+
+
+_FINDERS = {'private_key': _private_keys, 'jwt': _jwts, 'connection_password': _connection_passwords,
+            'assigned_secret': _assigned_secrets}
+
+
+def _matches(kind, pattern, group, text):
+    """(start, end, match) of one rule over a text, in the order and with the spans pattern.finditer gives."""
+    finder = _FINDERS.get(kind)
+    if finder is not None:
+        return finder(text)
+    return ((*m.span(group), m.group(0)) for m in pattern.finditer(text))
+
+
 # TK-SEC-010: what the rules leave alone on purpose, with why. Nothing else is ignored.
 IGNORED = (
     {'pattern': 'sb_publishable_*', 'reason': 'a Supabase publishable key is made to be public; it is bound by RLS (TK-SEC-011)'},
@@ -107,30 +196,44 @@ class Scanner:
         return hmac.new(self._salt, value.encode('utf-8'), hashlib.sha256).hexdigest()[:16]
 
     def _spans(self, text):
-        found = []
+        """(start, end, type) of each secret, in order. A span that overlaps one an earlier rule found is left
+        out. The spans found do not overlap, so ordered by start they are ordered by end too, and only the last
+        one that starts before a new span ends can overlap it: looking at every one made a text with many hits
+        take a time that grows with the square of their number."""
+        starts, found = [], []  # in the order of their start
         for kind, pattern, group in RULES:
-            for m in pattern.finditer(text):
-                start, end = m.span(group)
+            for start, end, whole in _matches(kind, pattern, group, text):
                 if kind == 'jwt':
-                    kind_here = _jwt_type(m.group(0))
+                    kind_here = _jwt_type(whole)
                     if kind_here is None:
                         continue
                 else:
                     kind_here = kind
-                if PLACEHOLDER.fullmatch(text[start:end]) or any(s < end and start < e for s, e, _ in found):
+                before = bisect.bisect_left(starts, end)
+                if PLACEHOLDER.fullmatch(text[start:end]) or (before and found[before - 1][1] > start):
                     continue
-                found.append((start, end, kind_here))
-        return sorted(found)
+                starts.insert(before, start)
+                found.insert(before, (start, end, kind_here))
+        return found
+
+    def _hits(self, text, spans):
+        """The hits of the spans, each line counted on from the hit before it, not from the start again."""
+        hits, line, counted = [], 1, 0
+        for start, end, kind in spans:
+            line, counted = line + text.count('\n', counted, start), start
+            hits.append({'type': kind, 'line': line, 'fingerprint': self._fingerprint(text[start:end]),
+                         'rule_version': RULE_VERSION, 'validity': VALIDITY})
+        return hits
 
     def scan(self, text):
         """The secrets of a text, in order: [{'type', 'line', 'fingerprint', 'rule_version', 'validity'}]."""
-        return [{'type': kind, 'line': text.count('\n', 0, start) + 1, 'fingerprint': self._fingerprint(text[start:end]),
-                 'rule_version': RULE_VERSION, 'validity': VALIDITY} for start, end, kind in self._spans(text)]
+        return self._hits(text, self._spans(text))
 
     def mask(self, text):
         """(the text with every secret replaced by <SECRET:type:fp=…>, the hits) (TK-SEC-003)."""
-        hits, out, at = self.scan(text), [], 0
-        for (start, end, kind), hit in zip(self._spans(text), hits):
+        spans = self._spans(text)
+        hits, out, at = self._hits(text, spans), [], 0
+        for (start, end, kind), hit in zip(spans, hits):
             out += [text[at:start], f'<SECRET:{kind}:fp={hit["fingerprint"]}>']
             at = end
         return ''.join(out) + text[at:], hits

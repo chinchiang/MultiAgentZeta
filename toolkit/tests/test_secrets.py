@@ -481,5 +481,89 @@ class TheRunMasksWithTheBuiltInScanner(unittest.TestCase):
         self.assertNotIn(IN_SOURCE, everything(adapter.requests))
 
 
+
+def by_the_patterns(scanner, text):
+    """The hits as RULES' patterns find them when each is matched from every position, and with every earlier
+    span looked at for each new one: the scanner as it was before its finders, the reference they must equal."""
+    found = []
+    for kind, pattern, group in secrets_scan.RULES:
+        for m in pattern.finditer(text):
+            start, end = m.span(group)
+            kind_here = secrets_scan._jwt_type(m.group(0)) if kind == 'jwt' else kind
+            if kind_here is None or secrets_scan.PLACEHOLDER.fullmatch(text[start:end]) \
+                    or any(s < end and start < e for s, e, _ in found):
+                continue
+            found.append((start, end, kind_here))
+    return [{'type': kind, 'line': text.count('\n', 0, start) + 1, 'fingerprint': scanner._fingerprint(text[start:end]),
+             'rule_version': secrets_scan.RULE_VERSION, 'validity': secrets_scan.VALIDITY}
+            for start, end, kind in sorted(found)]
+
+
+# Pieces of the rules, their separators and the characters IGNORECASE folds (İ ı ſ K), put together at random:
+# every place where a start could fail, a stretch end or a match overlap another rule's.
+FRAGMENTS = (
+    'eyJ', 'eyJhbGciOiJIUzI1NiJ9', '.', '..', jwt('service_role'), jwt('anon'), jwt('service_role')[:40],
+    '://', ':', '@', '/', 'a', 'A', 'z', '1', '_', '-', '+', ' ', '\n', '\t', ' ', '　', '"', "'", '<', '>',
+    '=', ' = ', ': ', 'İ', 'ı', 'ſ', 'K', '金鑰', 'é',
+    'postgres', 'postgres://user:hunter2pass@db', 'u:pppp', 'pass@', 'x' * 12, 'abcdefghijklmnop1234',
+    'SECRET', 'ſecret', 'PASSWORD', 'passwd', 'PRIVATE_KEY', 'ACCESS_TOKEN', 'API_KEY', 'SERVICE_ROLE_KEY', 'MY_',
+    '-----BEGIN ', 'RSA ', 'PRIVATE KEY-----', '-----END ', '-----BEGIN PRIVATE KEY-----', '-----END PRIVATE KEY-----',
+    'sk-', 'proj-', 'sb_secret_', 'AIza', 'ghp_', 'AKIA', 'ABCDEFGHIJKLMNOP', '0123456789012345678901234',
+    '<SECRET:jwt:fp=0123456789abcdef>', 'AIza' + 'B' * 35, 'AKIAABCDEFGHIJKLMNOP',
+    'API_KEY = "abcdefghijklmnop1234"', "ſecret_x: 'abcdefghijklmn'", 'db_PASSWORD="short"', 'K_API_KEY="',
+    'PRİVATE_KEY=', 'token.ACCESS_TOKEN = "abcdefghijklmnop"',
+    '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----',
+)
+
+
+class TheFindersMatchThePatterns(unittest.TestCase):
+    """〈定義：機密掃描與遮罩〉 掃描失敗 (TK-SEC-002): the finders of private_key, jwt, connection_password and assigned_secret,
+    the overlap check and the line count give what RULES' patterns give, hit for hit."""
+
+    def test_on_text_put_together_from_the_pieces_of_the_rules(self):
+        import random
+        for seed in range(400):
+            rng = random.Random(seed)
+            text = ''.join(rng.choice(FRAGMENTS) for _ in range(rng.randrange(1, 120)))
+            with self.subTest(seed=seed):
+                self.assertEqual(SCANNER.scan(text), by_the_patterns(SCANNER, text))
+
+    def test_on_the_shapes_that_were_slow_cut_short(self):
+        for unit in SLOW_SHAPES.values():
+            text = unit * (2000 // len(unit) + 1)
+            with self.subTest(unit=unit[:30]):
+                self.assertEqual(SCANNER.scan(text), by_the_patterns(SCANNER, text))
+
+
+# The shapes on which a rule's pattern looked again at the same stretch for every start, and the shapes of
+# #142 on which the Rust scanner did. 40 KB of "a." took 5 seconds before.
+SLOW_SHAPES = {
+    'scheme characters': 'a.', 'scheme characters with a dash': 'sk-', 'words of an assigned secret': 'SECRET',
+    'names with a word': 'API_KEY_', 'secret prefixes': 'sb_secret_', 'JWT starts': 'eyJ', 'JWT first parts': 'eyJaaaaa.',
+    'private key headers without an end': '-----BEGIN RSA PRIVATE KEY-----\nAAAA\n',
+    'BEGIN without a header end': '-----BEGIN something\n',
+    'complete private key blocks': '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n',
+    'supabase secrets': 'k = sb_secret_ABCDEFGHIJKLMNOPQRST\n', 'access keys': 'AKIAABCDEFGHIJKLMNOP ',
+    'connection strings': 'postgres://user:hunter2pass@db.example/x\n',
+    'assigned secrets': 'API_KEY = "abcdefghijklmnop1234"\n',
+}
+
+
+class TheScanTakesTimeInProportionToTheText(unittest.TestCase):
+    """TK-SEC-002: a scan that takes longer than TIME_LIMIT fails, and then nothing is sent; a text that is merely
+    large must not get there. A megabyte of each shape is scanned well within it. The bound tells linear from
+    quadratic; it is not a benchmark."""
+    BOUND_SECONDS = secrets_scan.TIME_LIMIT
+
+    def test_a_megabyte_of_any_shape_is_masked_within_the_time_limit(self):
+        import time
+        for name, unit in SLOW_SHAPES.items():
+            with self.subTest(name):
+                text = (unit * (1_000_000 // len(unit) + 1))[:1_000_000]
+                began = time.monotonic()
+                masked, hits = secrets_scan.mask_text(SCANNER, text)  # ScanFailed past TIME_LIMIT
+                self.assertLess(time.monotonic() - began, self.BOUND_SECONDS)
+
+
 if __name__ == '__main__':
     unittest.main()
