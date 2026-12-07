@@ -74,6 +74,6 @@ v1.3.6 以前的單一文件 `docs/research/vibe-coding-multiagent-testing-toolk
 兩道防線都執行「自動檢查」與上述版本規則的檢查：
 
 - **提交前 hook**：`.githooks/pre-commit`。每個複本執行一次 `git config core.hooksPath .githooks` 後啟用。還沒啟用時，`--check` 會在標準錯誤多印一行 `warning: core.hooksPath is not .githooks; …`（結束碼與標準輸出不變；持續整合與不是 git 複本的目錄不印），提醒這個複本的提交前檢查沒有在跑；工具不會替你啟用，那是複本的設定。hook 只執行 `build.py --check-staged`：工作目錄裡還沒暫存的修改不影響它，也不會被它當成已提交。`--check` 檢查的是工作目錄，不是暫存區，適合編輯時自己執行；提交的內容由 `--check-staged` 檢查。
-- **CI**：`.github/workflows/docs-check.yml`，在推送到 `main` 與每個 PR 執行 `--check` 與 `--check-commits`（取完整歷史），並先跑工具本身的測試。直接推 `main` 時 CI 是事後警報；事前攔截靠 hook。
+- **CI**：`.github/workflows/docs-check.yml`，在推送到 `main` 與每個 PR 執行 `--check` 與 `--check-commits`（取完整歷史），並先跑工具本身的測試。推送到 `main` 時從那次推送之前的提交算起，所以每次推送各自執行，不會被較新的推送取代；同一個 PR 的新推送則取消舊的執行，新的那次仍從 PR 的基準算起。直接推 `main` 時 CI 是事後警報；事前攔截靠 hook。
 
 工具本身的測試在 `tools/test_build.py`，用 `python3 -I -m unittest discover -s docs/toolkit/tools` 執行；修改 `build.py` 時依 `CODING_STANDARDS.md` 第 14 條補測試。

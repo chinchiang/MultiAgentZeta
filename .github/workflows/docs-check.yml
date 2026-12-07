@@ -9,8 +9,11 @@ on:
 permissions:
   contents: read
 
+# A pull request shares one group: a newer push cancels the older run, and the newer one still checks every commit
+# from the base. A push to main gets a group of its own run: in a shared group a newer push replaces the run still
+# waiting, and its commits, from github.event.before, would be in no run's range of the version rule.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
