@@ -251,6 +251,31 @@ class TheRustScannerDoesNotSlowDownWithTheNumberOfHits(unittest.TestCase):
                     self.assertGreater(len(hits), 5000)
                     self.assertNotIn('ABCDEFGHIJKLMNOPQRST', masked)
 
+    def test_a_megabyte_stretch_of_jwt_starts_is_scanned_in_seconds(self):
+        # A JWT's first part, and what follows it, were worked out again for every "eyJ" of a stretch: 120 KB of
+        # them took 12 seconds, whether the rest failed, named no service role or overlapped a private key.
+        import base64
+        import json
+        import time
+
+        def part(d):
+            return base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b'=').decode()
+        service_role = f'.eyJ{part({"role": "service_role"})[3:]}.{"s" * 20}'
+        stretches = {
+            'nothing after the first part': ('eyJ' * 333_333, 0),
+            'a token that names no service role': ('eyJ' * 333_333 + f'.eyJ{part({"role": "anon"})[3:]}.{"s" * 20}', 0),
+            'a token inside a private key': ('-----BEGIN PRIVATE KEY-----\n' + 'eyJ' * 333_333 + service_role
+                                             + '-----END PRIVATE KEY-----', 1),
+            'a service role token': ('eyJ' * 333_333 + service_role, 1),
+        }
+        scanner = rust_bridge.RustScanner(b'x' * 16, timeout=self.BOUND_SECONDS)
+        for name, (text, found) in stretches.items():
+            with self.subTest(name):
+                began = time.monotonic()
+                _, hits = scanner.mask(text)  # ScanFailed when it takes longer than the bound
+                self.assertLess(time.monotonic() - began, self.BOUND_SECONDS)
+                self.assertEqual(len(hits), found)
+
     def test_the_hits_of_a_large_text_are_in_order_with_their_lines(self):
         scanner = rust_bridge.RustScanner(b'x' * 16)
         text = ''.join(f'line {n}\nk = sb_secret_{n:020d}\n' for n in range(2000))

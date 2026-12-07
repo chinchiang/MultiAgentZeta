@@ -242,6 +242,28 @@ fn overlaps(found: &Spans, start: usize, end: usize) -> bool {
     found.overlaps(start, end)
 }
 
+/// For a JWT that may start at `start` (an "eyJ"): the end of its first part, the end of the token, and whether
+/// everything after the first part holds: ".eyJ", a second part of at least 5 token characters, ".", a third of
+/// at least 10, and a payload that names the service role. The payload is the second part, so the answer is the
+/// same for every start whose first part ends at the same place.
+fn jwt_rest(text: &str, start: usize) -> (usize, usize, bool) {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut p1 = start + 3;
+    while p1 < n && is_token_char(bytes[p1]) { p1 += 1; }
+    if !(p1 < n && bytes[p1] == b'.' && bytes[p1 + 1..].starts_with(b"eyJ")) {
+        return (p1, p1, false);
+    }
+    let mut p2 = p1 + 4;
+    while p2 < n && is_token_char(bytes[p2]) { p2 += 1; }
+    if !(p2 - (p1 + 4) >= 5 && p2 < n && bytes[p2] == b'.') {
+        return (p1, p2, false);
+    }
+    let mut p3 = p2 + 1;
+    while p3 < n && is_token_char(bytes[p3]) { p3 += 1; }
+    (p1, p3, p3 - (p2 + 1) >= 10 && is_service_role_jwt(&text[start..p3]))
+}
+
 fn find_spans(text: &str) -> Vec<(usize, usize, &'static str)> {
     let bytes = text.as_bytes();
     let n = bytes.len();
@@ -267,6 +289,13 @@ fn find_spans(text: &str) -> Vec<(usize, usize, &'static str)> {
     }
 
     // 2. Prefix-based linear scans: sb_secret_, sk-, AIza, gh[pousr]_, AKIA, eyJ (JWT)
+    // A JWT's first part runs to the end of the stretch of token characters it starts in, the same end for every
+    // "eyJ" in that stretch, and what follows that end (the other two parts, and whether the payload names the
+    // service role) is the same for all of them. It is worked out once per stretch and kept here as (end of the
+    // first part, end of the token, whether the rest holds); looking at it again for every "eyJ" made a stretch of
+    // them take a time that grows with the square of its length. Only the length of the first part and the overlap
+    // with what was found already depend on where the token starts, and are checked for each.
+    let mut jwt_stretch: Option<(usize, usize, bool)> = None;
     let mut idx = 0;
     while idx < n {
         if bytes[idx..].starts_with(b"sb_secret_") {
@@ -326,20 +355,18 @@ fn find_spans(text: &str) -> Vec<(usize, usize, &'static str)> {
             }
         }
         if bytes[idx..].starts_with(b"eyJ") {
-            let mut p1 = idx + 3;
-            while p1 < n && is_token_char(bytes[p1]) { p1 += 1; }
-            if p1 - (idx + 3) >= 5 && p1 < n && bytes[p1] == b'.' && bytes[p1 + 1..].starts_with(b"eyJ") {
-                let mut p2 = p1 + 4;
-                while p2 < n && is_token_char(bytes[p2]) { p2 += 1; }
-                if p2 - (p1 + 4) >= 5 && p2 < n && bytes[p2] == b'.' {
-                    let mut p3 = p2 + 1;
-                    while p3 < n && is_token_char(bytes[p3]) { p3 += 1; }
-                    if p3 - (p2 + 1) >= 10 && !overlaps(&found, idx, p3) && is_service_role_jwt(&text[idx..p3]) {
-                        found.push((idx, p3, "supabase_service_role_jwt"));
-                        idx = p3;
-                        continue;
-                    }
+            let (p1, p3, rest) = match jwt_stretch {
+                Some(stretch) if idx < stretch.0 => stretch,
+                _ => {
+                    let stretch = jwt_rest(text, idx);
+                    jwt_stretch = Some(stretch);
+                    stretch
                 }
+            };
+            if p1 - (idx + 3) >= 5 && rest && !overlaps(&found, idx, p3) {
+                found.push((idx, p3, "supabase_service_role_jwt"));
+                idx = p3;
+                continue;
             }
         }
         idx += 1;
