@@ -223,8 +223,15 @@ class _Signals:
                 raise KeyboardInterrupt
             print(f'forced stop ({name}): the stack is being removed; the run ends without a report once that is '
                   f'over.', file=self.err)
-        else:
+            e1.when_stopped(self._interrupt)  # as soon as the stack is stopped, not after the report is made
+        elif e1.stopping():
             print(f'({name}) the stack is still being removed; the run ends once that is over.', file=self.err)
+        else:
+            print(f'({name}) the run is already stopping without a report.', file=self.err)
+
+    @staticmethod
+    def _interrupt():
+        raise KeyboardInterrupt
 
     def restore(self):
         for name, handler in self.earlier.items():

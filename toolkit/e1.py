@@ -463,6 +463,9 @@ def _give_back(env):
         _give_host()
 
 
+_when_stopped = []  # what is to be done once no stack is being stopped any more, each once
+
+
 @contextlib.contextmanager
 def _stopping_stack():
     _stopping[0] += 1
@@ -470,11 +473,24 @@ def _stopping_stack():
         yield
     finally:
         _stopping[0] -= 1
+        if not _stopping[0]:
+            while _when_stopped:
+                _when_stopped.pop(0)()
 
 
 def stopping():
     """Whether a stack is being stopped or destroyed now (#118): the command line does not break into it."""
     return _stopping[0] > 0
+
+
+def when_stopped(callback):
+    """Call `callback` once no stack is being stopped any more: now when none is, else when that ends (#118,
+    〈定義：中止與清理〉 強制中斷: the interrupt waits for the stop and comes as soon as it is over). What it raises
+    comes out of the stop that ended."""
+    if stopping():
+        _when_stopped.append(callback)
+    else:
+        callback()
 
 
 COMMAND_SECONDS = 900  # how long one stack or docker command may take before the step is blocked

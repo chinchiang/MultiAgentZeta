@@ -331,6 +331,46 @@ class CommandLine(unittest.TestCase):
                 self.assertEqual(sorted(p.name for p in out_dir.iterdir()), ['journal.jsonl'])
                 self.assertEqual(self.cleared, [m['target']['project']])
 
+    def test_a_forced_stop_during_the_destroy_ends_the_run_when_the_destroy_ends_not_after_the_report(self):
+        # 〈定義：中止與清理〉 強制中斷: not broken into while the stack is removed, and stopped as soon as it is; what
+        # comes after it (the report, the model review) is not made, and a later signal says the run is stopping
+        import os
+        import signal
+        m, world = passing_read()
+        prepare, lifecycle, done = self.destroyed_with_signals(world, 2)
+        made = []
+        finish = scan._finish
+
+        def finish_and_signal(*args, **kwargs):
+            made.append('report')
+            os.kill(os.getpid(), signal.SIGTERM)
+            return finish(*args, **kwargs)
+        with mock.patch.object(scan, '_finish', finish_and_signal):
+            code, out, err, _ = self.run_main(m, world, prepare=prepare)
+        self.assertEqual((code, out, done, lifecycle.calls, made), (3, '', ['stopped'], ['destroy'], []))
+        self.assertIn('no report was written', err)
+        self.assertNotIn('the stack is still being removed', err)
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ['journal.jsonl'])
+
+    def test_the_interrupt_comes_when_the_outer_stop_ends_and_a_later_signal_only_says_the_run_is_stopping(self):
+        from toolkit import e1, scan_cli
+        signals = scan_cli._Signals(scan.Abort(), io.StringIO())
+        self.addCleanup(signals.restore)
+        signals.handle(15, None)  # the abort
+        reached = []
+        with self.assertRaises(KeyboardInterrupt):
+            with e1._stopping_stack():
+                signals.handle(15, None)  # forced while the stack is stopped: it waits for the stop
+                signals.handle(15, None)
+                with e1._stopping_stack():
+                    pass  # an inner stop that ends does not end the outer one
+                reached.append('the outer stop went on')
+        self.assertEqual((reached, e1._when_stopped), (['the outer stop went on'], []))
+        signals.handle(15, None)
+        said = signals.err.getvalue()
+        self.assertEqual(said.count('the stack is still being removed'), 1)
+        self.assertIn('the run is already stopping without a report', said)
+
     def test_after_a_forced_stop_what_docker_still_lists_is_named(self):
         m, world = passing_read()
         prepare, _, _ = self.destroyed_with_signals(world, 2)
