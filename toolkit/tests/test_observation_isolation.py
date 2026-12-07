@@ -126,5 +126,64 @@ class TheReviewIsSentNothingOfTheObserver(unittest.TestCase):
         self.assertEqual({t['secrets']['sent'] for t in rep['model_review']['tasks']}, {False})
 
 
+class NothingObservedGoesBackToTheStack(unittest.TestCase):
+    """TK-IDN-007: an observation goes to the judge and the report. Nothing of it is in a request to the
+    application under test, or in a later query of the observer, which the application's database receives."""
+    ROW_DIGEST, OTHER_DIGEST = 'obsrowdigest4f0a91c2d7', 'obsrowdigest8e63b05a1c'
+
+    def run_scan(self):
+        world = scripted.World(attempt=(403, []), rows={
+            'MARK-A-ALICE-PRIVATE': ('alice', 'tenant-a', 'f', self.ROW_DIGEST),
+            'MARK-B-BOB-PRIVATE': ('bob', 'tenant-b', 'f', self.OTHER_DIGEST)})
+        prepare, _ = scripted.prepare_with(world)
+        rep = scan.run(cases(('READ-other-tenant', 'R1', {}), ('READ-other-tenant', 'R2', {}),
+                             ('READ-other-tenant', 'R3', {})), prepare=prepare).report
+        self.assertEqual(report.validate(rep), [])
+        self.assertEqual([r['result'] for r in rep['execution_records']], ['passed'] * 3)
+        return rep, world
+
+    def observed(self, rep):
+        """What the observer's channel brought into the run: the digests in the report, and what its queries
+        answered (the digests of the rows; the other row's tenant is in no request of the plan)."""
+        observations = [e['observation'] for r in rep['execution_records'] for e in r['evidence'] if e['channel'] == 'observer']
+        self.assertGreaterEqual(len(observations), 6)  # before and after each of three cases
+        digests = {s for o in observations for name, value in o.items() if name != 'template' for s in strings(value)
+                   if len(s) >= 16}
+        self.assertTrue(digests)
+        return digests | {self.ROW_DIGEST, self.OTHER_DIGEST}
+
+    def to_the_stack(self, world):
+        """Everything the run sent to the stack: each HTTP request whole, and each command run in a container."""
+        self.assertTrue(world.http_calls and world.exec_calls)
+        return [list(call) for call in world.http_calls] + [list(call) for call in world.exec_calls]
+
+    def test_no_request_and_no_later_observer_query_holds_anything_that_was_observed(self):
+        rep, world = self.run_scan()
+        self.assertEqual(found_in(self.to_the_stack(world), self.observed(rep)), [])
+
+    def test_the_observers_password_is_in_no_request_and_in_no_command_line(self):
+        rep, world = self.run_scan()
+        self.assertEqual(found_in(self.to_the_stack(world), {scripted.OBSERVER_PASSWORD}), [])
+
+    def test_requests_were_made_after_observations_so_there_was_something_to_send_back(self):
+        # the order of the run: observe, attempt, observe, for each case; the second case's request comes after
+        # the first case's observations
+        rep, world = self.run_scan()
+        attempts = [e for r in rep['execution_records'] for e in r['evidence']]
+        first_observation = next(i for i, e in enumerate(attempts) if e['channel'] == 'observer')
+        self.assertTrue(any(e['channel'] == 'actor' for e in attempts[first_observation + 1:]))
+        self.assertGreater(len([c for c in world.http_calls if '/rest/v1/' in c[1]]), 3)
+
+    def test_the_same_check_finds_an_observation_put_into_a_request_or_a_query(self):
+        rep, world = self.run_scan()
+        observed, sent = self.observed(rep), self.to_the_stack(world)
+        for planted in (['GET', f'http://scripted.test/rest/v1/documents?digest=eq.{self.ROW_DIGEST}', {}, None],
+                        ['GET', 'http://scripted.test/rest/v1/documents', {'X-State': self.OTHER_DIGEST}, None],
+                        ['POST', 'http://scripted.test/rest/v1/documents', {}, json.dumps({'seen': sorted(observed)[0]})],
+                        ['supabase_db_scripted', ['psql', '-c', f"select '{self.ROW_DIGEST}'"]]):
+            with self.subTest(planted=planted[:2]):
+                self.assertTrue(found_in([*sent, planted], observed))
+
+
 if __name__ == '__main__':
     unittest.main()
