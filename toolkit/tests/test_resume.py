@@ -12,6 +12,7 @@ from unittest import mock
 import toolkit
 from toolkit import e1, journal, report, scan
 from toolkit.tests import scripted
+from toolkit.tests import test_scan
 from toolkit.tests.test_scripted_run import cases
 
 DENIED, LEAKED = (403, []), (200, [{'title': 'MARK-A-ALICE-PRIVATE', 'body': 'b'}])
@@ -250,6 +251,38 @@ class Resuming(unittest.TestCase):
         self.assertEqual(package['reproduction_steps']['status'], 'missing')  # not counted as held on trust
         self.assertIn('carried', package['reproduction_steps']['note'])
         self.assertEqual(package['requests_and_responses']['status'], 'missing')  # this run made no request
+
+    def judged_then_resumed_under(self, authorization, write='UPDATE-other-tenant'):
+        """U1 (a write) judged and two reads not, then the same plan resumed under another authorization."""
+        m = cases((write, 'U1', {}), ('READ-other-tenant', 'R2', {}), ('READ-other-tenant', 'R3', {}))
+        per_case = self.requests_of_one_case(cases((write, 'U1', {})))
+        self.main(m, 'first', signals_at=(per_case + 1, 1))  # aborted at the start of R2
+        _, was = self.report('first')
+        self.assertEqual(was['U1']['result'], 'passed')
+        code, err, _, _ = self.main({**m, 'authorization': test_scan.authorized(m['target']['project'], authorization)},
+                                    'second', resume='first')
+        self.assertEqual(code, 0, err)
+        return self.report('second')
+
+    def test_a_case_this_run_does_not_let_run_is_not_carried_over(self):
+        # 〈定義：續跑〉: this run's preflight comes first; the authorization is no input of the job
+        no_patch = {**test_scan.AUTHORIZATION, 'operations': [{'resource': 'documents', 'methods': ['GET']},
+                                                              {'resource': 'announcements', 'methods': ['GET']}]}
+        doc, by_id = self.judged_then_resumed_under(no_patch)
+        self.assertEqual(by_id['U1']['result'], 'blocked')
+        self.assertIn("PATCH on 'documents' is not in the test authorization", by_id['U1']['error'])
+        self.assertNotIn('carried_from', by_id['U1'])
+        self.assertEqual(doc['resume']['carried'], [])
+        rerun = {r['test_id']: r['reason'] for r in doc['resume']['rerun']}
+        self.assertIn('not carried over: this run does not let it run (blocked:', rerun['U1'])
+        self.assertIn('the earlier run had it passed', rerun['U1'])
+
+    def test_a_carried_case_names_the_approval_this_run_lets_it_run_under(self):
+        # the earlier run deleted under APR-DELETE; this run's authorization has the same approval under another id
+        renamed = {**test_scan.AUTHORIZATION, 'extra_approvals': [{**test_scan.DELETE_APPROVAL, 'approval_id': 'APR-DELETE-2'}]}
+        doc, by_id = self.judged_then_resumed_under(renamed, write='DELETE-other-tenant')  # report() validated it
+        self.assertEqual((by_id['U1']['result'], by_id['U1']['approval_id']), ('passed', 'APR-DELETE-2'))
+        self.assertIn('carried_from', by_id['U1'])
 
     def test_a_test_the_earlier_run_did_not_have_is_run(self):
         m = three_reads()

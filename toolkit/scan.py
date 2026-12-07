@@ -1347,9 +1347,11 @@ def _resume_differences(resume, state):
             if test_id in resume.jobs and resume.jobs[test_id].get('input_digest') != job['input_digest']]
 
 
-def _carry(state, resume, test, findings):
+def _carry(state, resume, test, findings, approval_id=None):
     """〈定義：續跑〉 沿用: the record of a case the earlier run judged, or None when it has no definite result
-    there. Nothing is sent. The record names where the result and its evidence are; it copies no evidence."""
+    there. Nothing is sent. The record names where the result and its evidence are; it copies no evidence. It is
+    called only for a case this run's checks let run, and names the extra approval this run's authorization lets
+    it run under, approval_id: the earlier run's approval is in the record carried_from points to."""
     entry = resume.completed.get(test['test_id'])
     old = entry['execution'] if entry else {}
     if old.get('result') not in ('passed', 'failed'):
@@ -1358,17 +1360,23 @@ def _carry(state, resume, test, findings):
         'test_id', 'template_id', 'requirement_id', 'requirement_version', 'actor_ref', 'resource_ref', 'started_at',
         'ended_at', 'result')}, error=None, evidence=[],
         carried_from={'run_id': resume.run_id, 'execution_id': old['id'], 'execution_digest': _digest(old)})
-    ex.update({k: old[k] for k in ('case_kind', 'checks', 'approval_id') if k in old})
+    ex.update({k: old[k] for k in ('case_kind', 'checks') if k in old})
+    if approval_id:
+        ex['approval_id'] = approval_id
     ex['job'] = dict(state.jobs[test['test_id']])
     if old['result'] == 'failed' and entry.get('finding'):
         _record_finding(state, findings, test, ex, entry['finding'].get('proven') is True)
     return ex
 
 
-def _rerun_reason(resume, test_id):
+def _rerun_reason(resume, test_id, execution=None):
     """〈定義：續跑〉: why a case of a resumed run was not carried over."""
     if test_id not in resume.jobs:
         return 'not in the earlier run'
+    earlier = (resume.completed.get(test_id) or {}).get('execution') or {}
+    if earlier.get('result') in ('passed', 'failed') and execution is not None:
+        return (f'not carried over: this run does not let it run ({execution["result"]}: {execution.get("error")}); '
+                f'the earlier run had it {earlier["result"]}')
     if test_id in resume.completed:
         return f'no definite result in the earlier run ({resume.completed[test_id]["execution"].get("result")})'
     if test_id in resume.dispatched:
@@ -1384,7 +1392,7 @@ def _resume_report(state, executions):
             'refused': list(state.resume_refused),
             'carried': [{'test_id': e['test_id'], 'job_id': e['job']['job_id'], **e['carried_from']} for e in carried],
             'rerun': [] if state.resume_refused or not state.jobs else
-                     [{'test_id': e['test_id'], 'reason': _rerun_reason(resume, e['test_id'])}
+                     [{'test_id': e['test_id'], 'reason': _rerun_reason(resume, e['test_id'], e)}
                       for e in executions if 'carried_from' not in e]}
 
 
@@ -1468,14 +1476,17 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
         if not env_report['unsupported']:
             for test, precheck in zip(manifest['tests'], state.prechecks):
                 started, evidence = _now(), []
-                carried = _carry(state, resume, test, findings) if resume else None
+                if not precheck.runnable:  # 〈定義：續跑〉: what this run does not let run is not carried over either
+                    executions.append(_execution(state, test, started, *precheck.outcome(stopped)))
+                    continue
+                carried = _carry(state, resume, test, findings, precheck.approval_id) if resume else None
                 if carried:  # 〈定義：續跑〉: judged by the earlier run on the same inputs; not sent again
                     executions.append(carried)
                     if journal:
                         journal.write('completed', test_id=test['test_id'], **carried['job'], execution=carried,
                                       finding=resume.completed[test['test_id']].get('finding'))
                     continue
-                if not precheck.runnable or stopped:
+                if stopped:
                     executions.append(_execution(state, test, started, *precheck.outcome(stopped)))
                     continue
                 short = None if abort.requested else _limit_reached(state, test)
