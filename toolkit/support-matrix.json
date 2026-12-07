@@ -70,6 +70,10 @@
     {"date": "2026-12-06",
      "components": ["docker-engine"],
      "test_record": "GitHub Actions env-tests run 47648184383 on pull request 148 (2026-12-06): apt installed docker.io 29.1.3-0ubuntu4.1 (amd64v3), toolkit/tools/check_docker_engine.py found version 29.1.3, that package revision and dockerd digest 97a2b11ef12534c97222c21ccb7ec5c80e8fae923a48d608e06d58c990ac3f54, as pinned here, and every environment test passed on that engine",
-     "rollback": "revert the commit that changed the pin (toolkit/support-matrix.json); the earlier pin is in the version history"}
+     "rollback": "revert the commit that changed the pin (toolkit/support-matrix.json); the earlier pin is in the version history"},
+    {"date": "2026-12-07",
+     "components": ["containerd", "runc"],
+     "test_record": "GitHub Actions env-tests run 47728559848 on pull request 154 (2026-12-07): apt installed containerd 2.2.2-0ubuntu1.2 and runc 1.4.0-0ubuntu1 (amd64v3) with docker.io, toolkit/tools/check_docker_engine.py found those package revisions, containerd digest 82319d8364d04c2f814d641a9f4adaf17d820ee30018d8613f3a0597ea5737ee and runc digest 087f6c5d405335be64dd9a92dff43cb8dc3aa54b166f66ee165590305230a341, as pinned here, and every environment test passed on that runtime",
+     "rollback": "revert the commit that changed the pins (toolkit/support-matrix.json); the earlier state is in the version history"}
   ]
 }
