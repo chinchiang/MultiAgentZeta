@@ -48,6 +48,13 @@ class GeminiAdapterMappingTests(unittest.TestCase):
             ({'promptFeedback': {'blockReason': 'SAFETY'}}, 'refusal'),
             ({'candidates': [{'content': {'parts': [{'text': '{"items":'}]}, 'finishReason': 'MAX_TOKENS'}]}, 'truncated'),
             ({'candidates': [{'content': {'parts': []}, 'finishReason': 'STOP'}]}, 'empty'),
+            # a body of an unexpected shape is the provider's format error, not an exception that loses the report
+            ({'candidates': [None]}, 'format_error'),
+            ({'candidates': ['x']}, 'format_error'),
+            ({'candidates': [{'content': 'x'}]}, 'format_error'),
+            ({'candidates': [{'content': {'parts': {'text': ok_json}}}]}, 'format_error'),
+            ({'candidates': [{'content': {'parts': [{'text': 1}]}}]}, 'format_error'),
+            ({'candidates': [], 'promptFeedback': 'SAFETY'}, 'empty'),
         )
         for body, expected in cases:
             with self.subTest(expected=expected):

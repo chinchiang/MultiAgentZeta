@@ -59,6 +59,25 @@ class CapabilityCheckTests(unittest.TestCase):
         self.assertEqual(probed_with, ['gemini-3-flash-preview'])
         self.assertAlmostEqual(ledger.snapshot()['spent_usd'], 0.0005)
 
+    def test_an_entry_that_does_not_say_it_caps_per_call_is_not_probed_under_a_strict_cap(self):
+        # TK-BUD-002: the review reads a missing supports_per_call_cap as no; a probe that read it as yes would be
+        # paid for and then every task blocked
+        for value in (None, 'true', 1, False):
+            with self.subTest(supports_per_call_cap=value):
+                entry = copy.deepcopy(model_registry.find_model(model_registry.load_registry(), 'gemini-flash'))
+                entry['capability_verified_at'] = '2026-11-01T00:00:00Z'
+                if value is None:
+                    del entry['supports_per_call_cap']
+                else:
+                    entry['supports_per_call_cap'] = value
+                probed = []
+                ok, rec = model_registry.check_capabilities(
+                    entry, now='2026-11-30T00:00:00Z', probe=lambda m: probed.append(m) or {},
+                    ledger=budget.CostLedger(1.0, strict=True), probe_cost_usd=0.003)
+                self.assertFalse(ok)
+                self.assertEqual(probed, [])
+                self.assertTrue(any('TK-BUD-002' in p for p in rec['problems']), rec['problems'])
+
 
 class WhatACapabilityCheckAccepts(unittest.TestCase):
     """TK-MOD-011, 〈定義：模型審查的最小路徑〉 執行前能力檢查 (#129): a verification dated in the future is none; the

@@ -166,7 +166,7 @@ def check_capabilities(entry, *, now=None, probe=None, ledger=None, ttl_hours=24
 
     probe_job = f'probe:{entry["id"]}'
     if ledger is not None:
-        ok, why = ledger.reserve(probe_job, probe_cost_usd, provider_supports_cap=bool(entry.get('supports_per_call_cap', True)))
+        ok, why = ledger.reserve(probe_job, probe_cost_usd, provider_supports_cap=entry.get('supports_per_call_cap') is True)
         if not ok:
             record['problems'].append(f'cannot reserve probe budget: {why}')
             return False, record

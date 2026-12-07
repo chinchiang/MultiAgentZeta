@@ -22,6 +22,29 @@ class Validate(unittest.TestCase):
     def test_valid_report_has_no_problems(self):
         self.assertEqual(report.validate(valid_report()), [])
 
+    def test_a_field_of_the_wrong_type_is_rejected_not_a_crash(self):
+        # acceptance and publish read reports they did not write: a wrong type anywhere is a problem, not an exception
+        def paths(value, path=()):
+            items = value.items() if isinstance(value, dict) else enumerate(value[:2]) if isinstance(value, list) else ()
+            for key, child in items:
+                yield path + (key,)
+                yield from paths(child, path + (key,))
+        base = valid_report()
+        for path in paths(base):
+            for wrong in ([], {}, 1, None, ['x']):
+                doc = copy.deepcopy(base)
+                parent = doc
+                for key in path[:-1]:
+                    parent = parent[key]
+                if parent[path[-1]] == wrong:
+                    continue
+                parent[path[-1]] = wrong
+                with self.subTest(path='/'.join(map(str, path)), value=wrong):
+                    self.assertIsInstance(report.validate(doc), list)
+        doc = valid_report()
+        doc['execution_records'][0]['approval_id'] = ['APR-1']
+        self.assertTrue(report.validate(doc))
+
     def test_split_task_json_and_markdown_retain_the_answered_part(self):
         from toolkit.tests.test_injection import run_with, with_claim
 

@@ -207,15 +207,24 @@ class GeminiAdapter:
             return Answer('format_error', detail='provider body is not a JSON object')
         candidates = body.get('candidates')
         if not isinstance(candidates, list) or not candidates:
-            feedback = body.get('promptFeedback') or {}
-            if feedback.get('blockReason'):
+            feedback = body.get('promptFeedback')
+            if isinstance(feedback, dict) and feedback.get('blockReason'):
                 return Answer('refusal', detail=f"prompt blocked: {feedback['blockReason']}")
             return Answer('empty', detail='provider returned no candidates')
+        # a body of an unexpected shape is a format error of the provider, never an exception (TK-MOD-006)
         cand = candidates[0]
+        if not isinstance(cand, dict):
+            return Answer('format_error', detail='provider candidate is not a JSON object')
         finish = cand.get('finishReason')
         if finish in ('SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII'):
             return Answer('refusal', detail=f'finishReason={finish}')
-        parts = (cand.get('content') or {}).get('parts') or []
+        content = cand.get('content') or {}
+        parts = content.get('parts') if isinstance(content, dict) else None
+        parts = parts or []
+        if not isinstance(content, dict) or not isinstance(parts, list):
+            return Answer('format_error', detail='provider candidate content is not of the documented shape')
+        if not all(isinstance(p.get('text', ''), str) for p in parts if isinstance(p, dict)):
+            return Answer('format_error', detail='provider candidate text is not a string')
         text = ''.join(p.get('text', '') for p in parts if isinstance(p, dict) and not p.get('thought'))
         if finish == 'MAX_TOKENS':
             return Answer('truncated', detail='response stopped at MAX_TOKENS')

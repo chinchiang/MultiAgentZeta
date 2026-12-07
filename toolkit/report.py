@@ -846,8 +846,15 @@ def _requirement_problems(doc):
 
 
 def validate(doc):
-    """Problems with a report, as human-readable strings; [] means valid."""
-    return _schema_problems(doc) + _cross_record_problems(doc) + _evidence_digest_problems(doc)
+    """Problems with a report, as human-readable strings; [] means valid. A report with a field of the wrong
+    type is rejected, never a crash: the checks across records read fields the schema may already have rejected,
+    so when they cannot be made the report says so instead of raising."""
+    problems = _schema_problems(doc)
+    try:
+        return problems + _cross_record_problems(doc) + _evidence_digest_problems(doc)
+    except (TypeError, AttributeError, KeyError, ValueError, IndexError) as e:
+        return problems + [f'(report): the checks across records could not be made on a field of the wrong type '
+                           f'({type(e).__name__})']
 
 
 
