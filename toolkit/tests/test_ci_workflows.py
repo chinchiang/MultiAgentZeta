@@ -1,0 +1,35 @@
+"""What the CI workflows check and when (CODING_STANDARDS rule 19): read from the files themselves, since a run of
+CI uses the configuration it is testing and cannot show that a check is still there."""
+import re
+import unittest
+from pathlib import Path
+
+WORKFLOWS = Path(__file__).resolve().parents[2] / '.github' / 'workflows'
+
+
+def concurrency(name):
+    """The group and cancel-in-progress of a workflow's top-level concurrency, as written."""
+    text = (WORKFLOWS / name).read_text(encoding='utf-8')
+    block = re.search(r'^concurrency:\n((?:  .*\n)+)', text, re.M)
+    fields = dict(re.findall(r'^  (group|cancel-in-progress): (.*)$', block[1], re.M)) if block else {}
+    return fields.get('group'), fields.get('cancel-in-progress')
+
+
+class TheVersionRuleSeesEveryPushToMain(unittest.TestCase):
+    """docs-check checks the version rule commit by commit from github.event.before on a push. In a group shared by
+    pushes, a newer push replaces the run still waiting, and the commits of that push were in no run's range."""
+
+    def test_a_push_has_a_group_of_its_own_run_and_a_pull_request_shares_one(self):
+        group, cancel = concurrency('docs-check.yml')
+        self.assertEqual(group, '${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}')
+        self.assertEqual(cancel, "${{ github.event_name == 'pull_request' }}")
+
+    def test_the_range_of_a_push_starts_where_that_push_did(self):
+        # what makes the group matter: a pull request is checked from its base, a push only from before it
+        text = (WORKFLOWS / 'docs-check.yml').read_text(encoding='utf-8')
+        self.assertIn('BASE: ${{ github.event.pull_request.base.sha || github.event.before }}', text)
+        self.assertIn('build.py --check-commits "$BASE"', text)
+
+
+if __name__ == '__main__':
+    unittest.main()
