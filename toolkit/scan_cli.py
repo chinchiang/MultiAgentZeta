@@ -112,13 +112,15 @@ def _read_manifest(path):
 
 def _capability_record(path, manifest):
     """The path of the capability verification record, or None when none was named. Like every record of the
-    control zone it may not be inside the source under test, where the code under test could write it."""
+    control zone it may not be inside the source under test, where the code under test could write it. A
+    ScanManifest that names no project is for run()'s preflight to block, with a report, as the output directory
+    has it: such a run reads no source and never gets to the record (TK-SCP-002)."""
     if not path:
         return None
     target = manifest.get('target')
     project = target.get('project') if isinstance(target, dict) else None
-    if not isinstance(project, str) or not project:
-        raise _Refused('the capability verification record cannot be placed: the ScanManifest names no target.project')
+    if not (isinstance(project, str) and project.strip()):
+        return Path(path)
     try:
         return control.outside_source(path, project, 'capability verification record')
     except control.RecordUnusable as e:

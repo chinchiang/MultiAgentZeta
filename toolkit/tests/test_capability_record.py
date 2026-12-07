@@ -258,9 +258,11 @@ class TheCommandLine(Workspace):
     REVIEW_REPLY = {'usageMetadata': {'promptTokenCount': 11, 'candidatesTokenCount': 4, 'totalTokenCount': 15},
                     'promptFeedback': {'blockReason': 'SAFETY'}}
 
-    def run_cli(self, name, *more, key='test-only'):
+    def run_cli(self, name, *more, key='test-only', change=None):
         m, world = passing_read()
         m['limits'].update(model_providers=['google-gemini'], max_cost_usd=1)
+        if change:
+            change(m)
         manifest = self.work / f'{name}.json'
         manifest.write_text(json.dumps(m), encoding='utf-8')
         prepare, _ = scripted.prepare_with(world)
@@ -308,6 +310,20 @@ class TheCommandLine(Workspace):
         self.assertEqual((code, sent, doc), (2, [], None))
         self.assertIn('inside the sample source', err)
         self.assertFalse(inside.exists())
+
+    def test_a_scan_manifest_without_a_project_is_blocked_with_a_report_and_the_record_is_not_touched(self):
+        # TK-SCP-002: what the ScanManifest lacks, preflight says in a report; as without the flag
+        for name, change in (('no project', lambda m: m['target'].pop('project')),
+                             ('empty project', lambda m: m['target'].update(project='  ')),
+                             ('no target', lambda m: m.pop('target'))):
+            with self.subTest(name):
+                out = name.replace(' ', '-')
+                code, sent, doc, err = self.run_cli(out, '--model', 'gemini-flash', '--capability-record', str(self.path),
+                                                    change=change)
+                self.assertEqual((code, sent), (0, []), err)
+                self.assertEqual(doc['status'], 'blocked')
+                self.assertEqual(report.validate(doc), [])
+                self.assertFalse(self.path.exists())
 
     def test_the_flag_without_a_model_is_refused(self):
         code, sent, doc, err = self.run_cli('no-model', '--capability-record', str(self.path))
