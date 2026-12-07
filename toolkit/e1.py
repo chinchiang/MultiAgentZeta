@@ -562,7 +562,8 @@ RELAYED = (('api', 54321, 'kong', 8000), ('db', 54322, 'db', 5432))
 ISOLATION_LIMITS = (
     'containers share the host kernel: container isolation is not full isolation (TK-SBX-007)',
     'no disk limit is set on the stack containers: the CLI that starts them offers none (TK-SBX-003)',
-    'the db container holds the database the observer role lives in (TK-IDN-005)',
+    "the observer's queries run inside the db container, which belongs to the application under test: the "
+    "observer's password is handed to the process of each query there (TK-IDN-005)",
 )
 
 
