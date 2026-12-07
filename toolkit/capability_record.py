@@ -54,6 +54,10 @@ class Store:
 
     def _entries(self):
         """The whole verifications of the record; [] with self.problem set when it cannot be read as one."""
+        return [item for item in self._items() if _whole(item)]
+
+    def _items(self):
+        """Every item of the record as it is, whole or not; [] with self.problem set when it cannot be read."""
         self.problem = None
         try:
             path = control.outside_source(self.path, self.source_root, WHAT)
@@ -66,7 +70,7 @@ class Store:
         if not isinstance(doc, dict) or doc.get('schema') != SCHEMA or not isinstance(doc.get('verifications'), list):
             self.problem = f'{self.path} is not a {WHAT} ({SCHEMA})'
             return []
-        return [item for item in doc['verifications'] if _whole(item)]
+        return list(doc['verifications'])
 
     def verified_at(self, entry, tag):
         """The time this entry was verified with this credential, as recorded; None when the record has no such
@@ -80,11 +84,13 @@ class Store:
 
     def record(self, entry, tag, now):
         """Write that this entry was verified with this credential at `now` (ISO 8601 UTC), replacing what the
-        record held of the same entry and credential. Returns why it was not written, or None."""
+        record held of the same entry and credential. Every other item is kept as it is, one that is not whole too:
+        it is not a verification this run may use, and not one it may take away. Returns why it was not written,
+        or None."""
         if not tag:
             return 'no credential tag'
         key = _key(entry, tag)
-        kept = [item for item in self._entries() if not all(item[name] == key[name] for name in key)]
+        kept = [item for item in self._items() if not (_whole(item) and all(item[name] == key[name] for name in key))]
         if self.problem:  # never write over what could not be read: it may be someone's other record
             return self.problem
         try:

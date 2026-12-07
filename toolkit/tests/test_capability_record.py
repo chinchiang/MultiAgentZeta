@@ -110,6 +110,17 @@ class TheRecord(Workspace):
                     self.assertIsNone(store.verified_at(ENTRY, 'tag-1'))
                     self.assertIsNone(store.problem)
 
+    def test_writing_keeps_every_other_item_as_it_is_whole_or_not(self):
+        # only the verification of the same entry and credential is replaced; what is not whole is not this run's
+        self.path.parent.mkdir()
+        lacking = {**ENTRY, 'id': 'another', 'credential': 'tag-9'}  # no verified_at
+        earlier = {**ENTRY, 'credential': 'tag-1', 'verified_at': '2026-11-01T00:00:00Z'}
+        items = [lacking, 'text', None, {**earlier, 'verified_at': 7}, earlier]
+        self.path.write_text(json.dumps({'schema': capability_record.SCHEMA, 'verifications': items}), encoding='utf-8')
+        self.assertIsNone(self.store().record(ENTRY, 'tag-1', NOW))
+        written = json.loads(self.path.read_text(encoding='utf-8'))['verifications']
+        self.assertEqual(written, [lacking, 'text', None, {**earlier, 'verified_at': 7}, {**earlier, 'verified_at': NOW}])
+
     def test_a_record_inside_the_source_under_test_is_neither_read_nor_written(self):
         inside = self.source / 'capability.json'
         inside.write_text(json.dumps({'schema': capability_record.SCHEMA,
