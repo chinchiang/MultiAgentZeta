@@ -314,6 +314,7 @@ class PrepareVulnerableEnv(unittest.TestCase):
         self.assertTrue(isolation['limits'])
         self.assertFalse(any('CPU' in x or 'memory' in x for x in isolation['limits']))  # limited now; the disk is not
         self.assertTrue(any('disk' in x for x in isolation['limits']))
+        self.assertTrue(any("observer's password" in x and 'TK-IDN-005' in x for x in isolation['limits']))
         self.assertIsNone(self.profile['build_sandbox'])  # the sample has no build command
 
     def test_every_stack_container_runs_under_its_resource_limits(self):
@@ -425,6 +426,15 @@ def isolated_stack(project_id, network=None, **changes):
                  'Mounts': [{'Type': 'volume', 'Source': '/var/lib/docker/volumes/db/_data', 'Destination': '/var/lib/postgresql/data'}]}
     container.update(changes)
     return {'Internal': True}, [container]
+
+
+class WhatTheIsolationRecordSaysItDoesNotCover(unittest.TestCase):
+    def test_it_says_that_the_observers_password_goes_to_a_process_in_the_db_container(self):
+        # TK-IDN-005: the limitation is recorded, not left to be found out
+        said = [x for x in e1.ISOLATION_LIMITS if 'TK-IDN-005' in x]
+        self.assertEqual(len(said), 1)
+        for word in ("observer's password", 'db container', 'application under test'):
+            self.assertIn(word, said[0])
 
 
 class IsolationProblems(unittest.TestCase):

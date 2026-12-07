@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from toolkit import report, scan
+from toolkit import report, scan, transport
 from toolkit.tests import scripted
 from toolkit.tests.test_e1 import SAMPLES, needs_env
 from toolkit.tests.test_scan import EXPECTED, judgement_results, shared_manifest
@@ -443,6 +443,25 @@ class CommandLine(unittest.TestCase):
         for secret in secrets:
             with self.subTest(secret=secret):
                 self.assertNotIn(secret, out + err + files)  # TK-IDN-005
+
+    def test_no_credential_reaches_the_output_or_the_files_of_a_run_that_fails_or_is_blocked(self):
+        # TK-IDN-005: what went wrong is told without the credential that was in use when it did
+        password = scripted.OBSERVER_PASSWORD
+        worlds = {
+            'observer-refused': scripted.World(attempt=(403, []), observer_error=OSError(13, f'psql: FATAL for {password}')),
+            'observer-garbled': scripted.World(attempt=(403, []), observer_text=f'not a table {password}'),
+            'api-down': scripted.World(attempt=(403, []), http_error=transport.RequestFailed('GET /rest/v1/documents: reset')),
+        }
+        for name, world in worlds.items():
+            with self.subTest(name=name):
+                code, out, err, world = self.run_main(one_case('READ-other-tenant'), world, out_dir=self.work / name)
+                doc = json.loads((self.work / name / 'report.json').read_text(encoding='utf-8'))
+                self.assertNotEqual([e['result'] for e in doc['execution_records']], ['passed'])
+                files = ''.join(p.read_text(encoding='utf-8') for p in (self.work / name).iterdir())
+                tokens = {v.removeprefix('Bearer ') for _, _, headers, _ in world.http_calls
+                          for v in headers.values() if v.startswith('Bearer ')}
+                for secret in {password, 'anon-key', 'sb_publishable_key', *tokens, *(f'token-{n}' for n in scripted.EMAILS)}:
+                    self.assertNotIn(secret, out + err + files, secret)
 
     def test_the_script_runs_under_isolated_python_and_refuses_a_missing_manifest(self):
         done = subprocess.run([sys.executable, '-I', str(REPO / 'toolkit' / 'tools' / 'scan_run.py'),

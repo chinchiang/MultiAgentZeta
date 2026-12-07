@@ -53,6 +53,17 @@ def inject(env, fault):
     raise ValueError(f'not an observer fault: {fault}')
 
 
+REDACTED = '[observer password]'
+
+
+def _without_password(text, obs):
+    """text without the observer's password (TK-IDN-005). What a query answers, and what went wrong with it, comes
+    from a container of the application under test, which was handed the password: nothing it says is recorded
+    or reported with the password in it."""
+    password = obs.get('password')
+    return text.replace(password, REDACTED) if password and isinstance(text, str) else text
+
+
 def _query(env, sql, transport):
     obs = env.observer
     if not obs:
@@ -66,12 +77,12 @@ def _query(env, sql, transport):
     except subprocess.TimeoutExpired as e:  # TK-IDN-009: a read that did not finish is not a read
         raise ObservationFailed(f'observer query timed out after {limit} s') from e
     except OSError as e:  # the container tool cannot be started (TK-IDN-009)
-        raise ObservationFailed(f'container tool unavailable: {e.strerror or e}') from e
+        raise ObservationFailed(_without_password(f'container tool unavailable: {e.strerror or e}', obs)) from None
     except UnicodeDecodeError as e:  # output that is not text cannot be read (TK-IDN-009)
         raise ObservationFailed(f'observer output is not text ({e.reason})') from e
     if r.returncode:
-        raise ObservationFailed((r.stderr or r.stdout).strip()[-500:])
-    return [line.split('\t') for line in r.stdout.splitlines()]
+        raise ObservationFailed(_without_password(r.stderr or r.stdout, obs).strip()[-500:])
+    return [line.split('\t') for line in _without_password(r.stdout, obs).splitlines()]
 
 
 # Each row is encoded as a JSON array (#111): a NULL column is `null` instead of turning the whole row into NULL,
