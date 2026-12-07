@@ -100,6 +100,14 @@ def evidence_reference(evidence, captured_at):
     return {**ref, 'digest': evidence_digest(ref)}
 
 
+def bound_to(record_id, evidence_id, evidence):
+    """The evidence as the execution record `record_id` holds it (TK-DAT-009 證據參照): with the record's id, which
+    its digest covers, so that evidence moved to another record no longer matches. The digest is made again over
+    the whole; the capture time stays the one of the capture."""
+    bound = {'id': evidence_id, **{k: v for k, v in evidence.items() if k not in ('id', 'digest')}, 'record_id': record_id}
+    return {**bound, 'digest': evidence_digest(bound)}
+
+
 # 〈定義：模型審查的最小路徑〉 分片紀錄 (TK-REV-019): the more cautious of what the parts said comes first.
 ITEM_STATE_ORDER = ('candidate', 'undetermined', 'checked_none')
 
@@ -145,11 +153,24 @@ def changed_evidence(doc):
 
 def _evidence_digest_problems(doc):
     """〈定義：測試結果〉 證據參照 (TK-DAT-009, #123): evidence whose content is not what its digest was made over
-    makes the report invalid. It notices changed bytes; it does not show where the evidence came from."""
-    return [f'execution_records/{i}: evidence {ev.get("id")!r} does not match its digest; its content was changed '
-            f'after the digest was made, or the digest is not sha256 and 64 hexadecimal digits'
-            for i, e in enumerate(_list(doc, 'execution_records')) if isinstance(e, dict)
-            for ev in _list(e, 'evidence') if isinstance(ev, dict) and not _digest_matches(ev)]
+    makes the report invalid, and so does evidence that names another record than the one it is in: its digest
+    covers the record's id, so evidence moved between records is noticed. It notices changed bytes and moved
+    evidence; it does not show where the evidence came from."""
+    problems = []
+    for i, e in enumerate(_list(doc, 'execution_records')):
+        if not isinstance(e, dict):
+            continue
+        for ev in _list(e, 'evidence'):
+            if not isinstance(ev, dict):
+                continue
+            if not _digest_matches(ev):
+                problems.append(f'execution_records/{i}: evidence {ev.get("id")!r} does not match its digest; its '
+                                f'content was changed after the digest was made, or the digest is not sha256 and 64 '
+                                f'hexadecimal digits')
+            if ev.get('record_id') != e.get('id'):
+                problems.append(f'execution_records/{i}: evidence {ev.get("id")!r} names record '
+                                f'{ev.get("record_id")!r}, not {e.get("id")!r}, the record it is in (TK-DAT-009)')
+    return problems
 
 
 def _texts(value):

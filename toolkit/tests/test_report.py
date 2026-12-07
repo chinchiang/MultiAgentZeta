@@ -922,9 +922,9 @@ class Faults(unittest.TestCase):
     def test_the_injection_is_marked_on_its_evidence(self):
         doc = self.faulted_report()
         ex = self.faulted_record(doc)
-        ex['evidence'] = [{'id': f"{ex['id']}-ev1", **report.evidence_reference(
+        ex['evidence'] = [report.bound_to(ex['id'], f"{ex['id']}-ev1", report.evidence_reference(
             {'channel': 'actor', 'identity_ref': 'other_tenant_user', 'api_key_format': 'anon-jwt', 'injection': 'failed',
-             'request': {'method': 'POST', 'path': '/auth/v1/logout?scope=global'}}, '2026-11-01T10:00:03Z')}]
+             'request': {'method': 'POST', 'path': '/auth/v1/logout?scope=global'}}, '2026-11-01T10:00:03Z'))]
         self.assertEqual(report.validate(doc), [])
         ex['evidence'][0]['injection'] = 'maybe'
         self.assertNotEqual(report.validate(doc), [])
@@ -1211,11 +1211,11 @@ class EvidenceReferences(unittest.TestCase):
             self.assertTrue(evidence)
             for ev in evidence:
                 with self.subTest(report=name, evidence=ev['id']):
-                    for field in ('digest', 'type', 'captured_at', 'source', 'access_level'):  # written here by hand
+                    for field in ('record_id', 'digest', 'type', 'captured_at', 'source', 'access_level'):  # by hand
                         self.assertTrue(ev[field], field)
 
     def test_a_reference_without_any_one_field_is_refused(self):
-        for field in ('digest', 'type', 'captured_at', 'source', 'access_level'):
+        for field in ('record_id', 'digest', 'type', 'captured_at', 'source', 'access_level'):
             with self.subTest(field=field):
                 doc = valid_report()
                 del self.first(doc)[field]
@@ -1292,6 +1292,45 @@ class EvidenceReferences(unittest.TestCase):
     def test_a_report_the_toolkit_wrote_still_validates(self):
         for name in ('report-valid', 'report-partial-fault'):
             self.assertEqual(report.validate(fixture(name)), [], name)
+
+    # --- evidence is bound to the record it is in ----------------------------------------------------------------
+
+    def test_each_piece_of_evidence_names_the_record_it_is_in(self):
+        for name in ('report-valid', 'report-partial-fault'):
+            for e in fixture(name)['execution_records']:
+                for ev in e['evidence']:
+                    with self.subTest(report=name, evidence=ev['id']):
+                        self.assertEqual(ev['record_id'], e['id'])
+
+    def test_evidence_swapped_between_two_records_makes_the_report_invalid(self):
+        # a failed and a passed record exchange their evidence: no byte of any piece of evidence changes
+        doc = valid_report()
+        failed, passed = (next(e for e in doc['execution_records'] if e['result'] == r) for r in ('failed', 'passed'))
+        failed['evidence'], passed['evidence'] = passed['evidence'], failed['evidence']
+        self.assertEqual(report.changed_evidence(doc), [])
+        problems = report.validate(doc)
+        moved = [ev['id'] for ev in failed['evidence'] + passed['evidence']]
+        for ev_id in moved:
+            self.assertTrue(any(f'evidence {ev_id!r} names record' in p for p in problems), (ev_id, problems))
+
+    def test_the_digest_covers_the_record_id(self):
+        doc = valid_report()
+        ev = self.first(doc)
+        ev['record_id'] = 'exec-9999'  # the digest is kept
+        self.assertEqual(report.changed_evidence(doc), [ev['id']])
+        ev['digest'] = report.evidence_digest(ev)  # made again: the bytes match, the record does not
+        problems = report.validate(doc)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"evidence {ev['id']!r} names record 'exec-9999', not "
+                      f"{doc['execution_records'][0]['id']!r}, the record it is in", problems[0])
+
+    def test_bound_to_puts_the_record_id_into_the_digest_and_keeps_the_capture(self):
+        captured = report.evidence_reference({'channel': 'actor', 'identity_ref': 'owner'}, '2026-11-01T10:00:00Z')
+        bound = report.bound_to('exec-0001', 'exec-0001-ev1', captured)
+        self.assertEqual((bound['id'], bound['record_id'], bound['captured_at']),
+                         ('exec-0001-ev1', 'exec-0001', '2026-11-01T10:00:00Z'))
+        self.assertEqual(bound['digest'], report.evidence_digest(bound))
+        self.assertNotEqual(bound['digest'], report.bound_to('exec-0002', 'exec-0001-ev1', captured)['digest'])
 
 
 class EnvironmentBuildMeasure(unittest.TestCase):

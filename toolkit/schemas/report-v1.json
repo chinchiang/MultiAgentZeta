@@ -843,10 +843,11 @@
     "evidence": {
       "description": "One piece of evidence and the channel it was obtained through (TK-IDN-008): actor = a request made as an actor identity through the application's real path; observer = state read by the read-only observer role.",
       "type": "object",
-      "required": ["id", "channel", "identity_ref", "digest", "type", "captured_at", "source", "access_level"],
+      "required": ["id", "record_id", "channel", "identity_ref", "digest", "type", "captured_at", "source", "access_level"],
       "properties": {
         "id": {"$ref": "#/$defs/text"},
-        "digest": {"description": "TK-DAT-009: content digest of this evidence without its id and digest. It helps to notice changed bytes; it does not prove where the evidence came from.", "type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "record_id": {"description": "TK-DAT-009: the id of the execution record this evidence is in. The digest covers it, so evidence moved to another record no longer matches.", "$ref": "#/$defs/text"},
+        "digest": {"description": "TK-DAT-009: content digest of this evidence without its id and digest, the record_id included. It helps to notice changed bytes and moved evidence; it does not prove where the evidence came from.", "type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
         "type": {"description": "TK-DAT-009: request_response 請求與回應, observation 觀測.", "enum": ["request_response", "observation"]},
         "captured_at": {"$ref": "#/$defs/text"},
         "source": {"$ref": "#/$defs/text"},

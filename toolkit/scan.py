@@ -1553,7 +1553,8 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
                 ex['case_kind'] = _case_kind(test)
                 if checks is not None:
                     ex['checks'] = checks
-                ex['evidence'] = [{'id': f'{ex["id"]}-ev{i + 1}', **ev} for i, ev in enumerate(evidence)]  # each a reference
+                ex['evidence'] = [report.bound_to(ex['id'], f'{ex["id"]}-ev{i + 1}', ev)  # each a reference
+                                  for i, ev in enumerate(evidence)]
                 executions.append(ex)
                 proven = None
                 if result == 'failed' and denial:  # a failed allowed case is a broken permitted access, not a leak
