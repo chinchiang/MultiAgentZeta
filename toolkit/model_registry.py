@@ -107,6 +107,21 @@ def _parse_utc(ts):
         return None
 
 
+def first_step_problems(entry):
+    """〈定義：模型審查的最小路徑〉 執行前能力檢查 step 1 (TK-MOD-010, TK-MOD-008): why the registry entry itself
+    cannot be used, the first reason only: fields missing, a status other than active, no structured output without
+    forced tool calling. [] when it can. It comes before the route, the ledger and any probe."""
+    problems = entry_problems(entry)
+    if problems:
+        return problems
+    if entry.get('status') != 'active':
+        return [f'model status is {entry.get("status")!r}, not active']
+    structured = entry.get('structured_output')
+    if not (isinstance(structured, dict) and structured.get('supported') is True):
+        return ['model does not support structured output without forced tool calling (TK-MOD-008)']
+    return []
+
+
 def check_capabilities(entry, *, now=None, probe=None, ledger=None, ttl_hours=24, probe_cost_usd=0.001):
     """Pre-run capability check (TK-MOD-011): checks registry completeness, active status, structured output
     support (without forced tool calling, TK-MOD-008), and verification freshness.
@@ -141,11 +156,9 @@ def check_capabilities(entry, *, now=None, probe=None, ledger=None, ttl_hours=24
     }
     if problems:
         return False, record
-    if not record['checks']['model_active']:
-        record['problems'].append(f'model status is {entry.get("status")!r}, not active')
-        return False, record
-    if not record['checks']['structured_output_supported']:
-        record['problems'].append('model does not support structured output without forced tool calling (TK-MOD-008)')
+    first = first_step_problems(entry)
+    if first:
+        record['problems'] += first
         return False, record
 
     verified_at = _parse_utc(entry.get('capability_verified_at'))

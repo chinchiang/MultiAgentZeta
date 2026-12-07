@@ -496,7 +496,7 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
     else:
         # 〈定義：模型審查的最小路徑〉 執行前能力檢查: the route and the ledger are settled first, so that a probe
         # is sent only to a provider this run may send to and pay.
-        usable = not model_registry.entry_problems(entry) and entry.get('status') == 'active'
+        usable = not model_registry.first_step_problems(entry)  # step 1 comes before the route and the ledger
         unpaid = False
         if usable:
             route_dec = routing.decide_route(

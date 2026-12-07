@@ -198,8 +198,9 @@ class AReviewProbesBeforeItDispatches(unittest.TestCase):
         ledger = options.pop('ledger', budget.CostLedger(100))
         options.setdefault('allowlist', {'providers': ['google-gemini']})
         with mock.patch('urllib.request.urlopen', side_effect=replies) as sent:
+            options.setdefault('data_context', 'public_approved_sample')
             rec = model_review.review(inv, files(), REQUIREMENTS, adapter, scanner=secrets_scan.Scanner('salt-0123456789abcdef'),
-                                      data_context='public_approved_sample', ledger=ledger, **options)
+                                      ledger=ledger, **options)
         return rec, [json.loads(c[0][0].data) for c in sent.call_args_list], ledger
 
     def test_the_probe_goes_first_and_the_task_follows_it(self):
@@ -239,6 +240,23 @@ class AReviewProbesBeforeItDispatches(unittest.TestCase):
             with self.subTest(name):
                 rec, sent, _ = self.review([], **options)
                 self.assertEqual(sent, [])
+                self.assertIn(said, rec['tasks'][0]['detail'])
+
+    def test_an_entry_that_cannot_be_used_is_reported_before_a_route_that_does_not_allow_it(self):
+        # 〈定義：模型審查的最小路徑〉 執行前能力檢查: step 1 (the registry entry) comes before step 2 (route, ledger)
+        import copy
+        from toolkit import model_registry
+        base = model_registry.find_model(model_registry.load_registry(), 'gemini-flash')
+        for name, change, said in (
+                ('no structured output', lambda e: e['structured_output'].update(supported=False),
+                 'model does not support structured output without forced tool calling (TK-MOD-008)'),
+                ('retired', lambda e: e.update(status='retired'), "model status is 'retired', not active"),
+                ('nothing wrong with it', lambda e: None, 'route blocked:')):
+            with self.subTest(name):
+                entry = copy.deepcopy(base)
+                change(entry)
+                rec, sent, _ = self.review([], registry_entry=entry, data_context='restricted')
+                self.assertEqual(sent, [])  # neither a probe nor a task
                 self.assertIn(said, rec['tasks'][0]['detail'])
 
     def test_a_response_cut_off_mid_stream_is_the_tasks_outcome_and_the_review_ends_with_a_record(self):
