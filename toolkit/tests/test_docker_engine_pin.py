@@ -165,7 +165,7 @@ class TheRepositoryAsItIs(unittest.TestCase):
         self.assertEqual(len(set(check.pinned_digests(self.engine))), len(check.pinned_digests(self.engine)))
 
     def test_the_matrix_pins_the_runtime_like_the_engine_and_acceptance_lists_it(self):
-        found_, _ = acceptance.repository_components()
+        found_, _, _ = acceptance.repository_components()
         for name in check.RUNTIME:
             with self.subTest(name=name):
                 pinned = self.matrix['tools'][name]
@@ -181,7 +181,7 @@ class TheRepositoryAsItIs(unittest.TestCase):
                         self.assertGreaterEqual(change['date'], '2026-12-07', change)
 
     def test_acceptance_lists_the_engine_with_nothing_missing(self):
-        found_, _ = acceptance.repository_components()
+        found_, _, _ = acceptance.repository_components()
         engine = next(c for c in found_ if c['component'] == 'docker-engine')
         self.assertEqual(engine['digest'], 'sha256:' + self.engine['binary_sha256'])
         self.assertTrue(engine['version'] and engine['source'])

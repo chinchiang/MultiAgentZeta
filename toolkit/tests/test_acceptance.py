@@ -25,7 +25,8 @@ SOURCE = {'method': 'read from the migrations by hand', 'evidence': 'samples/x/m
 PROTECTED = {'case_id': 'PERM-write-adapter-refused', 'group': 'AG-21', 'requirement': 'TK-EVD-011', 'expected': 'holds',
              'basis': 'TK-EVD-011: no write permission by default'}
 PINNED = [{'component': 'tool-a', 'kind': 'tool', 'version': '1.0', 'source': 'https://example.test/a', 'digest': 'sha256:' + 'a' * 64}]
-CHANGES = [{'date': '2026-11-28', 'components': ['tool-a'], 'test_record': 'CI run 1', 'rollback': 'revert the commit'}]
+CHANGES = [{'date': '2026-11-28', 'components': ['tool-a'], 'pinned': {'tool-a': 'sha256:' + 'a' * 64},
+            'test_record': 'CI run 1', 'rollback': 'revert the commit'}]
 
 
 def truth(**runs):
@@ -271,12 +272,14 @@ class PinnedComponents(unittest.TestCase):
         self.assertEqual((found['engine']['source'], found['engine']['digest']), (None, None))
         self.assertEqual((found['actions/cache']['version'], found['actions/cache']['digest']), ('v4', None))  # a tag moves
 
-    def group(self, components, changes):
-        return acceptance.evaluate(truth(a=('control', {'R1': 'passed'})), {'a': refused()}, components, changes)['groups'][-1]
+    def group(self, components, changes, kinds=None):
+        return acceptance.evaluate(truth(a=('control', {'R1': 'passed'})), {'a': refused()}, components, changes,
+                                   kinds=kinds)['groups'][-1]
 
     def test_a_component_without_a_digest_or_a_source_fails_the_group_and_is_named(self):
         components = list(self.found().values())
-        everything = [{'date': 'd', 'components': [c['component'] for c in components], 'test_record': 't', 'rollback': 'r'}]
+        everything = [{'date': 'd', 'components': [c['component'] for c in components], 'test_record': 't', 'rollback': 'r',
+                       'pinned': {c['component']: acceptance.pinned_now(c) or 'none' for c in components}}]
         group = self.group(components, everything)
         self.assertEqual((group['group'], group['result']), ('AG-17', 'not_passed'))
         self.assertEqual(group['gaps'], [{'component': 'engine', 'kind': 'tool', 'missing': ['source', 'digest']},
@@ -292,28 +295,80 @@ class PinnedComponents(unittest.TestCase):
                 self.assertEqual(group['gaps'], [{'component': 'tool-a', 'kind': 'tool', 'missing': ['change_record']}])
 
     def test_a_change_record_without_a_test_record_or_a_way_back_counts_for_nothing(self):
-        for missing in ('test_record', 'rollback', 'date', 'components'):
+        for missing in ('test_record', 'rollback', 'date', 'components', 'pinned'):
             with self.subTest(missing=missing):
                 group = self.group(PINNED, [{k: v for k, v in CHANGES[0].items() if k != missing}])
                 self.assertEqual(group['result'], 'not_passed')
                 self.assertTrue(group['problems'])
 
-    def test_a_change_record_may_name_every_component_of_a_kind(self):
-        self.assertEqual(self.group(PINNED, [{**CHANGES[0], 'components': ['kind:tool']}])['result'], 'passed')
+    def test_a_change_record_may_name_every_component_of_a_kind_that_has_content_of_its_own(self):
+        found = self.found()
+        packages = [found['attrs'], found['rpds-py']]
+        kinds = acceptance.kind_pins(list(found.values()), self.LOCK)
+        self.assertEqual(kinds['python_package'], 'sha256:' + hashlib.sha256(self.LOCK.encode()).hexdigest())
+        whole = [{**CHANGES[0], 'components': ['kind:python_package'], 'pinned': {'kind:python_package': kinds['python_package']}}]
+        self.assertEqual(self.group(packages, whole, kinds)['result'], 'passed')
+        # the lock changed after the run the record cites: none of its packages was tested as it is pinned now
+        group = self.group(packages, whole, {**kinds, 'python_package': 'sha256:' + 'f' * 64})
+        self.assertEqual([g['missing'] for g in group['gaps']], [['tested_pin'], ['tested_pin']])
+        # a tool, an image or a rule has no content of a kind: a record names each one
+        group = self.group(PINNED, [{**CHANGES[0], 'components': ['kind:tool'], 'pinned': {'kind:tool': 'x'}}], kinds)
+        self.assertEqual(group['result'], 'not_passed')
+        self.assertIn('kind:tool, a kind with no content of its own', group['problems'][0])
+
+    def test_the_ci_actions_are_compared_by_what_they_pin_not_by_the_workflow_files(self):
+        found = self.found()
+        before = acceptance.kind_pins(list(found.values()), self.LOCK)['ci_action']
+        edited = {'ci.yml': '# another step\n' + self.WORKFLOWS['ci.yml'] + '      - run: true\n'}
+        again = acceptance.components(self.MATRIX, self.LOCK, edited, self.TEMPLATE)
+        self.assertEqual(acceptance.kind_pins(again, self.LOCK)['ci_action'], before)
+        moved = {'ci.yml': self.WORKFLOWS['ci.yml'].replace('1' * 40, '2' * 40)}
+        moved = acceptance.components(self.MATRIX, self.LOCK, moved, self.TEMPLATE)
+        self.assertNotEqual(acceptance.kind_pins(moved, self.LOCK)['ci_action'], before)
+
+    def test_a_record_that_tested_other_content_covers_nothing(self):
+        # 〈定義：v0.1 驗收〉 變更紀錄: the run a record cites tested what it says was pinned, not a later pin
+        other = [{**CHANGES[0], 'pinned': {'tool-a': 'sha256:' + 'b' * 64}}]
+        group = self.group(PINNED, other)
+        self.assertEqual(group['result'], 'not_passed')
+        self.assertEqual(group['gaps'], [{'component': 'tool-a', 'kind': 'tool', 'missing': ['tested_pin']}])
+        self.assertEqual(self.group(PINNED, other + CHANGES)['result'], 'passed')  # a later record tested this pin
+
+    def test_the_markdown_says_the_record_tested_other_content(self):
+        other = [{**CHANGES[0], 'pinned': {'tool-a': 'sha256:' + 'b' * 64}}]
+        record = acceptance.evaluate(truth(a=('control', {'R1': 'passed'})), {'a': refused()}, PINNED, other)
+        self.assertIn('缺口：執行工具 `tool-a` 沒有測試過現在固定內容的變更紀錄（所引用的執行測的是另一個固定內容）',
+                      report.render_acceptance_markdown(record))  # written here by hand
+
+    def test_a_rule_is_compared_by_its_version(self):
+        rule = {'component': 'checklist-x', 'kind': 'rule', 'version': '2', 'source': 'toolkit/review-bundle',
+                'digest': 'sha256:' + 'e' * 64}
+        record = {**CHANGES[0], 'components': ['checklist-x'], 'pinned': {'checklist-x': '1'}}
+        self.assertEqual(self.group([rule], [record])['gaps'][0]['missing'], ['tested_pin'])
+        self.assertEqual(self.group([rule], [{**record, 'pinned': {'checklist-x': '2'}}])['result'], 'passed')
+
+    def test_a_record_that_does_not_say_what_was_pinned_counts_for_nothing(self):
+        group = self.group(PINNED, [{**CHANGES[0], 'pinned': {}}])
+        self.assertEqual(group['gaps'], [{'component': 'tool-a', 'kind': 'tool', 'missing': ['change_record']}])
+        self.assertIn('does not say what tool-a was pinned to', group['problems'][0])
 
     def test_no_component_at_all_does_not_pass(self):
         self.assertEqual(self.group([], CHANGES)['result'], 'not_passed')
 
     def test_the_repository_pins_everything_and_its_gaps_are_the_known_ones(self):
-        found, changes = acceptance.repository_components()
-        group = self.group(found, changes)
+        found, changes, kinds = acceptance.repository_components()
+        group = self.group(found, changes, kinds)
         self.assertEqual(group['gaps'], KNOWN_GAPS)
         self.assertEqual(group['problems'], [])
         self.assertEqual(group['result'], SUPPLY_CHAIN)
-        kinds = {c['kind'] for c in found}
-        self.assertEqual(kinds, {'tool', 'service_image', 'build_image', 'python_package', 'ci_action', 'rule'})
+        self.assertEqual({c['kind'] for c in found}, {'tool', 'service_image', 'build_image', 'python_package', 'ci_action', 'rule'})
         for change in changes:
             self.assertTrue(change['test_record'] and change['rollback'] and change['date'])
+            self.assertEqual(set(change['pinned']), set(change['components']))
+        # the record of 2026-11-28 tested the rules before the review checklist existed: it does not cover it
+        without = [c for c in changes if 'checklist-object-authz' not in c['components']]
+        self.assertEqual(self.group(found, without, kinds)['gaps'],
+                         [{'component': 'checklist-object-authz', 'kind': 'rule', 'missing': ['change_record']}])
 
 
 class TheRecordAsMarkdown(unittest.TestCase):
@@ -493,8 +548,8 @@ class AcceptanceEnv(unittest.TestCase):
                 m['tests'] = [t for t in m['tests'] if t['test_id'] in wanted]
                 assert [t['test_id'] for t in m['tests']] == wanted or sorted(t['test_id'] for t in m['tests']) == sorted(wanted)
                 reports[name] = scan.run(m).report
-        found, changes = acceptance.repository_components()
-        cls.record = acceptance.evaluate(truth_doc, reports, found, changes)
+        found, changes, kinds = acceptance.repository_components()
+        cls.record = acceptance.evaluate(truth_doc, reports, found, changes, kinds=kinds)
         print('\n' + report.render_acceptance_markdown(cls.record), file=sys.stderr)  # the record, in the CI log
 
     def test_every_control_case_comes_to_its_expected_result(self):

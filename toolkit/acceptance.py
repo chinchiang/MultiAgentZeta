@@ -4,7 +4,8 @@ TK-SUP-002).
 Interface:
   ground_truth_problems(doc) -> [problem]
   components(matrix, lock_text, workflows, template) -> [component]
-  evaluate(ground_truth, reports, components, changes) -> acceptance record
+  kind_pins(components, lock_text) -> {kind: digest}
+  evaluate(ground_truth, reports, components, changes, kinds=…) -> acceptance record
   main(argv, out, err) -> exit status
 
 The ground truth says, for each run of a sample version, what every case must come to. evaluate() compares it
@@ -203,25 +204,70 @@ def components(matrix, lock_text, workflows, template):
     return found
 
 
-def _supply_chain(found, changes):
+def kind_pins(found, lock_text):
+    """〈定義：v0.1 驗收〉 變更紀錄: what a change record that names every component of a kind ("kind:<kind>")
+    compares, by kind. The Python packages are pinned by requirements.lock, whose digest it is; the CI actions are
+    pinned by their uses: lines, and it is the digest of what those pin (each action and its commit, or its tag
+    when there is no commit), so a change to a workflow that pins the same actions needs no new record. The other
+    kinds have no content of their own here: a record names each of their components."""
+    actions = sorted([c['component'], c['digest'] or f'ref:{c["version"]}'] for c in found if c['kind'] == 'ci_action')
+    return {'python_package': _sha256(lock_text),
+            'ci_action': _sha256(json.dumps(actions, separators=(',', ':')))}
+
+
+def _sha256(text):
+    return 'sha256:' + hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def pinned_now(component):
+    """What a change record must have tested for this component (〈定義：v0.1 驗收〉 變更紀錄): the digest of an
+    outside component; the version of a rule of the toolkit, whose file digest changes with any change of its code,
+    which the commit under test pins already."""
+    return component['version'] if component['kind'] == 'rule' else component['digest']
+
+
+def _supply_chain(found, changes, kinds=None):
     """AG-17 on the pinned components and the record of their changes: every component has a version, a source
-    and a digest, and is named by a change record that has a test record and a way back."""
-    recorded = set()  # component names, or 'kind:<kind>' for every component of a kind
+    and a digest, and a change record that has a test record and a way back says it was tested pinned to what it is
+    pinned to now. A record names a component, or every component of a kind, and gives in `pinned` what that was
+    pinned to when the run it cites tested it (kinds: kind_pins). A record that names something without saying
+    what it was pinned to counts for nothing. A component named only by records of other content is not covered:
+    the run they cite did not test what is pinned now."""
+    kinds = kinds or {}
+    tested = {}  # component name, or 'kind:<kind>' -> the pins the complete records say were tested
     problems = []
     for i, change in enumerate(changes if isinstance(changes, list) else []):
         whole = (isinstance(change, dict) and all(_texts(change.get(f)) for f in ('date', 'test_record', 'rollback'))
-                 and isinstance(change.get('components'), list))
-        if whole:
-            recorded |= {c for c in change['components'] if isinstance(c, str)}
-        else:
-            problems.append(f'changes[{i}] lacks its date, components, test_record or rollback')
+                 and isinstance(change.get('components'), list) and isinstance(change.get('pinned'), dict))
+        if not whole:
+            problems.append(f'changes[{i}] lacks its date, components, pinned, test_record or rollback')
+            continue
+        names = [c for c in change['components'] if isinstance(c, str)]
+        unsaid = [c for c in names if not _texts(change['pinned'].get(c))]
+        kinds_without = [c for c in names if c.startswith('kind:') and c[5:] not in kinds]
+        if unsaid:
+            problems.append(f'changes[{i}] does not say what {", ".join(unsaid)} was pinned to when it was tested')
+        if kinds_without:
+            problems.append(f'changes[{i}] names {", ".join(kinds_without)}, a kind with no content of its own to '
+                            f'compare; it names each of its components instead')
+        if unsaid or kinds_without:
+            continue
+        for name in names:
+            tested.setdefault(name, set()).add(change['pinned'][name])
     gaps = []
     for c in found:
         missing = [f for f in ('version', 'source', 'digest') if not c[f]]
         if missing:
             gaps.append({'component': c['component'], 'kind': c['kind'], 'missing': missing})
-        if c['component'] not in recorded and f'kind:{c["kind"]}' not in recorded:
+        kind = f'kind:{c["kind"]}'
+        named = c['component'] in tested or kind in tested
+        now = pinned_now(c)
+        covered = (c['component'] in tested and (now is None or now in tested[c['component']])) or \
+                  (kind in tested and kinds.get(c['kind']) in tested[kind])
+        if not named:
             gaps.append({'component': c['component'], 'kind': c['kind'], 'missing': ['change_record']})
+        elif not covered:
+            gaps.append({'component': c['component'], 'kind': c['kind'], 'missing': ['tested_pin']})
     return {'group': SUPPLY_CHAIN, 'kind': 'finite_set', 'cases': len(found),
             'met': len(found) - len({g['component'] for g in gaps}),
             'result': 'passed' if found and not gaps and not problems else 'not_passed',
@@ -250,10 +296,11 @@ def _case(run, case, doc, problem):
             'note': problem or ('no record of this case in the report' if record is None else None)}
 
 
-def evaluate(ground_truth, reports, found, changes, now=None, checks=None):
+def evaluate(ground_truth, reports, found, changes, now=None, checks=None, kinds=None):
     """The acceptance record. reports maps the name of each run of the ground truth to its report, or to None
     when there is none. A report that does not validate counts for nothing: every case of its run is unmet.
     The platform-protection cases are run here, each once (toolkit.protection; checks replaces them in a test).
+    kinds is kind_pins() of the components, for the change records that name a whole kind.
     Raises ValueError when the ground truth itself cannot be used."""
     problems = ground_truth_problems(ground_truth)
     if problems:
@@ -283,7 +330,7 @@ def evaluate(ground_truth, reports, found, changes, now=None, checks=None):
                        'result': 'not_evaluated' if not mine else 'passed' if all(c['met'] for c in mine) else 'not_passed',
                        'unmet_checks': [{k: c[k] for k in ('case_id', 'requirement', 'note')} for c in mine if not c['met']],
                        'checks': [{k: c[k] for k in ('case_id', 'requirement', 'met')} for c in mine]})
-    groups.append(_supply_chain(found, changes))
+    groups.append(_supply_chain(found, changes, kinds))
     # TK-VAL-013: every model whose output was looked at in this evaluation; none of it labels the ground truth
     evaluated = [dict(protection.WORKER)] + [
         dict(doc['model_review']['adapter']) for doc in reports.values()
@@ -315,11 +362,12 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def repository_components():
-    """components() of this checkout, with the record of their changes."""
+    """components() of this checkout, the record of their changes, and kind_pins() of them."""
     matrix = e1.load_matrix()
     workflows = {p.name: p.read_text(encoding='utf-8') for p in sorted((REPO / '.github' / 'workflows').glob('*.yml'))}
     lock = (Path(__file__).with_name('requirements.lock')).read_text(encoding='utf-8')
-    return components(matrix, lock, workflows, policy.load_template()), matrix.get('changes')
+    found = components(matrix, lock, workflows, policy.load_template())
+    return found, matrix.get('changes'), kind_pins(found, lock)
 
 
 def main(argv, out, err):
@@ -357,8 +405,9 @@ def main(argv, out, err):
     except (OSError, ValueError, RecursionError) as e:
         print(f'not started: {e}', file=err)
         return EXIT_REFUSED
-    found, changes = repository_components()
-    record = evaluate(ground_truth, {r['run']: reports.get(r['run']) for r in ground_truth['runs']}, found, changes)
+    found, changes, kinds = repository_components()
+    record = evaluate(ground_truth, {r['run']: reports.get(r['run']) for r in ground_truth['runs']}, found, changes,
+                      kinds=kinds)
     with open(directory / ACCEPTANCE_JSON, 'x', encoding='utf-8', newline='\n') as f:
         f.write(json.dumps(record, ensure_ascii=False, indent=2) + '\n')
     with open(directory / ACCEPTANCE_MARKDOWN, 'x', encoding='utf-8', newline='\n') as f:

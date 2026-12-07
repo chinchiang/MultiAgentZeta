@@ -969,7 +969,8 @@ ACCEPTANCE_GROUP_LABELS = {'AG-01': '判定可靠性（對照樣本）', 'AG-02'
 ACCEPTANCE_EXPECTED_LABELS = {'passed': '通過', 'failed': '未通過並列為問題', 'undetermined': '無法判定（不得是通過或未通過）'}
 ACCEPTANCE_KIND_LABELS = {'tool': '執行工具', 'service_image': '服務映像', 'build_image': '建置映像',
                           'python_package': 'Python 套件', 'ci_action': 'CI 動作', 'rule': '規則'}
-ACCEPTANCE_MISSING_LABELS = {'version': '版本', 'source': '來源', 'digest': '摘要', 'change_record': '變更紀錄（測試紀錄與回復方式）'}
+ACCEPTANCE_MISSING_LABELS = {'version': '版本', 'source': '來源', 'digest': '摘要', 'change_record': '變更紀錄（測試紀錄與回復方式）',
+                             'tested_pin': '測試過現在固定內容的變更紀錄（所引用的執行測的是另一個固定內容）'}
 ACCEPTANCE_OPEN_LABELS = {'ground_truth_not_reviewed': '基準答案尚無第二人覆核（TK-VAL-013 要求由獨立證據與覆核確認）'}
 ACCEPTANCE_SCOPE_LABELS = {'other_groups': '其他驗收群組與其他條文'}
 ACCEPTANCE_RUN_LABELS = {'control': '對照樣本', 'undeterminable': '無法判定案例'}
