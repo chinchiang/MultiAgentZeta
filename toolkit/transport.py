@@ -6,6 +6,7 @@ reads another's. This is the seam where a script can stand in for the network an
 Interface of an adapter: http(method, url, headers, body, timeout) and docker_exec(container, command, env,
 stdin, timeout), as the two functions below.
 """
+import contextlib
 import json
 import os
 import re
@@ -84,13 +85,37 @@ def _bounded(base, connection, deadline):
     return Handler()
 
 
+def _opener_until(deadline, *handlers):
+    """An opener with these handlers whose connections end when the deadline does."""
+    return urllib.request.build_opener(*handlers, _bounded(urllib.request.HTTPHandler, HTTPConnection, deadline),
+                                       _bounded(urllib.request.HTTPSHandler, HTTPSConnection, deadline))
+
+
 def _opener(deadline):
     """No proxy, whatever http_proxy says (〈定義：E1 隔離〉 控制區送往堆疊的連線, #112): a proxy would receive the API
     key, the identities' tokens and the login passwords, and its answer would be judged as the stack's. No
     redirect is followed, and the exchange ends when its deadline does."""
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect,
-                                       _bounded(urllib.request.HTTPHandler, HTTPConnection, deadline),
-                                       _bounded(urllib.request.HTTPSHandler, HTTPSConnection, deadline))
+    return _opener_until(deadline, urllib.request.ProxyHandler({}), _NoRedirect)
+
+
+@contextlib.contextmanager
+def exchange(request, timeout, *handlers):
+    """The response to a urllib request, open for reading, within `timeout` seconds altogether (〈定義：執行限制的執行〉
+    時間): from the connection to the last byte read inside the with block. When the time is up the connection is
+    shut down and TimeoutError raised, whatever the read it broke was doing; an HTTPError or another failure
+    before that is raised as it is. handlers are those of urllib's opener besides its defaults (the model
+    providers' connections keep the proxy of the environment, 〈定義：資料情境與預設路由〉)."""
+    deadline = _Deadline(timeout)
+    try:
+        try:
+            with _opener_until(deadline, *handlers).open(request, timeout=timeout) as response:
+                yield response
+        except (OSError, HTTPException) as e:
+            if deadline.expired:
+                raise TimeoutError(f'the exchange exceeded {timeout:g} s') from e
+            raise
+    finally:
+        deadline.cancel()
 
 # 〈定義：E1 隔離〉 子程序的環境變數 (TK-IDN-005, #112): a variable whose name says it holds a credential is not passed
 # to a child process. The stack's CLI substitutes env(NAME) in the project's own config.toml, so whatever the

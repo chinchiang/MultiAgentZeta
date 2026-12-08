@@ -189,6 +189,36 @@ class AnExchangeEndsWithinItsTimeLimit(unittest.TestCase):
                     transport.http('GET', f'http://127.0.0.1:{port}/x', timeout=1)
                 self.assertLess(time.monotonic() - began, 1.5)
 
+    def test_exchange_bounds_what_is_read_inside_it_and_lets_an_error_status_through(self):
+        import time
+        import urllib.error
+        import urllib.request
+        port = self.slow_server(slow_headers=False)
+        began = time.monotonic()
+        with self.assertRaisesRegex(TimeoutError, 'the exchange exceeded 1 s'):
+            with transport.exchange(urllib.request.Request(f'http://127.0.0.1:{port}/x'), 1,
+                                    urllib.request.ProxyHandler({})) as response:
+                response.read()
+        self.assertLess(time.monotonic() - began, 1.5)
+        import http.server
+        import threading
+
+        class Missing(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_error(404)
+
+            def log_message(self, *args):
+                pass
+        server = http.server.HTTPServer(('127.0.0.1', 0), Missing)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            with transport.exchange(urllib.request.Request(f'http://127.0.0.1:{server.server_port}/x'), 1,
+                                    urllib.request.ProxyHandler({})):
+                pass
+        raised.exception.close()
+        self.assertEqual(raised.exception.code, 404)
+
     def test_a_reply_within_the_limit_is_read_whole(self):
         import http.server
         import threading
