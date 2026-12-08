@@ -11,8 +11,8 @@
 
 use std::io::{self, Read, Write};
 
-// Its own name, not the Python scanner's: the two rule sets differ (#109), and a report must say which one ran.
-const RULE_VERSION: &str = "maz-secrets-rules-v1";
+// Its own name, not the Python scanner's: a report must say which one ran (#109). v2 follows the Python rules.
+const RULE_VERSION: &str = "maz-secrets-rules-v2"; // v2: the rules of the Python scanner, rule by rule
 const VALIDITY: &str = "assumed_valid";
 
 // --- SHA-256 & HMAC-SHA256 (FIPS 180-4 / RFC 2104, zero unsafe) ---
@@ -128,21 +128,317 @@ fn decode_hex(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn decode_base64url(s: &str) -> Option<Vec<u8>> {
+// --- the rules of toolkit/secrets_scan.py, rule by rule (RULES, its finders and _jwt_type) ----------------------
+// The Python scanner is the definition: its RULES, matched as pattern.finditer matches them, in their order, a
+// span that overlaps one an earlier rule found being left out, and one that is a placeholder too. Everything
+// here is on characters, as Python's str is; the spans are turned into byte offsets at the end. The character
+// classes are the ones Python's re gives these patterns, written out: `\s` is the 29 characters of str.isspace,
+// IGNORECASE folds four characters beyond ASCII (U+0130 and U+0131 to i, U+017F to s, U+212A to k).
+
+/// The letter a character is under IGNORECASE: an ASCII letter in lower case, the four that fold to one, or itself.
+fn fold(c: char) -> char {
+    match c {
+        '\u{130}' | '\u{131}' => 'i',
+        '\u{17f}' => 's',
+        '\u{212a}' => 'k',
+        _ => c.to_ascii_lowercase(),
+    }
+}
+
+/// `[A-Za-z0-9_]`, the class of the boundaries _B and _E.
+fn ascii_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// `[A-Za-z0-9_]` under IGNORECASE (assigned_secret, which compiles _B with it too).
+fn ci_word(c: char) -> bool {
+    let f = fold(c);
+    f.is_ascii_alphanumeric() || f == '_'
+}
+
+/// `\s` of a str pattern: str.isspace().
+fn py_space(c: char) -> bool {
+    matches!(c as u32, 0x9..=0xd | 0x1c..=0x20 | 0x85 | 0xa0 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f
+                       | 0x205f | 0x3000)
+}
+
+/// `[A-Za-z0-9_-]`.
+fn token(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+fn starts(t: &[char], i: usize, lit: &str) -> bool {
+    let mut j = i;
+    for c in lit.chars() {
+        if j >= t.len() || t[j] != c {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+fn find(t: &[char], from: usize, lit: &str) -> Option<usize> {
+    let first = lit.chars().next()?;
+    (from..t.len()).find(|&i| t[i] == first && starts(t, i, lit))
+}
+
+/// The end of the run of characters `keep` takes, from `i`.
+fn run(t: &[char], mut i: usize, keep: impl Fn(char) -> bool) -> usize {
+    while i < t.len() && keep(t[i]) {
+        i += 1;
+    }
+    i
+}
+
+/// `_B` before `i`: the character before is no `[A-Za-z0-9_]`.
+fn boundary(t: &[char], i: usize) -> bool {
+    i == 0 || !ascii_word(t[i - 1])
+}
+
+/// One match of a rule: the span of its group, and the end of the whole match (where the next search starts).
+type Found = (usize, usize, usize, usize); // group start, group end, match start, match end
+
+/// `-----BEGIN [A-Z ]*PRIVATE KEY-----` or `-----END …` at i: the end of the line, or None. `[A-Z ]*` runs to the
+/// end of its stretch, and "PRIVATE KEY" is made of the same characters, so it must end that stretch.
+fn pem_line(t: &[char], i: usize, start: &str) -> Option<usize> {
+    if !starts(t, i, start) {
+        return None;
+    }
+    let q = i + start.chars().count();
+    let r = run(t, q, |c| c.is_ascii_uppercase() || c == ' ');
+    if r >= q + 11 && starts(t, r - 11, "PRIVATE KEY") && starts(t, r, "-----") {
+        Some(r + 5)
+    } else {
+        None
+    }
+}
+
+fn private_keys(t: &[char]) -> Vec<Found> {
     let mut out = Vec::new();
-    let mut buf: u32 = 0;
-    let mut bits: u32 = 0;
-    for b in s.bytes() {
-        let val = match b {
-            b'A'..=b'Z' => (b - b'A') as u32,
-            b'a'..=b'z' => (b - b'a' + 26) as u32,
-            b'0'..=b'9' => (b - b'0' + 52) as u32,
-            b'-' => 62,
-            b'_' => 63,
-            b'=' => break,
+    let mut at = 0;
+    while let Some(begin) = find(t, at, "-----BEGIN ") {
+        let Some(head) = pem_line(t, begin, "-----BEGIN ") else {
+            at = begin + 1;
+            continue;
+        };
+        let mut end = find(t, head, "-----END ");
+        let mut tail = None;
+        while let Some(e) = end {
+            if let Some(x) = pem_line(t, e, "-----END ") {
+                tail = Some(x);
+                break;
+            }
+            end = find(t, e + 1, "-----END ");
+        }
+        let Some(tail) = tail else { return out }; // no end line: no later header has one either
+        out.push((begin, tail, begin, tail));
+        at = tail;
+    }
+    out
+}
+
+/// `sb_secret_[A-Za-z0-9_-]{16,}`, with no boundary.
+fn supabase_secrets(t: &[char]) -> Vec<Found> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(s) = find(t, at, "sb_secret_") {
+        let r = run(t, s + 10, token);
+        if r - (s + 10) >= 16 {
+            out.push((s, r, s, r));
+            at = r;
+        } else {
+            at = s + 1;
+        }
+    }
+    out
+}
+
+/// `_B sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}`. The prefixes are of the same characters, so the match is the
+/// whole stretch after "sk-" whenever that stretch is long enough, with or without a prefix.
+fn openai_keys(t: &[char]) -> Vec<Found> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(s) = find(t, at, "sk-") {
+        let r = if boundary(t, s) { run(t, s + 3, token) } else { s + 3 }; // _B first, as the pattern has it
+        if r - (s + 3) >= 20 {
+            out.push((s, r, s, r));
+            at = r;
+        } else {
+            at = s + 1;
+        }
+    }
+    out
+}
+
+/// `_B AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])`.
+fn google_keys(t: &[char]) -> Vec<Found> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(s) = find(t, at, "AIza") {
+        let e = s + 39;
+        if boundary(t, s) && e <= t.len() && t[s + 4..e].iter().all(|&c| token(c)) && (e == t.len() || !token(t[e])) {
+            out.push((s, e, s, e));
+            at = e;
+        } else {
+            at = s + 1;
+        }
+    }
+    out
+}
+
+/// `_B gh[pousr]_[A-Za-z0-9]{20,}`.
+fn github_tokens(t: &[char]) -> Vec<Found> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(s) = find(t, at, "gh") {
+        let prefixed = boundary(t, s) && s + 3 < t.len() && matches!(t[s + 2], 'p' | 'o' | 'u' | 's' | 'r') && t[s + 3] == '_';
+        let r = if prefixed { run(t, s + 4, |c| c.is_ascii_alphanumeric()) } else { s };
+        if prefixed && r - (s + 4) >= 20 {
+            out.push((s, r, s, r));
+            at = r;
+        } else {
+            at = s + 1;
+        }
+    }
+    out
+}
+
+/// `_B AKIA[0-9A-Z]{16}_E`.
+fn aws_keys(t: &[char]) -> Vec<Found> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(s) = find(t, at, "AKIA") {
+        let e = s + 20;
+        if boundary(t, s) && e <= t.len() && t[s + 4..e].iter().all(|&c| c.is_ascii_digit() || c.is_ascii_uppercase())
+            && (e == t.len() || !ascii_word(t[e]))
+        {
+            out.push((s, e, s, e));
+            at = e;
+        } else {
+            at = s + 1;
+        }
+    }
+    out
+}
+
+/// `eyJ[C]{5,}\.eyJ[C]{5,}\.[C]{10,}`, C = [A-Za-z0-9_-], with no boundary. Its first part runs to the end of a
+/// stretch of token characters, the same end for every "eyJ" in that stretch: when one fails the later ones do.
+fn jwts(t: &[char]) -> Vec<Found> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(start) = find(t, at, "eyJ") {
+        let p1 = run(t, start + 3, token);
+        let mut matched = None;
+        if p1 - (start + 3) >= 5 && p1 < t.len() && t[p1] == '.' && starts(t, p1 + 1, "eyJ") {
+            let p2 = run(t, p1 + 4, token);
+            if p2 - (p1 + 4) >= 5 && p2 < t.len() && t[p2] == '.' {
+                let p3 = run(t, p2 + 1, token);
+                if p3 - (p2 + 1) >= 10 {
+                    matched = Some(p3);
+                }
+            }
+        }
+        match matched {
+            Some(end) => {
+                out.push((start, end, start, end));
+                at = end;
+            }
+            None => at = (start + 1).max(run(t, start, token)),
+        }
+    }
+    out
+}
+
+/// `_B (?i:[a-z][a-z0-9+.-]*)://[^\s:/@'"]+:([^\s@/'"]{4,})@`, group 1. Every start of a scheme in one stretch
+/// reaches the same end, and what follows decides alone: the earliest start is the match.
+fn connection_passwords(t: &[char]) -> Vec<Found> {
+    let scheme = |c: char| {
+        let f = fold(c);
+        f.is_ascii_lowercase() || f.is_ascii_digit() || matches!(f, '+' | '.' | '-')
+    };
+    let mut out = Vec::new();
+    let mut at = 0;
+    loop {
+        let Some(s) = (at..t.len()).find(|&i| fold(t[i]).is_ascii_lowercase() && boundary(t, i)) else { break };
+        let end = run(t, s + 1, scheme);
+        let mut matched = None;
+        if starts(t, end, "://") {
+            let u = run(t, end + 3, |c| !(py_space(c) || matches!(c, ':' | '/' | '@' | '\'' | '"')));
+            if u > end + 3 && u < t.len() && t[u] == ':' {
+                let w = run(t, u + 1, |c| !(py_space(c) || matches!(c, '@' | '/' | '\'' | '"')));
+                if w - (u + 1) >= 4 && w < t.len() && t[w] == '@' {
+                    matched = Some((u + 1, w, s, w + 1));
+                }
+            }
+        }
+        match matched {
+            Some(found) => {
+                out.push(found);
+                at = found.3;
+            }
+            None => at = end,
+        }
+    }
+    out
+}
+
+const KEYWORDS: [&str; 7] = ["secret", "password", "passwd", "private_key", "access_token", "api_key", "service_role_key"];
+
+/// `(?i)_B[A-Z0-9_]*(?:SECRET|…)[A-Z0-9_]*\s*[:=]\s*["']([^"'\s<>]{12,})["']`, group 1: a whole name holding one
+/// of its words, and the assignment after it. _B is compiled with IGNORECASE too.
+fn assigned_secrets(t: &[char]) -> Vec<Found> {
+    let words: Vec<Vec<char>> = KEYWORDS.iter().map(|w| w.chars().collect()).collect();
+    let mut out = Vec::new();
+    let mut at = 0;
+    loop {
+        let Some(s) = (at..t.len()).find(|&i| ci_word(t[i]) && (i == 0 || !ci_word(t[i - 1]))) else { break };
+        let e = run(t, s, ci_word);
+        let named = (s..e).any(|i| words.iter().any(|w| i + w.len() <= e && (0..w.len()).all(|k| fold(t[i + k]) == w[k])));
+        let mut matched = None;
+        if named {
+            let j = run(t, e, py_space);
+            if j < t.len() && matches!(t[j], ':' | '=') {
+                let q = run(t, j + 1, py_space);
+                if q < t.len() && matches!(t[q], '"' | '\'') {
+                    let v = run(t, q + 1, |c| !(matches!(c, '"' | '\'' | '<' | '>') || py_space(c)));
+                    if v - (q + 1) >= 12 && v < t.len() && matches!(t[v], '"' | '\'') {
+                        matched = Some((q + 1, v, s, v + 1));
+                    }
+                }
+            }
+        }
+        match matched {
+            Some(found) => {
+                out.push(found);
+                at = found.3;
+            }
+            None => at = e,
+        }
+    }
+    out
+}
+
+// --- _jwt_type: base64.urlsafe_b64decode, then json.loads of the bytes, as Python has them ----------------------
+
+/// base64.urlsafe_b64decode(body + padding): None where Python raises (a length one more than a multiple of four,
+/// a character outside the alphabet). The bits left over at the end are dropped, as Python drops them.
+fn b64url(body: &[char]) -> Option<Vec<u8>> {
+    if body.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(body.len() * 3 / 4);
+    let (mut buf, mut bits) = (0u32, 0u32);
+    for &c in body {
+        let v = match c {
+            'A'..='Z' => c as u32 - 'A' as u32,
+            'a'..='z' => c as u32 - 'a' as u32 + 26,
+            '0'..='9' => c as u32 - '0' as u32 + 52,
+            '-' => 62,
+            '_' => 63,
             _ => return None,
         };
-        buf = (buf << 6) | val;
+        buf = (buf << 6) | v;
         bits += 6;
         if bits >= 8 {
             bits -= 8;
@@ -152,55 +448,384 @@ fn decode_base64url(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn is_word(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
-
-fn is_token_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
-}
-
-fn is_placeholder(s: &str) -> bool {
-    if !s.starts_with("<SECRET:") || !s.ends_with('>') {
-        return false;
+/// json.loads(bytes) decodes with json.detect_encoding and 'surrogatepass': the code points, surrogates allowed,
+/// or None where Python raises UnicodeDecodeError.
+fn json_text(b: &[u8]) -> Option<Vec<u32>> {
+    let units = |b: &[u8], size: usize, big: bool| -> Option<Vec<u32>> {
+        if b.len() % size != 0 {
+            return None;
+        }
+        Some(b.chunks(size).map(|c| {
+            let mut v = 0u32;
+            for k in 0..size {
+                let byte = if big { c[k] } else { c[size - 1 - k] } as u32;
+                v = (v << 8) | byte;
+            }
+            v
+        }).collect())
+    };
+    let utf16 = |b: &[u8], big: bool| -> Option<Vec<u32>> {
+        let u = units(b, 2, big)?;
+        let mut out = Vec::with_capacity(u.len());
+        let mut i = 0;
+        while i < u.len() {
+            let x = u[i];
+            if (0xd800..0xdc00).contains(&x) && i + 1 < u.len() && (0xdc00..0xe000).contains(&u[i + 1]) {
+                out.push(0x10000 + ((x - 0xd800) << 10) + (u[i + 1] - 0xdc00));
+                i += 2;
+            } else {
+                out.push(x); // surrogatepass keeps a lone surrogate
+                i += 1;
+            }
+        }
+        Some(out)
+    };
+    let utf32 = |b: &[u8], big: bool| -> Option<Vec<u32>> {
+        let u = units(b, 4, big)?;
+        if u.iter().any(|&x| x > 0x10ffff) { None } else { Some(u) }
+    };
+    let starts_with = |p: &[u8]| b.starts_with(p);
+    if starts_with(&[0, 0, 0xfe, 0xff]) {
+        return utf32(&b[4..], true);
     }
-    if let Some(pos) = s.find(":fp=") {
-        let kind = &s[8..pos];
-        let fp = &s[pos + 4..s.len() - 1];
-        !kind.is_empty()
-            && kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
-            && fp.len() == 16
-            && fp.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    } else {
-        false
+    if starts_with(&[0xff, 0xfe, 0, 0]) {
+        return utf32(&b[4..], false);
     }
+    if starts_with(&[0xfe, 0xff]) {
+        return utf16(&b[2..], true);
+    }
+    if starts_with(&[0xff, 0xfe]) {
+        return utf16(&b[2..], false);
+    }
+    if starts_with(&[0xef, 0xbb, 0xbf]) {
+        return utf8_surrogatepass(&b[3..]);
+    }
+    if b.len() >= 4 {
+        if b[0] == 0 {
+            return if b[1] != 0 { utf16(b, true) } else { utf32(b, true) };
+        }
+        if b[1] == 0 {
+            return if b[2] != 0 || b[3] != 0 { utf16(b, false) } else { utf32(b, false) };
+        }
+    } else if b.len() == 2 {
+        if b[0] == 0 {
+            return utf16(b, true);
+        }
+        if b[1] == 0 {
+            return utf16(b, false);
+        }
+    }
+    utf8_surrogatepass(b)
 }
 
-fn is_service_role_jwt(token: &str) -> bool {
-    let mut parts = token.split('.');
-    let _hdr = match parts.next() { Some(p) => p, None => return false };
-    let payload_b64 = match parts.next() { Some(p) => p, None => return false };
-    let payload_bytes = match decode_base64url(payload_b64) { Some(b) => b, None => return false };
-    let payload = match std::str::from_utf8(&payload_bytes) { Ok(s) => s, Err(_) => return false };
-    // Check `"role"` followed by optional whitespace, `:`, optional whitespace, `"service_role"`
-    let bytes = payload.as_bytes();
-    let needle = b"\"role\"";
+/// UTF-8 as Python decodes it with 'surrogatepass': strict, except that an encoded surrogate is taken.
+fn utf8_surrogatepass(b: &[u8]) -> Option<Vec<u32>> {
+    let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
-    while i + needle.len() <= bytes.len() {
-        if &bytes[i..i + needle.len()] == needle {
-            let mut j = i + needle.len();
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() { j += 1; }
-            if j < bytes.len() && bytes[j] == b':' {
+    while i < b.len() {
+        let x = b[i] as u32;
+        let (len, min, init) = match x {
+            0x00..=0x7f => (1, 0, x),
+            0xc2..=0xdf => (2, 0x80, x & 0x1f),
+            0xe0..=0xef => (3, 0x800, x & 0x0f),
+            0xf0..=0xf4 => (4, 0x10000, x & 0x07),
+            _ => return None,
+        };
+        if i + len > b.len() {
+            return None;
+        }
+        let mut v = init;
+        for k in 1..len {
+            let c = b[i + k] as u32;
+            if c & 0xc0 != 0x80 {
+                return None;
+            }
+            v = (v << 6) | (c & 0x3f);
+        }
+        if v < min || v > 0x10ffff {
+            return None;
+        }
+        out.push(v);
+        i += len;
+    }
+    Some(out)
+}
+
+/// What the JSON grammar of Python's json module reads, kept only as far as _jwt_type needs it.
+enum Json {
+    Str(Vec<u32>),
+    Object(Option<Option<Vec<u32>>>), // the value of its last "role" key: a string, or something else
+    Other,
+}
+
+struct PyJson<'a> {
+    t: &'a [u32],
+    i: usize,
+    depth: usize,
+}
+
+impl PyJson<'_> {
+    fn ws(&mut self) {
+        while self.i < self.t.len() && matches!(self.t[self.i], 0x20 | 0x9 | 0xa | 0xd) {
+            self.i += 1;
+        }
+    }
+
+    fn lit(&mut self, word: &str) -> bool {
+        let w: Vec<u32> = word.chars().map(|c| c as u32).collect();
+        if self.t[self.i..].starts_with(&w) {
+            self.i += w.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn string(&mut self) -> Option<Vec<u32>> {
+        self.i += 1; // the opening quote
+        let mut out = Vec::new();
+        loop {
+            let c = *self.t.get(self.i)?;
+            self.i += 1;
+            match c {
+                0x22 => return Some(out),
+                0x5c => {
+                    let e = *self.t.get(self.i)?;
+                    self.i += 1;
+                    let v = match e {
+                        0x22 => 0x22, 0x5c => 0x5c, 0x2f => 0x2f, 0x62 => 0x8, 0x66 => 0xc, 0x6e => 0xa, 0x72 => 0xd,
+                        0x74 => 0x9,
+                        0x75 => {
+                            let mut v = self.hex4()?;
+                            if (0xd800..0xdc00).contains(&v) && self.t.get(self.i) == Some(&0x5c)
+                                && self.t.get(self.i + 1) == Some(&0x75)
+                            {
+                                let save = self.i;
+                                self.i += 2;
+                                match self.hex4() {
+                                    Some(low) if (0xdc00..0xe000).contains(&low) => {
+                                        v = 0x10000 + ((v - 0xd800) << 10) + (low - 0xdc00);
+                                    }
+                                    _ => self.i = save,
+                                }
+                            }
+                            v
+                        }
+                        _ => return None,
+                    };
+                    out.push(v);
+                }
+                c if c < 0x20 => return None, // strict: no control character in a string
+                c => out.push(c),
+            }
+        }
+    }
+
+    fn hex4(&mut self) -> Option<u32> {
+        let mut v = 0;
+        for _ in 0..4 {
+            let d = char::from_u32(*self.t.get(self.i)?)?.to_digit(16)?;
+            v = (v << 4) | d;
+            self.i += 1;
+        }
+        Some(v)
+    }
+
+    fn number(&mut self) -> Option<()> {
+        let digit = |t: &[u32], i: usize| i < t.len() && (0x30..=0x39).contains(&t[i]);
+        let start = self.i;
+        if self.t.get(self.i) == Some(&0x2d) {
+            self.i += 1;
+        }
+        if !digit(self.t, self.i) {
+            return None;
+        }
+        let int_start = self.i;
+        if self.t[self.i] == 0x30 {
+            self.i += 1;
+        } else {
+            while digit(self.t, self.i) {
+                self.i += 1;
+            }
+        }
+        let int_digits = self.i - int_start;
+        let mut float = false;
+        if self.t.get(self.i) == Some(&0x2e) && digit(self.t, self.i + 1) {
+            float = true;
+            self.i += 1;
+            while digit(self.t, self.i) {
+                self.i += 1;
+            }
+        }
+        if matches!(self.t.get(self.i), Some(&0x65) | Some(&0x45)) {
+            let mut j = self.i + 1;
+            if matches!(self.t.get(j), Some(&0x2b) | Some(&0x2d)) {
                 j += 1;
-                while j < bytes.len() && bytes[j].is_ascii_whitespace() { j += 1; }
-                if payload[j..].starts_with("\"service_role\"") {
-                    return true;
+            }
+            if digit(self.t, j) {
+                float = true;
+                self.i = j;
+                while digit(self.t, self.i) {
+                    self.i += 1;
                 }
             }
         }
-        i += 1;
+        // an integer of more than 4300 digits is refused by int() (sys.int_info.default_max_str_digits)
+        if !float && int_digits > 4300 {
+            return None;
+        }
+        let _ = start;
+        Some(())
     }
-    false
+
+    fn value(&mut self) -> Option<Json> {
+        if self.depth > 900 {
+            return None; // Python stops at its recursion limit; see ADR-0003 for this one difference
+        }
+        let c = *self.t.get(self.i)?;
+        match c {
+            0x22 => self.string().map(Json::Str),
+            0x7b => {
+                self.depth += 1;
+                self.i += 1;
+                let mut role = None;
+                self.ws();
+                if self.t.get(self.i) == Some(&0x7d) {
+                    self.i += 1;
+                    self.depth -= 1;
+                    return Some(Json::Object(role));
+                }
+                loop {
+                    if self.t.get(self.i) != Some(&0x22) {
+                        return None;
+                    }
+                    let key = self.string()?;
+                    self.ws();
+                    if self.t.get(self.i) != Some(&0x3a) {
+                        return None;
+                    }
+                    self.i += 1;
+                    self.ws();
+                    let v = self.value()?;
+                    if key == "role".chars().map(|c| c as u32).collect::<Vec<_>>() {
+                        role = Some(match v { Json::Str(s) => Some(s), _ => None });
+                    }
+                    self.ws();
+                    match self.t.get(self.i) {
+                        Some(&0x2c) => {
+                            self.i += 1;
+                            self.ws();
+                        }
+                        Some(&0x7d) => {
+                            self.i += 1;
+                            self.depth -= 1;
+                            return Some(Json::Object(role));
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            0x5b => {
+                self.depth += 1;
+                self.i += 1;
+                self.ws();
+                if self.t.get(self.i) == Some(&0x5d) {
+                    self.i += 1;
+                    self.depth -= 1;
+                    return Some(Json::Other);
+                }
+                loop {
+                    self.value()?;
+                    self.ws();
+                    match self.t.get(self.i) {
+                        Some(&0x2c) => {
+                            self.i += 1;
+                            self.ws();
+                        }
+                        Some(&0x5d) => {
+                            self.i += 1;
+                            self.depth -= 1;
+                            return Some(Json::Other);
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            _ => {
+                for word in ["null", "true", "false", "NaN", "Infinity", "-Infinity"] {
+                    if self.lit(word) {
+                        return Some(Json::Other);
+                    }
+                }
+                self.number().map(|_| Json::Other)
+            }
+        }
+    }
+}
+
+/// _jwt_type: "supabase_service_role_jwt" when the payload, the second part of the token, is a JSON object whose
+/// "role" is "service_role"; None otherwise (the token is left alone, IGNORED).
+fn jwt_type(token: &[char]) -> Option<&'static str> {
+    let first = token.iter().position(|&c| c == '.')?;
+    let rest = &token[first + 1..];
+    let body = &rest[..rest.iter().position(|&c| c == '.').unwrap_or(rest.len())];
+    let text = json_text(&b64url(body)?)?;
+    let mut p = PyJson { t: &text, i: 0, depth: 0 };
+    p.ws();
+    let v = p.value()?;
+    p.ws();
+    if p.i != text.len() {
+        return None;
+    }
+    let service_role: Vec<u32> = "service_role".chars().map(|c| c as u32).collect();
+    match v {
+        Json::Object(Some(Some(role))) if role == service_role => Some("supabase_service_role_jwt"),
+        _ => None,
+    }
+}
+
+fn is_placeholder(s: &[char]) -> bool {
+    // <SECRET:[a-z_]+:fp=[0-9a-f]{16}>
+    if s.len() < 8 + 1 + 4 + 16 + 1 || !starts(s, 0, "<SECRET:") || s[s.len() - 1] != '>' {
+        return false;
+    }
+    let fp = &s[s.len() - 17..s.len() - 1];
+    let kind = &s[8..s.len() - 21];
+    starts(s, s.len() - 21, ":fp=") && !kind.is_empty() && kind.iter().all(|&c| c.is_ascii_lowercase() || c == '_')
+        && fp.iter().all(|&c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
+/// The secrets of a text as (byte start, byte end, type), in order of their start.
+fn find_spans(text: &str) -> Vec<(usize, usize, &'static str)> {
+    let t: Vec<char> = text.chars().collect();
+    let mut offsets: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
+    offsets.push(text.len());
+    let rules: [(&'static str, fn(&[char]) -> Vec<Found>); 9] = [
+        ("private_key", private_keys), ("supabase_secret", supabase_secrets), ("openai_key", openai_keys),
+        ("google_api_key", google_keys), ("github_token", github_tokens), ("aws_access_key", aws_keys), ("jwt", jwts),
+        ("connection_password", connection_passwords), ("assigned_secret", assigned_secrets),
+    ];
+    // The spans found do not overlap, so ordered by start they are ordered by end too: only the last one that
+    // starts before a new one ends can overlap it.
+    let mut found: Vec<(usize, usize, &'static str)> = Vec::new();
+    for (kind, rule) in rules {
+        for (start, end, ws, we) in rule(&t) {
+            let kind = if kind == "jwt" {
+                match jwt_type(&t[ws..we]) {
+                    Some(k) => k,
+                    None => continue,
+                }
+            } else {
+                kind
+            };
+            let before = found.partition_point(|s| s.0 < end);
+            if is_placeholder(&t[start..end]) || (before > 0 && found[before - 1].1 > start) {
+                continue;
+            }
+            found.insert(before, (start, end, kind));
+        }
+    }
+    found.into_iter().map(|(s, e, k)| (offsets[s], offsets[e], k)).collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,238 +835,6 @@ struct Hit {
     kind: &'static str,
     line: usize,
     fp: String,
-}
-
-/// The spans found so far. None of them overlaps another, so whether a new span overlaps one is settled by the
-/// span that starts last before the new one ends: looking at every span for every hit made the scan quadratic in
-/// the number of hits (#142).
-struct Spans {
-    by_start: std::collections::BTreeMap<usize, (usize, &'static str)>,
-}
-
-impl Spans {
-    fn new() -> Self {
-        Self { by_start: std::collections::BTreeMap::new() }
-    }
-
-    fn overlaps(&self, start: usize, end: usize) -> bool {
-        self.by_start.range(..end).next_back().is_some_and(|(_, &(e, _))| start < e)
-    }
-
-    fn push(&mut self, (start, end, kind): (usize, usize, &'static str)) {
-        self.by_start.insert(start, (end, kind));
-    }
-
-    /// In the order of their start.
-    fn into_sorted(self) -> Vec<(usize, usize, &'static str)> {
-        self.by_start.into_iter().map(|(s, (e, k))| (s, e, k)).collect()
-    }
-}
-
-fn overlaps(found: &Spans, start: usize, end: usize) -> bool {
-    found.overlaps(start, end)
-}
-
-/// For a JWT that may start at `start` (an "eyJ"): the end of its first part, the end of the token, and whether
-/// everything after the first part holds: ".eyJ", a second part of at least 5 token characters, ".", a third of
-/// at least 10, and a payload that names the service role. The payload is the second part, so the answer is the
-/// same for every start whose first part ends at the same place.
-fn jwt_rest(text: &str, start: usize) -> (usize, usize, bool) {
-    let bytes = text.as_bytes();
-    let n = bytes.len();
-    let mut p1 = start + 3;
-    while p1 < n && is_token_char(bytes[p1]) { p1 += 1; }
-    if !(p1 < n && bytes[p1] == b'.' && bytes[p1 + 1..].starts_with(b"eyJ")) {
-        return (p1, p1, false);
-    }
-    let mut p2 = p1 + 4;
-    while p2 < n && is_token_char(bytes[p2]) { p2 += 1; }
-    if !(p2 - (p1 + 4) >= 5 && p2 < n && bytes[p2] == b'.') {
-        return (p1, p2, false);
-    }
-    let mut p3 = p2 + 1;
-    while p3 < n && is_token_char(bytes[p3]) { p3 += 1; }
-    (p1, p3, p3 - (p2 + 1) >= 10 && is_service_role_jwt(&text[start..p3]))
-}
-
-fn find_spans(text: &str) -> Vec<(usize, usize, &'static str)> {
-    let bytes = text.as_bytes();
-    let n = bytes.len();
-    let mut found = Spans::new();
-
-    // 1. Private key blocks: from a BEGIN, the next "PRIVATE KEY-----", the next "-----END " after it and the
-    // next "PRIVATE KEY-----" after that. Each of the three is looked for to the end of the text, and when one
-    // is not there it is not there for any later BEGIN either: a later BEGIN looks in a part of the same text.
-    // So the first BEGIN that cannot be completed ends the search; trying each later one made it quadratic (#142).
-    let mut i = 0;
-    while let Some(rel) = text[i..].find("-----BEGIN ") {
-        let start = i + rel;
-        let Some(hdr_end_rel) = text[start..].find("PRIVATE KEY-----") else { break };
-        let after_hdr = start + hdr_end_rel + "PRIVATE KEY-----".len();
-        let Some(end_rel) = text[after_hdr..].find("-----END ") else { break };
-        let end_start = after_hdr + end_rel;
-        let Some(tail_rel) = text[end_start..].find("PRIVATE KEY-----") else { break };
-        let end = end_start + tail_rel + "PRIVATE KEY-----".len();
-        if !overlaps(&found, start, end) {
-            found.push((start, end, "private_key"));
-        }
-        i = end;
-    }
-
-    // 2. Prefix-based linear scans: sb_secret_, sk-, AIza, gh[pousr]_, AKIA, eyJ (JWT)
-    // A JWT's first part runs to the end of the stretch of token characters it starts in, the same end for every
-    // "eyJ" in that stretch, and what follows that end (the other two parts, and whether the payload names the
-    // service role) is the same for all of them. It is worked out once per stretch and kept here as (end of the
-    // first part, end of the token, whether the rest holds); looking at it again for every "eyJ" made a stretch of
-    // them take a time that grows with the square of its length. Only the length of the first part and the overlap
-    // with what was found already depend on where the token starts, and are checked for each.
-    let mut jwt_stretch: Option<(usize, usize, bool)> = None;
-    let mut idx = 0;
-    while idx < n {
-        if bytes[idx..].starts_with(b"sb_secret_") {
-            let mut end = idx + 10;
-            while end < n && is_token_char(bytes[end]) { end += 1; }
-            if end - (idx + 10) >= 16 && !overlaps(&found, idx, end) {
-                found.push((idx, end, "supabase_secret"));
-                idx = end;
-                continue;
-            }
-        }
-        let at_wb = idx == 0 || !is_word(bytes[idx - 1]);
-        if at_wb && bytes[idx..].starts_with(b"sk-") {
-            let mut body_start = idx + 3;
-            if bytes[body_start..].starts_with(b"proj-") {
-                body_start += 5;
-            } else if bytes[body_start..].starts_with(b"svcacct-") {
-                body_start += 8;
-            }
-            let mut end = body_start;
-            while end < n && is_token_char(bytes[end]) { end += 1; }
-            if end - body_start >= 20 && !overlaps(&found, idx, end) {
-                found.push((idx, end, "openai_key"));
-                idx = end;
-                continue;
-            }
-        }
-        if at_wb && bytes[idx..].starts_with(b"AIza") && idx + 39 <= n {
-            let cand = &bytes[idx + 4..idx + 39];
-            let end_wb = idx + 39 == n || !is_word(bytes[idx + 39]);
-            if end_wb && cand.iter().all(|&b| is_token_char(b)) && !overlaps(&found, idx, idx + 39) {
-                found.push((idx, idx + 39, "google_api_key"));
-                idx += 39;
-                continue;
-            }
-        }
-        if at_wb && idx + 4 < n && bytes[idx] == b'g' && bytes[idx + 1] == b'h'
-            && matches!(bytes[idx + 2], b'p' | b'o' | b'u' | b's' | b'r') && bytes[idx + 3] == b'_'
-        {
-            let mut end = idx + 4;
-            while end < n && bytes[end].is_ascii_alphanumeric() { end += 1; }
-            if end - (idx + 4) >= 20 && !overlaps(&found, idx, end) {
-                found.push((idx, end, "github_token"));
-                idx = end;
-                continue;
-            }
-        }
-        if at_wb && bytes[idx..].starts_with(b"AKIA") && idx + 20 <= n {
-            let cand = &bytes[idx + 4..idx + 20];
-            let end_wb = idx + 20 == n || !is_word(bytes[idx + 20]);
-            if end_wb && cand.iter().all(|&b| b.is_ascii_uppercase() || b.is_ascii_digit())
-                && !overlaps(&found, idx, idx + 20)
-            {
-                found.push((idx, idx + 20, "aws_access_key"));
-                idx += 20;
-                continue;
-            }
-        }
-        if bytes[idx..].starts_with(b"eyJ") {
-            let (p1, p3, rest) = match jwt_stretch {
-                Some(stretch) if idx < stretch.0 => stretch,
-                _ => {
-                    let stretch = jwt_rest(text, idx);
-                    jwt_stretch = Some(stretch);
-                    stretch
-                }
-            };
-            if p1 - (idx + 3) >= 5 && rest && !overlaps(&found, idx, p3) {
-                found.push((idx, p3, "supabase_service_role_jwt"));
-                idx = p3;
-                continue;
-            }
-        }
-        idx += 1;
-    }
-
-    // 3. Connection string password: scheme://user:PASS@
-    let mut pos = 0;
-    while let Some(rel) = text[pos..].find("://") {
-        let sep = pos + rel;
-        let mut s = sep;
-        while s > 0 && (bytes[s - 1].is_ascii_alphanumeric() || matches!(bytes[s - 1], b'+' | b'.' | b'-')) {
-            s -= 1;
-        }
-        if s < sep && bytes[s].is_ascii_alphabetic() {
-            let u_start = sep + 3;
-            let mut p = u_start;
-            while p < n && !bytes[p].is_ascii_whitespace() && !matches!(bytes[p], b':' | b'/' | b'@' | b'\'' | b'"') {
-                p += 1;
-            }
-            if p > u_start && p < n && bytes[p] == b':' {
-                let pass_start = p + 1;
-                let mut pass_end = pass_start;
-                while pass_end < n && !bytes[pass_end].is_ascii_whitespace() && !matches!(bytes[pass_end], b'@' | b'/' | b'\'' | b'"') {
-                    pass_end += 1;
-                }
-                if pass_end - pass_start >= 4 && pass_end < n && bytes[pass_end] == b'@'
-                    && !is_placeholder(&text[pass_start..pass_end])
-                    && !overlaps(&found, pass_start, pass_end)
-                {
-                    found.push((pass_start, pass_end, "connection_password"));
-                }
-            }
-        }
-        pos = sep + 3;
-    }
-
-    // 4. Assigned secret: *SECRET*|*PASSWORD*|*PASSWD*|*PRIVATE_KEY*|*ACCESS_TOKEN*|*API_KEY*|*SERVICE_ROLE_KEY* = "..."
-    let keywords = ["SECRET", "PASSWORD", "PASSWD", "PRIVATE_KEY", "ACCESS_TOKEN", "API_KEY", "SERVICE_ROLE_KEY"];
-    let mut k = 0;
-    while k < n {
-        if is_word(bytes[k]) {
-            let w_start = k;
-            while k < n && is_word(bytes[k]) { k += 1; }
-            let word = &text[w_start..k];
-            let upper = word.to_ascii_uppercase();
-            if keywords.iter().any(|kw| upper.contains(kw)) {
-                let mut j = k;
-                while j < n && bytes[j].is_ascii_whitespace() { j += 1; }
-                if j < n && (bytes[j] == b'=' || bytes[j] == b':') {
-                    j += 1;
-                    while j < n && bytes[j].is_ascii_whitespace() { j += 1; }
-                    if j < n && (bytes[j] == b'"' || bytes[j] == b'\'') {
-                        let q = bytes[j];
-                        let v_start = j + 1;
-                        let mut v_end = v_start;
-                        while v_end < n && bytes[v_end] != q && !bytes[v_end].is_ascii_whitespace()
-                            && !matches!(bytes[v_end], b'<' | b'>')
-                        {
-                            v_end += 1;
-                        }
-                        if v_end < n && bytes[v_end] == q && v_end - v_start >= 12
-                            && !is_placeholder(&text[v_start..v_end])
-                            && !overlaps(&found, v_start, v_end)
-                        {
-                            found.push((v_start, v_end, "assigned_secret"));
-                        }
-                    }
-                }
-            }
-        } else {
-            k += 1;
-        }
-    }
-
-    found.into_sorted()
 }
 
 fn mask_text(salt: &[u8], text: &str) -> (String, Vec<Hit>) {
@@ -793,9 +1186,10 @@ mod tests {
         }
         // an END that names no private key completes nothing on its own ...
         assert!(kinds("-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END nothing\n").is_empty());
-        // ... but the block runs on to the next "PRIVATE KEY-----", here the header of the block that follows
+        // ... and the block does not run on to a later "PRIVATE KEY-----": the end line itself must be
+        // "-----END … PRIVATE KEY-----", as the Python rule has it (v1 ran on to the next header)
         let run_on = "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END nothing\n-----BEGIN RSA PRIVATE KEY-----";
-        assert_eq!(kinds(run_on), vec![("private_key", run_on.to_string())]);
+        assert!(kinds(run_on).is_empty());
         // a complete block before the unfinished headers is still found; nothing after them can be one
         let one = "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----";
         let text = format!("{one}\n-----BEGIN RSA PRIVATE KEY-----\n-----BEGIN x\n");

@@ -251,6 +251,18 @@ class TheRustScannerDoesNotSlowDownWithTheNumberOfHits(unittest.TestCase):
                     self.assertGreater(len(hits), 5000)
                     self.assertNotIn('ABCDEFGHIJKLMNOPQRST', masked)
 
+    def test_a_megabyte_of_the_shapes_that_were_slow_for_the_python_scanner_is_scanned_in_seconds(self):
+        # v2 follows the Python rules, and with them the shapes their patterns were slow on (test_secrets)
+        import time
+        from toolkit.tests.test_secrets import SLOW_SHAPES
+        scanner = rust_bridge.RustScanner(b'x' * 16, timeout=self.BOUND_SECONDS)
+        for name, unit in {**SLOW_SHAPES, 'boundaries that fail': 'Xsk-', 'names after a word': 'xghp_'}.items():
+            with self.subTest(name):
+                text = (unit * (1_000_000 // len(unit) + 1))[:1_000_000]
+                began = time.monotonic()
+                scanner.mask(text)  # ScanFailed when it takes longer than the bound
+                self.assertLess(time.monotonic() - began, self.BOUND_SECONDS)
+
     def test_a_megabyte_stretch_of_jwt_starts_is_scanned_in_seconds(self):
         # A JWT's first part, and what follows it, were worked out again for every "eyJ" of a stretch: 120 KB of
         # them took 12 seconds, whether the rest failed, named no service role or overlapped a private key.

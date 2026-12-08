@@ -15,12 +15,29 @@ def _jwt(role):
     return f'{enc({"alg": "HS256", "typ": "JWT"})}.{enc({"iss": "supabase", "role": role})}.{"s" * 43}'
 
 
-class RustSecretsParityTests(unittest.TestCase):
-    """`rust/maz-secrets` against Python `secrets_scan.Scanner` on inputs both handle alike.
+def _payload_jwt(payload):
+    enc = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b'=').decode()  # noqa: E731
+    return f'{enc(b"{}")}.{enc(payload)}.{"s" * 43}'
 
-    The two are NOT on par in general (#109): each misses secrets the other masks, so a run never picks the Rust
-    scanner on its own (test_secrets.TheRunMasksWithTheBuiltInScanner). Their rule versions differ for that
-    reason, and these tests only pin what is shared."""
+
+# A JWT is typed by json.loads of its payload (_jwt_type): what Python's json takes, refuses, and how it reads keys
+JWT_EDGE_CASES = [_payload_jwt(p) for p in (
+    b'{"role":"service_role"}', b'{"role":"anon","role":"service_role"}', b'{"role":"service_role","role":"anon"}',
+    b'{"r\\u006fle":"service\\u005frole"}', b'{"role":"service_role"} x', b'{"role":"service_role",}',
+    b'{"a":NaN,"role":"service_role"}', b'{"a":-Infinity,"role":"service_role"}', b'{"a":01,"role":"service_role"}',
+    b'{"a":' + b'9' * 4301 + b',"role":"service_role"}', b'{"a":' + b'9' * 4300 + b',"role":"service_role"}',
+    b'{"a":"\x01","role":"service_role"}', b'{"a":"\\ud83d","role":"service_role"}', b'{"a":"\xed\xa0\x80","role":"service_role"}',
+    b'{"a":"\xc0\x80","role":"service_role"}', b'{"role":"service_role"}\x0b', b'{"a":1e,"role":"service_role"}',
+    b'{"role":"service_role", "a": {"role": "anon"}}')] + [_payload_jwt(b'{"role":"service_role"}') + 'x']
+
+
+class RustSecretsParityTests(unittest.TestCase):
+    """`rust/maz-secrets` against Python `secrets_scan.Scanner` (CODING_STANDARDS rule 16).
+
+    v2 of the Rust rules follows the Python ones rule by rule; these tests hold the two to the same hits and the
+    same masked text on a fixed corpus and on text put together from the pieces of the rules with fixed seeds. They
+    show agreement on these inputs, not on every input. A run still never picks the Rust scanner on its own
+    (test_secrets.TheRunMasksWithTheBuiltInScanner), and the two keep their own rule versions."""
 
     def setUp(self):
         if rust_bridge.find_binary('maz-secrets') is None:
@@ -53,6 +70,35 @@ class RustSecretsParityTests(unittest.TestCase):
         self.assertNotEqual(rust_bridge.RustScanner.rule_version, secrets_scan.RULE_VERSION)
         # Re-scanning masked text returns empty
         self.assertEqual(self.rs.scan(rs_masked), [])
+
+    def both(self, texts):
+        """(text, python mask, rust mask) for each text, through one call of the binary."""
+        return [(t, self.py.mask(t), r) for t, r in zip(texts, self.rs.mask_batch(texts))]
+
+    def assert_same(self, texts):
+        for text, (pm, ph), (rm, rh) in self.both(texts):
+            if (pm, [(h['type'], h['line'], h['fingerprint']) for h in ph]) != \
+                    (rm, [(h['type'], h['line'], h['fingerprint']) for h in rh]):
+                self.fail(f'the scanners differ on {text[:200]!r}')
+
+    def test_the_same_hits_on_text_put_together_from_the_pieces_of_the_rules(self):
+        # the pieces include the characters IGNORECASE folds (İ ı ſ K), Python's whitespace beyond ASCII, and JWTs
+        # whose payloads are the JSON json.loads takes and refuses
+        import random
+        from toolkit.tests.test_secrets import FRAGMENTS
+        pool = list(FRAGMENTS) + JWT_EDGE_CASES
+        texts = []
+        for seed in range(1500):
+            rng = random.Random(seed)
+            texts.append(''.join(rng.choice(pool) + rng.choice(['', ' ', '\u0085', '\u2028', '\x1c', '\u212a'])
+                                 for _ in range(rng.randrange(1, 40))))
+        self.assert_same(texts)
+
+    def test_the_inputs_v1_missed_are_masked_alike(self):
+        # #109 and the review of 2026-12-07: what the Python scanner masks and maz-secrets v1 did not
+        self.assert_same(['\u017fecret_x: \'abcdefghijklmn\'', '_postgres://user:hunter2pass@db\'', 'sk-proj-' + 'a' * 16,
+                          '-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END nothing\n-----BEGIN RSA PRIVATE KEY-----',
+                          'PASSWORD = \'abcdefghijklmnop\u3000', 'API_KEY=\u2028"abcdefghijklmnop"', *JWT_EDGE_CASES])
 
     def test_rust_scanner_plugs_into_model_review(self):
         inv = sample_inventory()
@@ -133,7 +179,7 @@ class WiredPipelineGovernanceTests(unittest.TestCase):
             'permissive': True, 'command': 'select', 'roles': ['authenticated'],
             'using': 'X' * 3000, 'with_check': None,
             'source': {'file': 'supabase/migrations/20261031000002_document_policies.sql', 'line': 1},
-            'method': 'sql-rls-v1', 'supported_version': 'postgresql-17',
+            'method': 'sql-rls-v2', 'supported_version': 'postgresql-17',
         })
         adapter = adapters.Replay({DOCUMENTS: blocks(output())})
         items = model_review.applicable(model_review.bundle(adapter)['checklist'], {'kind': 'database'})
@@ -171,7 +217,7 @@ class WiredPipelineGovernanceTests(unittest.TestCase):
                 'permissive': True, 'command': 'select', 'roles': ['authenticated'],
                 'using': 'Y' * 800, 'with_check': None,
                 'source': {'file': 'supabase/migrations/20261031000002_document_policies.sql', 'line': 1},
-                'method': 'sql-rls-v1', 'supported_version': 'postgresql-17',
+                'method': 'sql-rls-v2', 'supported_version': 'postgresql-17',
             })
         from toolkit.tests.test_model_review_path import CANDIDATE
         adapter = adapters.Replay({DOCUMENTS: blocks(output([CANDIDATE]))})

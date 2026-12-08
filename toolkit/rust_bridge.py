@@ -30,10 +30,12 @@ def find_binary(name):
 class RustScanner:
     """Secret scanner backed by `rust/maz-secrets` (zero unsafe, hard OS timeout).
 
-    Not a drop-in for secrets_scan.Scanner: its rules differ (#109), so a run never picks it on its own. It is used
-    only when a caller hands it to scan.run() or model_review.review() explicitly, and it reports its own rule
-    version, never the Python one, so a report says which scanner masked it."""
-    rule_version = 'maz-secrets-rules-v1'
+    Its rules are those of secrets_scan.Scanner, rule by rule (v2; v1 missed what the Python one masks, #109), and
+    a differential test holds the two to the same hits (test_rust_components). A run still never picks it on its
+    own: the other conditions of 〈定義：機密掃描與遮罩〉 for using it are not met. It is used only when a caller hands it
+    to scan.run() or model_review.review() explicitly, and it reports its own rule version, never the Python one,
+    so a report says which scanner masked it."""
+    rule_version = 'maz-secrets-rules-v2'
 
     def __init__(self, salt, *, binary=None, timeout=None):
         self._salt = salt if isinstance(salt, bytes) else str(salt).encode('utf-8')
