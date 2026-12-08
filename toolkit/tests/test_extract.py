@@ -1,5 +1,5 @@
 """Deterministic extraction of tables, row level security and policies from SQL migrations (〈定義：擷取結果〉,
-TK-ARC-004, rule sql-rls-v1), tested through toolkit.extract.extract_facts(files).
+TK-ARC-004, rule sql-rls-v2), tested through toolkit.extract.extract_facts(files).
 
 Fast tests only. Expected values are written from the samples and the definition, not derived from the code.
 `files` maps a project-relative path to its text, as a snapshot does for the docs checks.
@@ -272,7 +272,7 @@ class OnlyExtractionMakesACodeFact(unittest.TestCase):
 
     POLICY = {'kind': 'policy', 'name': 'p', 'table': 'public.t', 'permissive': True, 'command': 'select',
               'roles': ['anon'], 'using': 'true', 'with_check': None, 'source': {'file': M, 'line': 3},
-              'method': 'sql-rls-v1', 'supported_version': 'postgresql-17'}
+              'method': 'sql-rls-v2', 'supported_version': 'postgresql-17'}
 
     def test_every_fact_extracted_from_the_samples_is_a_code_fact(self):
         for version in SAMPLE_VERSIONS:
@@ -281,7 +281,7 @@ class OnlyExtractionMakesACodeFact(unittest.TestCase):
                     self.assertEqual(extract.codefact_problems(fact), [], fact)
 
     def test_a_method_that_is_not_a_registered_extraction_rule_is_refused(self):
-        for method in ('model:claude', 'inferred', 'observation', 'sql-rls-v2', None):
+        for method in ('model:claude', 'inferred', 'observation', 'sql-rls-v1', 'sql-rls-v3', None):
             with self.subTest(method=method):
                 self.assertEqual(extract.codefact_problems({**self.POLICY, 'method': method}),
                                  [f'method {method!r} is not a registered extraction rule'])
@@ -294,7 +294,7 @@ class OnlyExtractionMakesACodeFact(unittest.TestCase):
 
     def test_a_kind_extraction_does_not_produce_is_refused(self):
         self.assertEqual(extract.codefact_problems({**self.POLICY, 'kind': 'threat'}),
-                         ["kind 'threat' is not extracted by sql-rls-v1"])
+                         ["kind 'threat' is not extracted by sql-rls-v2"])
 
     def test_a_fact_without_a_source_location_is_refused(self):
         for source in (None, {}, {'file': M}, {'file': '', 'line': 3}, {'file': M, 'line': 'three'},
@@ -308,9 +308,9 @@ class OnlyExtractionMakesACodeFact(unittest.TestCase):
     def test_unhashable_kinds_missing_or_mistyped_fields_and_non_list_facts_are_refused(self):
         self.assertEqual(extract.codefact_problems('not-an-object'), ['CodeFact must be an object'])
         self.assertEqual(extract.codefact_problems({**self.POLICY, 'kind': ['policy']}),
-                         ["kind ['policy'] is not extracted by sql-rls-v1"])
+                         ["kind ['policy'] is not extracted by sql-rls-v2"])
         rls = {'kind': 'rls', 'table': 'public.t', 'enabled': True, 'source': {'file': M, 'line': 1},
-               'method': 'sql-rls-v1', 'supported_version': 'postgresql-17'}
+               'method': 'sql-rls-v2', 'supported_version': 'postgresql-17'}
         self.assertTrue(extract.codefact_problems({**rls, 'enabled': 1}))
         for change in ({'roles': []}, {'roles': ['']}, {'using': 7}, {'with_check': False}):
             with self.subTest(change=change):

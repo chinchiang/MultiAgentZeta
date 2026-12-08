@@ -195,7 +195,30 @@ class TheTwoExtractorsAgree(unittest.TestCase):
                              "租戶 schemapublic.t"])
         self.assertEqual((rust['facts'], rust['unresolved']), (python['facts'], python['unresolved']))
         self.assertEqual(rust['facts'], [])  # text inside a string turns no row level security on
-        self.assertIn('do block runs SQL that is not read', [u['reason'] for u in rust['unresolved']])
+        # '$' is an identifier character in PostgreSQL: DO$$ is one identifier, no do block, and the second $$
+        # opens a quote that is never closed; the file is unresolved either way
+        self.assertEqual([u['reason'] for u in rust['unresolved']], ['string, comment or $-quote is never closed'])
+
+    def test_the_character_classes_are_postgresql_s_not_a_unicode_table(self):
+        # 〈定義：擷取結果〉 字元類別: the same in both, whatever Unicode version each ships with
+        texts = ['create policy \u0130x on public.t for select using (true);',  # İx keeps its İ
+                 'create table public.\u212aelvin (id int);', 'create table public.\u017fecrets (id int);',
+                 'create table public.t\u0131 (i int);', 'create table \u79df\u6236.\u8868 (i int);',
+                 'alter\u00a0table public.t enable row level security;',  # no space: one identifier
+                 'create\u3000table public.u (i int);', 'create table public.v\u00b2 (i int);',
+                 'create table public.\U00031350 (i int);',  # CJK extension H
+                 'CREATE POLICY P ON Public.T USING (true);', 'create policy p on public.t$x using (true);',
+                 'create table public.w (i int);\x1c', 'create table\x0bpublic.y (i int);']
+        python, rust = both(texts)
+        self.assertEqual((rust['facts'], rust['unresolved']), (python['facts'], python['unresolved']))
+        names = {f['source']['file']: (f.get('name'), f.get('table')) for f in python['facts']}
+        self.assertEqual(names['supabase/migrations/00000.sql'], ('\u0130x', 'public.t'))
+        self.assertEqual(names['supabase/migrations/00001.sql'], ('public.\u212aelvin', None))
+        self.assertEqual(names['supabase/migrations/00009.sql'], ('p', 'public.t'))
+        self.assertEqual(names['supabase/migrations/00010.sql'], ('p', 'public.t$x'))
+        self.assertEqual(names['supabase/migrations/00012.sql'], ('public.y', None))  # a vertical tab is space
+        self.assertNotIn('supabase/migrations/00005.sql', names)
+        self.assertNotIn('supabase/migrations/00006.sql', names)
 
     def test_on_sql_put_together_from_fragments(self):
         for seed in (1, 2, 3):

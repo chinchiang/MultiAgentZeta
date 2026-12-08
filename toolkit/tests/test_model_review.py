@@ -115,7 +115,7 @@ class SliceOfADatabaseTask(unittest.TestCase):
 
     def test_it_names_the_rule_and_version_it_was_assembled_with(self):
         s = self.slice_of(sample_inventory(), 'public.documents')
-        self.assertEqual((s['rule'], s['supported_version']), ('sql-rls-v1', 'postgresql-17'))
+        self.assertEqual((s['rule'], s['supported_version']), ('sql-rls-v2', 'postgresql-17'))
 
     def test_unresolved_content_of_any_migration_including_files_without_facts_is_disclosed_in_it(self):
         files = {
@@ -198,7 +198,7 @@ class SliceGuards(unittest.TestCase):
             ('not a dict', 'CodeFact must be an object'),
             ({**valid_fact, 'method': 'model:claude'}, "method 'model:claude' is not a registered extraction rule"),
             ({**valid_fact, 'confidence': 0.9}, "field 'confidence' is not part of an extracted"),
-            ({'kind': 'threat', 'source': {'file': M, 'line': 1}, 'method': 'sql-rls-v1',
+            ({'kind': 'threat', 'source': {'file': M, 'line': 1}, 'method': 'sql-rls-v2',
               'supported_version': 'postgresql-17'}, "kind 'threat' is not extracted"),
             ({**valid_fact, 'source': None}, 'source needs a file and an integer line'),
             ({**valid_fact, 'source': {'file': M, 'line': 0}}, 'source needs a file and an integer line'),

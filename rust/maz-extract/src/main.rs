@@ -16,33 +16,30 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
-const RULE: &str = "sql-rls-v1";
+const RULE: &str = "sql-rls-v2";
 const SUPPORTED_VERSION: &str = "postgresql-17";
 const NO_SCHEMA: &str = "table name has no schema";
 const UNTRACKED: &str = "statement changes a table or policy that is not tracked";
 const NOT_UNDERSTOOD: &str = "policy statement not understood";
 
-// --- character classes, as Python's re and str have them --------------------------------------------------------
+// --- character classes: PostgreSQL's lexer, as toolkit/extract.py has them (〈定義：擷取結果〉 字元類別) -----------
+// No Unicode table: whitespace is ASCII, and every character beyond ASCII is an identifier character. The two
+// extractors agree whatever Unicode version Rust or Python ships with.
 
-/// Python `\s` and str.isspace(): Unicode white space, and the four ASCII separators 0x1c..0x1f.
+/// Whitespace as PostgreSQL reads it: space, tab, newline, carriage return, form feed, vertical tab.
 fn is_space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}' | '\u{b}')
 }
 
-/// Python `\w` and str.isalnum() plus '_'.
+/// A character of an identifier as PostgreSQL reads one: an ASCII letter or digit, '_', '$', or any character
+/// beyond ASCII. A keyword ends, and starts, where the characters next to it are none of these.
 fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    c.is_ascii_alphanumeric() || c == '_' || c == '$' || !c.is_ascii()
 }
 
-/// The ASCII letter a character matches under Python's re.IGNORECASE, or the character itself: besides the two
-/// cases of a letter, U+017F matches 's', U+212A matches 'k', U+0130 and U+0131 match 'i'.
+/// Keywords are matched with ASCII letters in either case and nothing else.
 fn folded(c: char) -> char {
-    match c {
-        '\u{17f}' => 's',
-        '\u{212a}' => 'k',
-        '\u{130}' | '\u{131}' => 'i',
-        _ => c.to_ascii_lowercase(),
-    }
+    c.to_ascii_lowercase()
 }
 
 fn trim(t: &[char]) -> &[char] {
@@ -98,10 +95,10 @@ fn words(t: &[char], i: usize, list: &[&str]) -> Option<usize> {
     Some(j)
 }
 
-/// A letter of `[A-Za-z]`. Inside a pattern compiled with re.IGNORECASE the class also takes the four characters
-/// that fold to an ASCII letter (see `folded`); `_QUALIFIED` and `_ROLE` are compiled without it.
-fn letter(c: char, ignore_case: bool) -> bool {
-    c.is_ascii_alphabetic() || (ignore_case && folded(c).is_ascii_alphabetic() && !c.is_ascii())
+/// A character an unquoted identifier may start with, besides '_': an ASCII letter or any character beyond ASCII.
+/// The same with and without IGNORECASE, which no longer reaches beyond ASCII.
+fn letter(c: char, _ignore_case: bool) -> bool {
+    c.is_ascii_alphabetic() || !c.is_ascii()
 }
 
 /// `_IDENT` as the case-sensitive patterns read it.
@@ -114,7 +111,8 @@ fn ident_ci(t: &[char], i: usize) -> Option<usize> {
     ident_as(t, i, true)
 }
 
-/// `_IDENT`: a quoted identifier (a doubled quote inside is a quote) or `[A-Za-z_][A-Za-z0-9_$]*`.
+/// `_IDENT`: a quoted identifier (a doubled quote inside is a quote) or an unquoted one: a letter, '_' or a
+/// character beyond ASCII, then any of those, digits and '$'.
 fn ident_as(t: &[char], i: usize, ignore_case: bool) -> Option<usize> {
     if i >= t.len() { return None; }
     if t[i] == '"' {
@@ -155,7 +153,7 @@ fn unquote(id: &[char]) -> String {
     if id.first() == Some(&'"') {
         text_of(&id[1..id.len() - 1]).replace("\"\"", "\"")
     } else {
-        text_of(id).to_lowercase()
+        text_of(id).to_ascii_lowercase()  // PostgreSQL folds the ASCII letters of an unquoted name only
     }
 }
 
@@ -175,7 +173,7 @@ fn qualified(name: &[char]) -> Option<String> {
 
 fn is_e_quote(t: &[char], i: usize) -> bool {
     t[i] == '\'' && i > 0 && matches!(t[i - 1], 'e' | 'E')
-        && !(i > 1 && (t[i - 2].is_alphanumeric() || matches!(t[i - 2], '_' | '$')))
+        && !(i > 1 && is_word(t[i - 2]))
 }
 
 enum Quoted {
@@ -203,11 +201,11 @@ fn quoted_end(t: &[char], i: usize) -> Quoted {
         }
         return Quoted::Open;
     }
-    if c == '$' && !(i > 0 && (t[i - 1].is_alphanumeric() || matches!(t[i - 1], '_' | '$'))) {
+    if c == '$' && !(i > 0 && is_word(t[i - 1])) {
         let mut j = i + 1;
-        if j < t.len() && (t[j].is_ascii_alphabetic() || t[j] == '_') {
+        if j < t.len() && (t[j].is_ascii_alphabetic() || t[j] == '_' || !t[j].is_ascii()) {
             j += 1;
-            while j < t.len() && (t[j].is_ascii_alphanumeric() || t[j] == '_') { j += 1; }
+            while j < t.len() && (t[j].is_ascii_alphanumeric() || t[j] == '_' || !t[j].is_ascii()) { j += 1; }
         }
         if j < t.len() && t[j] == '$' {
             let tag = &t[i..=j];
@@ -498,7 +496,7 @@ fn policy(t: &[char], name: &[char], table: String, after: usize) -> Option<Fact
     let name = if name.first() == Some(&'"') {
         text_of(&name[1..name.len() - 1]).replace("\"\"", "\"")
     } else {
-        text_of(name).to_lowercase()
+        text_of(name).to_ascii_lowercase()
     };
     Some(Fact::Policy { name, table, permissive, command: command.to_string(), roles,
                         using: inside(using), with_check: inside(check) })
@@ -785,13 +783,12 @@ mod tests {
     }
 
     #[test]
-    fn a_do_block_needs_no_space_before_its_body() {
-        // "$$" right after a word character opens no $-quote, so the statement ends at the first ';' and the
-        // second "$$" opens one that is never closed: both are unresolved, as in extract.py
+    fn a_dollar_right_after_a_word_is_part_of_it() {
+        // '$' is an identifier character in PostgreSQL: DO$$ is one identifier and no do block, and the second
+        // "$$" opens a $-quote that is never closed, as in extract.py
         let (_, unresolved) = scan_text("m.sql", "DO$$ begin null; end $$;");
-        assert_eq!(unresolved.len(), 2);
-        assert!(unresolved[0].contains("do block runs SQL that is not read"));
-        assert!(unresolved[1].contains("never closed"));
+        assert_eq!(unresolved.len(), 1);
+        assert!(unresolved[0].contains("never closed"));
     }
 
     #[test]

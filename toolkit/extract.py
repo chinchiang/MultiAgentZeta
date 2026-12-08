@@ -6,23 +6,50 @@ result, sorted by file and line. `files` maps a project-relative path to the fil
 import re
 from pathlib import Path
 
-RULE = 'sql-rls-v1'  # the extraction rule and its version (〈定義：擷取結果〉)
+RULE = 'sql-rls-v2'  # the extraction rule and its version (〈定義：擷取結果〉); v2: PostgreSQL's character classes
 SUPPORTED_VERSION = 'postgresql-17'  # the PostgreSQL major version the rule is written for; the support matrix's database image
 MIGRATIONS = re.compile(r'(?:^|/)supabase/migrations/[^/]+\.sql$')
 
-_IDENT = r'(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)'
-_QUALIFIED = re.compile(rf'({_IDENT})\s*\.\s*({_IDENT})')
-_CREATE_TABLE = re.compile(rf'create\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?({_IDENT}(?:\s*\.\s*{_IDENT})?)',
-                           re.I)
+# 〈定義：擷取結果〉 字元類別: PostgreSQL's lexer, not a Unicode table. Whitespace is space, tab, newline, carriage
+# return, form feed and vertical tab; an identifier is made of ASCII letters, digits, '_' and '$' and of every
+# character beyond ASCII, and starts with a letter, '_' or such a character; keywords are matched with ASCII
+# letters in either case, and an unquoted name is folded to lower case in its ASCII letters only. Every pattern
+# is compiled with re.ASCII, so that \s and IGNORECASE mean that and nothing of Unicode (where ſ, K and İ would
+# count as s, k and i); a word boundary is the end or start of an identifier as PostgreSQL reads one. Python and
+# Rust need no shared Unicode table to agree (rust/maz-extract has the same classes).
+SPACE = ' \t\n\r\f\v'
+_BEYOND_ASCII = '\u0080-\U0010ffff'
+_WORD = rf'[A-Za-z0-9_$${_BEYOND_ASCII}]'
+_END, _START = rf'(?!{_WORD})', rf'(?<!{_WORD})'
 
 
-_DOLLAR = re.compile(r'\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$')
+def _re(pattern, flags=0):
+    return re.compile(pattern, flags | re.ASCII)
+
+
+def _is_word(c):
+    """Whether c can be part of an identifier, as PostgreSQL reads one."""
+    return not c.isascii() or c.isalnum() or c in '_$'
+
+
+def _ascii_lower(name):
+    """An unquoted name as PostgreSQL folds it: its ASCII letters to lower case, nothing else changed."""
+    return ''.join(chr(ord(c) + 32) if 'A' <= c <= 'Z' else c for c in name)
+
+
+_IDENT = rf'(?:"(?:[^"]|"")+"|[A-Za-z_{_BEYOND_ASCII}][A-Za-z0-9_$${_BEYOND_ASCII}]*)'
+_QUALIFIED = _re(rf'({_IDENT})\s*\.\s*({_IDENT})')
+_CREATE_TABLE = _re(rf'create\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?({_IDENT}(?:\s*\.\s*{_IDENT})?)',
+                    re.I)
+
+
+_DOLLAR = _re(rf'\$(?:[A-Za-z_{_BEYOND_ASCII}][A-Za-z0-9_{_BEYOND_ASCII}]*)?\$')
 
 
 def _is_e_quote(text, i):
     """Whether single quote at i starts a PostgreSQL E'...' escaped string (the E not ending a longer word)."""
     return (text[i] == "'" and i > 0 and text[i - 1] in 'eE'
-            and not (i > 1 and (text[i - 2].isalnum() or text[i - 2] in '_$')))
+            and not (i > 1 and _is_word(text[i - 2])))
 
 
 def _quoted_end(text, i):
@@ -42,7 +69,7 @@ def _quoted_end(text, i):
             else:
                 end += 1
         return -1
-    if c == '$' and not (i and (text[i - 1].isalnum() or text[i - 1] in '_$')) and (m := _DOLLAR.match(text, i)):
+    if c == '$' and not (i and _is_word(text[i - 1])) and (m := _DOLLAR.match(text, i)):
         tag = m.group(0)
         end = text.find(tag, i + len(tag))
         return -1 if end < 0 else end + len(tag)
@@ -83,24 +110,24 @@ def _statements(text):
             seg = text[i:q_end]
         elif c == ';':
             if start is not None:
-                out.append((start, ''.join(buf).strip()))
+                out.append((start, ''.join(buf).strip(SPACE)))
             buf, start = [], None
             i += 1
             continue
         else:
             seg = c
-        if start is None and not seg.isspace():
+        if start is None and seg.strip(SPACE):
             start = line
         if start is not None:
             buf.append(seg)
         line += seg.count('\n')
         i += len(seg)
-    if start is not None and ''.join(buf).strip():
-        out.append((start, ''.join(buf).strip()))
+    if start is not None and ''.join(buf).strip(SPACE):
+        out.append((start, ''.join(buf).strip(SPACE)))
     return out, None
 
 
-_CREATE_POLICY = re.compile(rf'create\s+policy\s+({_IDENT})\s+on\s+({_IDENT}(?:\s*\.\s*{_IDENT})?)', re.I)
+_CREATE_POLICY = _re(rf'create\s+policy\s+({_IDENT})\s+on\s+({_IDENT}(?:\s*\.\s*{_IDENT})?)', re.I)
 
 
 def _masked(text):
@@ -138,17 +165,18 @@ def _masked(text):
 def _split_top_commas(text, masked):
     """Slices of `text` separated by top-level commas (commas still present in `masked`)."""
     parts, start = [], 0
-    for m in re.finditer(',', masked):
+    for m in _COMMA.finditer(masked):
         parts.append(text[start:m.start()])
         start = m.end()
     parts.append(text[start:])
     return parts
 
 
-_ROLE = re.compile(rf'{_IDENT}$')
-_POLICY_TAIL = re.compile(
-    r'\s*(?:as\s+(permissive|restrictive)\b\s*)?'
-    r'(?:for\s+(all|select|insert|update|delete)\b\s*)?'
+_COMMA = _re(',')
+_ROLE = _re(rf'{_IDENT}$')
+_POLICY_TAIL = _re(
+    rf'\s*(?:as\s+(permissive|restrictive){_END}\s*)?'
+    rf'(?:for\s+(all|select|insert|update|delete){_END}\s*)?'
     r'(?:to\s+(.+?)\s*)?'
     r'(?:using\s*(\(\s*\))\s*)?'
     r'(?:with\s+check\s*(\(\s*\))\s*)?$',
@@ -167,15 +195,15 @@ def _policy(m, statement):
     if not clauses:
         return None
     if clauses.group(3) is not None:
-        raw_roles = [r.strip() for r in _split_top_commas(rest[clauses.start(3):clauses.end(3)],
+        raw_roles = [r.strip(SPACE) for r in _split_top_commas(rest[clauses.start(3):clauses.end(3)],
                                                           masked[clauses.start(3):clauses.end(3)])]
         if not raw_roles or not all(_ROLE.fullmatch(r) for r in raw_roles):
             return None
         roles = [_unquote(r) for r in raw_roles]
     else:
         roles = ['public']
-    using = rest[clauses.start(4) + 1:clauses.end(4) - 1].strip() if clauses.group(4) else None
-    with_check = rest[clauses.start(5) + 1:clauses.end(5) - 1].strip() if clauses.group(5) else None
+    using = rest[clauses.start(4) + 1:clauses.end(4) - 1].strip(SPACE) if clauses.group(4) else None
+    with_check = rest[clauses.start(5) + 1:clauses.end(5) - 1].strip(SPACE) if clauses.group(5) else None
     return {'kind': 'policy', 'name': _unquote_name(m.group(1)), 'table': _qualified(m.group(2)),
             'permissive': (clauses.group(1) or 'permissive').lower() == 'permissive',
             'command': (clauses.group(2) or 'all').lower(), 'roles': roles,
@@ -183,39 +211,43 @@ def _policy(m, statement):
 
 
 def _unquote_name(ident):
-    """A policy name keeps its case: an unquoted name is folded to lower case by PostgreSQL."""
-    return ident[1:-1].replace('""', '"') if ident.startswith('"') else ident.lower()
+    """A policy name keeps its case: an unquoted name is folded to lower case by PostgreSQL (ASCII letters)."""
+    return ident[1:-1].replace('""', '"') if ident.startswith('"') else _ascii_lower(ident)
 
 
 def _unquote(ident):
-    return ident[1:-1].replace('""', '"') if ident.startswith('"') else ident.lower()
+    return ident[1:-1].replace('""', '"') if ident.startswith('"') else _ascii_lower(ident)
 
 
 def _qualified(name):
-    m = _QUALIFIED.fullmatch(name.strip())
+    m = _QUALIFIED.fullmatch(name.strip(SPACE))
     return f'{_unquote(m.group(1))}.{_unquote(m.group(2))}' if m else None
 
 
 _NO_SCHEMA = 'table name has no schema'
 _UNTRACKED = 'statement changes a table or policy that is not tracked'
-_ALTER_TABLE = re.compile(
+_ALTER_TABLE = _re(
     rf'alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?({_IDENT}(?:\s*\.\s*{_IDENT})?)(?:\s*\*)?\s+(.*)$',
     re.I | re.S,
 )
-_ENABLE_OR_DISABLE_RLS = re.compile(r'(enable|disable)\s+row\s+level\s+security$', re.I)
-_CHANGES_UNTRACKED = re.compile(r'(?:(?:no\s+)?force\s+row\s+level\s+security|rename\b|set\s+schema\b)', re.I)
-_FUNCTION = re.compile(r'create\s+(?:or\s+replace\s+)?(?:function|procedure)\b', re.I)
-_MAY_CHANGE = re.compile(r'create\s+table|create\s+policy|row\s+level\s+security', re.I)
-_DROPS_OR_ALTERS = re.compile(r'(?:drop\s+(?:table|policy|schema)\b|alter\s+(?:policy|schema)\b)', re.I)
+_ENABLE_OR_DISABLE_RLS = _re(r'(enable|disable)\s+row\s+level\s+security$', re.I)
+_CHANGES_UNTRACKED = _re(rf'(?:(?:no\s+)?force\s+row\s+level\s+security|rename{_END}|set\s+schema{_END})', re.I)
+_MENTIONS_RLS = _re(rf'{_START}row\s+level\s+security{_END}', re.I)
+_FUNCTION = _re(rf'create\s+(?:or\s+replace\s+)?(?:function|procedure){_END}', re.I)
+_MAY_CHANGE = _re(r'create\s+table|create\s+policy|row\s+level\s+security', re.I)
+_DROPS_OR_ALTERS = _re(rf'(?:drop\s+(?:table|policy|schema){_END}|alter\s+(?:policy|schema){_END})', re.I)
+_DO = _re(rf'do{_END}', re.I)
+_POLICY_START = _re(rf'create\s+policy{_END}', re.I)
+_ALTER_START = _re(rf'alter\s+table{_END}', re.I)
 
 
 def _alter_table(m):
     """(facts, reason) of an ALTER TABLE statement, split by top-level commas (〈定義：擷取結果〉, TK-ARC-004)."""
-    body = m.group(2).strip()
+    body = m.group(2).strip(SPACE)
     masked, balanced = _masked(body)
     if not balanced:
         return [], _UNTRACKED
-    actions = [a.strip() for a in _split_top_commas(masked, masked)]
+    actions = [a.strip(SPACE) for a in _split_top_commas(masked, masked)]
     if any(not a for a in actions):
         return [], _UNTRACKED
     rls_states = []
@@ -223,7 +255,7 @@ def _alter_table(m):
         rls = _ENABLE_OR_DISABLE_RLS.fullmatch(action)
         if rls:
             rls_states.append(rls.group(1).lower() == 'enable')
-        elif _CHANGES_UNTRACKED.match(action) or re.search(r'\brow\s+level\s+security\b', action, re.I):
+        elif _CHANGES_UNTRACKED.match(action) or _MENTIONS_RLS.search(action):
             return [], _UNTRACKED
     if not rls_states:
         return [], None
@@ -236,7 +268,7 @@ def _alter_table(m):
 def _read(statement):
     """(facts, reason) for one statement; ([], None) for a statement that does not touch tables, row level
     security or policies."""
-    if re.match(r'do\b', statement, re.I):
+    if _DO.match(statement):
         return [], 'do block runs SQL that is not read'
     if _FUNCTION.match(statement):  # the body is not read; it matters only if it may change tables or policies
         return [], ('function or procedure body may change tables or policies and is not read'
@@ -247,7 +279,7 @@ def _read(statement):
     if m:
         table = _qualified(m.group(1))
         return ([{'kind': 'table', 'name': table}], None) if table else ([], _NO_SCHEMA)
-    if re.match(r'create\s+policy\b', statement, re.I):
+    if _POLICY_START.match(statement):
         m = _CREATE_POLICY.match(statement)
         if not m:
             return [], 'policy statement not understood'
@@ -255,7 +287,7 @@ def _read(statement):
             return [], _NO_SCHEMA
         policy = _policy(m, statement)
         return ([policy], None) if policy else ([], 'policy statement not understood')
-    if re.match(r'alter\s+table\b', statement, re.I):
+    if _ALTER_START.match(statement):
         m = _ALTER_TABLE.match(statement)
         return _alter_table(m) if m else ([], _UNTRACKED)
     return [], None

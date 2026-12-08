@@ -161,7 +161,7 @@
       }
     ],
     "inventory": {
-      "rule": "sql-rls-v1",
+      "rule": "sql-rls-v2",
       "supported_version": "postgresql-17",
       "loaded": [
         "supabase-rls"

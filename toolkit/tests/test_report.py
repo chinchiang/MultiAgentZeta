@@ -1731,8 +1731,8 @@ class RenderCoverage(unittest.TestCase):
 
     def test_a_complete_run_shows_counts_rates_and_the_claim(self):
         text = self.section(valid_report())
-        for line in ('- 盤點來源：sql-rls-v1 extraction of supabase/migrations/*.sql',
-                     '- 盤點完整性：完整；宣告範圍：整個範圍；擷取規則 sql-rls-v1、支援版本 postgresql-17',
+        for line in ('- 盤點來源：sql-rls-v2 extraction of supabase/migrations/*.sql',
+                     '- 盤點完整性：完整；宣告範圍：整個範圍；擷取規則 sql-rls-v2、支援版本 postgresql-17',
                      '- 分母 4、已執行 3、有效判定 3、受阻 0、錯誤 0、未測 0、取消 0、不支援 1',
                      '- 有效判定率：75.0%；工具支援率：75.0%；必要測試完成率：100.0%',
                      '- 資料表與政策：已盤點 14、已啟用 RLS 5、尚無政策 0、未解析 0、已判定 3'):

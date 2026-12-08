@@ -60,7 +60,9 @@ def groups(record):
 
 
 # What the supply-chain group reports of the repository as it is, written here by hand.
-KNOWN_GAPS = []
+# The extraction rule is sql-rls-v2 since 2026-12-08 (PostgreSQL's character classes): no run has tested it yet,
+# until the CI run of the commit that brings it is recorded
+KNOWN_GAPS = [{'component': 'sql-rls-v2', 'kind': 'rule', 'missing': ['change_record']}]
 # What that comes to: the group, and the exit status of the acceptance of the repository's own set
 SUPPLY_CHAIN, EXIT = ('not_passed', 1) if KNOWN_GAPS else ('passed', 0)
 
@@ -264,8 +266,8 @@ class PinnedComponents(unittest.TestCase):
         self.assertEqual(found['rpds-py']['digest'], 'sha256:bbb, sha256:ccc')
         self.assertEqual(found['actions/checkout'], {'component': 'actions/checkout', 'kind': 'ci_action', 'version': 'v4.4.0',
                                                      'source': 'github.com/actions/checkout', 'digest': 'git:' + '1' * 40})
-        self.assertEqual((found[self.TEMPLATE['policy_template_id']]['kind'], found['sql-rls-v1']['kind']), ('rule', 'rule'))
-        self.assertRegex(found['sql-rls-v1']['digest'], r'^sha256:[0-9a-f]{64}$')
+        self.assertEqual((found[self.TEMPLATE['policy_template_id']]['kind'], found['sql-rls-v2']['kind']), ('rule', 'rule'))
+        self.assertRegex(found['sql-rls-v2']['digest'], r'^sha256:[0-9a-f]{64}$')
 
     def test_an_action_is_listed_however_yaml_writes_its_key(self):
         pinned = '1' * 40
