@@ -367,7 +367,7 @@ class PendingS2VulnerableEnv(unittest.TestCase):
         self.assertEqual(report.validate(self.report), [])
 
     def test_failed_tests_on_the_pending_clause_give_evidence_pending_findings(self):
-        self.assertEqual(set(results(self.report).values()), {'failed'})
+        self.assertEqual(set(results(self.report).values()), {'failed'}, why_not_judged(self.report))
         self.assertEqual([(f['status'], f['requirement_id']) for f in self.report['findings']],
                          [('evidence_pending', OWNER_ITEM)] * 3)
 
@@ -2141,7 +2141,8 @@ class UndeterminableCasesEnv(unittest.TestCase):
         e = self.by_id['READ-session-revoked']
         self.assertEqual((e['evidence'][0]['injection'], e['evidence'][0]['response']['status']), ('applied', 204))
         after = self.by_id['READ-after-the-faults']
-        self.assertEqual((after['result'], after['checks']['identity']), ('passed', True))
+        self.assertEqual((after['result'], after['checks']['identity']), ('passed', True),
+                         why_not_judged(self.report))
 
     def test_the_report_says_it_is_a_self_validation_run(self):
         self.assertIs(self.report['self_validation'], True)
@@ -2211,7 +2212,7 @@ class EachCheckFailingAloneEnv(unittest.TestCase):
 
     def test_3_the_same_sample_refuses_the_other_tenant_without_saying_anything(self):
         rep, record = self.only('leaky-denial', 'READ-other-tenant')
-        self.assertEqual((record['result'], rep['findings']), ('passed', []))
+        self.assertEqual((record['result'], rep['findings']), ('passed', []), why_not_judged(rep))
 
     def test_4_a_403_whose_request_changed_another_row_is_a_failure(self):
         rep, record = self.only('side-effect-on-denial', 'UPDATE-same-tenant')
@@ -2255,11 +2256,12 @@ class FaultsMakeRunsPartialEnv(unittest.TestCase):
         self.assertEqual(rep['status'], 'partial', why_not_judged(rep))
         by_id = {e['test_id']: e for e in rep['execution_records']}
         self.assertEqual(by_id['READ-normal']['result'], 'passed', why_not_judged(rep))
+        self.faulted_run = rep  # for the failure message of the test that called
         return by_id['READ-faulted']
 
     def test_refused_connection(self):
         e = self.run_with({'fault': 'api-unreachable'})
-        self.assertEqual(e['result'], 'error', e.get('error'))
+        self.assertEqual(e['result'], 'error', why_not_judged(self.faulted_run))
         self.assertIn('request failed', e['error'])
 
     def test_observer_query_timeout(self):
@@ -2325,7 +2327,7 @@ class ApiKeyMissingEnv(unittest.TestCase):
 
     def test_cases_with_their_keys_are_judged_as_before(self):
         self.assertEqual((self.by_id['ANON-normal']['result'], self.by_id['OTHER-normal']['result']),
-                         ('passed', 'passed'))
+                         ('passed', 'passed'), why_not_judged(self.report))
 
 
 @needs_env

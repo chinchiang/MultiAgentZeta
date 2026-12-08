@@ -567,7 +567,7 @@ class AcceptanceEnv(unittest.TestCase):
     def why_unmet(self, unmet):
         """Each unmet case with what the record notes of it, then the reasons its run gives, for the CI log."""
         from toolkit.tests.verdicts import why_not_judged
-        cases = [f"{u.get('run')} {u.get('test_id') or u.get('case_id')}: expected {u.get('expected')}, got {u.get('actual')}"
+        cases = [f"{u['run']} {u['test_id']}: expected {u['expected']}, got {u['actual']}"
                  + (f" ({u['note']})" if u.get('note') else '') for u in unmet]
         runs = [f'{run}: {why_not_judged(self.reports[run])}'
                 for run in sorted({u['run'] for u in unmet}) if run in self.reports]

@@ -166,7 +166,8 @@ class ScanFailed(Exception):
 # limit that depends on the Python version and its stack (measured 2026-12-08: 3.12 reads 5,000 levels and fails
 # from 10,000; 3.14 reads 50,000 and fails at 200,000), so past this depth, set by policy, the scan fails rather
 # than judge the token: on every Python, and in maz-secrets alike (CODING_STANDARDS rule 16), a service-role key
-# nested deeper is neither judged nor sent.
+# nested deeper is neither judged nor sent. Where the reading stops at a long integer, both use this Python's
+# sys.get_int_max_str_digits(): rust_bridge hands it to maz-secrets with each request.
 MAX_DEPTH = 900
 TOO_DEEP = f'a JWT payload is nested deeper than the scanner reads ({MAX_DEPTH} levels)'
 JSON_SPACE = ' \t\n\r'

@@ -6,10 +6,19 @@
 //! the three causes are gone and the measured time now grows with the size of the input. That is a
 //! measurement on the shapes tried, not a proof for every input; the caller's timeout still bounds a scan.
 //! Protocol (stdin -> stdout, single JSON object):
-//!   Input:  {"op": "scan" | "mask", "salt_hex": "<hex>", "text": "<string>"}
-//!   Output: {"rule_version": "maz-secrets-rules-v1", "masked": "<string>", "hits": [...]}
+//!   Input:  {"op": "scan" | "mask", "salt_hex": "<hex>", "text": "<string>", "int_max_str_digits": <n>}
+//!           ("mask_batch" takes "texts": [...] instead of "text")
+//!   Output: {"rule_version": "maz-secrets-rules-v2", "masked": "<string>", "hits": [...]}
+//! int_max_str_digits is the caller's sys.get_int_max_str_digits(), 0 for none; without it, Python's default.
 
 use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// How many digits an integer in a JWT payload may have before json.loads refuses it: the limit of the Python
+/// that calls (int_max_str_digits in the request), so the two scanners read the same payloads on any setting.
+/// Set once from the request before anything is scanned; 0 is no limit, as in Python.
+static INT_MAX_STR_DIGITS: AtomicUsize = AtomicUsize::new(DEFAULT_INT_MAX_STR_DIGITS);
+const DEFAULT_INT_MAX_STR_DIGITS: usize = 4300; // sys.int_info.default_max_str_digits
 
 // Its own name, not the Python scanner's: a report must say which one ran (#109). v2 follows the Python rules.
 const RULE_VERSION: &str = "maz-secrets-rules-v2"; // v2: the rules of the Python scanner, rule by rule
@@ -680,8 +689,9 @@ impl PyJson<'_> {
                 }
             }
         }
-        // an integer of more than 4300 digits is refused by int() (sys.int_info.default_max_str_digits)
-        if !float && int_digits > 4300 {
+        // an integer of more digits than the caller's limit is refused by int() (INT_MAX_STR_DIGITS)
+        let limit = INT_MAX_STR_DIGITS.load(Ordering::Relaxed);
+        if !float && limit != 0 && int_digits > limit {
             return None;
         }
         let _ = start;
@@ -911,6 +921,7 @@ fn json_escape(s: &str) -> String {
 
 #[derive(Debug)]
 enum JsonVal {
+    Num(usize),
     Str(String),
     Arr(Vec<String>),
 }
@@ -1037,6 +1048,14 @@ impl<'a> JsonParser<'a> {
             let val = match self.chars[self.pos] {
                 '"' => JsonVal::Str(self.parse_string()?),
                 '[' => JsonVal::Arr(self.parse_string_array()?),
+                c if c.is_ascii_digit() => {
+                    let start = self.pos;
+                    while self.pos < self.chars.len() && self.chars[self.pos].is_ascii_digit() {
+                        self.pos += 1;
+                    }
+                    let digits: String = self.chars[start..self.pos].iter().collect();
+                    JsonVal::Num(digits.parse().map_err(|_| "number out of range".to_string())?)
+                }
                 _ => return Err("unsupported value type".into()),
             };
             fields.push((key, val));
@@ -1092,6 +1111,7 @@ fn main() {
             ("salt_hex", JsonVal::Str(s)) => salt_hex = Some(s),
             ("text", JsonVal::Str(s)) => text = Some(s),
             ("texts", JsonVal::Arr(a)) => texts = Some(a),
+            ("int_max_str_digits", JsonVal::Num(n)) => INT_MAX_STR_DIGITS.store(n, Ordering::Relaxed),
             _ => {}
         }
     }
@@ -1169,6 +1189,13 @@ mod tests {
         let payload = format!("{{\"role\":\"service_role\",\"x\":{}{}}}", "[".repeat(depth), "]".repeat(depth));
         format!("{}.{}.{}", b64url_encode(br#"{"alg":"HS256","typ":"JWT"}"#), b64url_encode(payload.as_bytes()),
                 "sig".repeat(10))
+    }
+
+    #[test]
+    fn the_top_level_object_takes_a_digit_limit() {
+        let fields = JsonParser::new(r#"{"op": "scan", "int_max_str_digits": 10000}"#).parse_top_object().unwrap();
+        assert!(matches!(fields[1], (ref k, JsonVal::Num(10000)) if k == "int_max_str_digits"));
+        assert!(JsonParser::new(r#"{"int_max_str_digits": -1}"#).parse_top_object().is_err());
     }
 
     #[test]

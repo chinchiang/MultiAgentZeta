@@ -1,5 +1,6 @@
 """Cross-language parity and integration tests for Rust components (ADR-0002, ADR-0003)."""
 import json
+import sys
 import unittest
 from pathlib import Path
 
@@ -35,25 +36,6 @@ class JwtEdgeCasesReachThePayload(unittest.TestCase):
         # in (18). Not: a trailing x or comma inside the payload (4, 5), 01 (8), a raw control character (11), an
         # overlong UTF-8 form (14), \x0b after the object, not JSON space (15), and 1e (16).
         self.assertEqual(judged, [0, 1, 3, 6, 7, 10, 12, 13, 17, 18])
-
-
-class TheDepthLimitFollowsTheIntegerLimitOfThisPython(unittest.TestCase):
-    """〈定義：機密掃描與遮罩〉 未涵蓋: json.loads refuses an integer past Python's runtime limit of digits, and the
-    depth walk stops where json.loads did, at the same limit: with the limit raised, the walk reads on past the
-    integer and a payload nested too deep after it still fails the scan."""
-
-    def test_a_raised_limit_is_read_past_by_the_depth_walk_too(self):
-        import sys
-        scanner = secrets_scan.Scanner(b'digit-limit-salt-0123456789')
-        deep = secrets_scan.MAX_DEPTH + 1
-        token = jwts.with_payload(b'{"role":"service_role","a":' + b'9' * 5000 + b',"x":' + b'[' * deep
-                                  + b']' * deep + b'}')
-        self.assertEqual(scanner.scan(token), [])  # the default limit refuses the integer: not JSON, left alone
-        before = sys.get_int_max_str_digits()
-        self.addCleanup(sys.set_int_max_str_digits, before)
-        sys.set_int_max_str_digits(10_000)
-        with self.assertRaisesRegex(secrets_scan.ScanFailed, 'nested deeper than the scanner reads'):
-            scanner.scan(token)
 
 
 class RustSecretsParityTests(unittest.TestCase):
@@ -189,6 +171,27 @@ class RustSecretsParityTests(unittest.TestCase):
                 self.assertEqual(adapter.requests, [])
                 self.assertEqual((rec['tasks'][0]['outcome'], rec['tasks'][0]['secrets']['sent']),
                                  ('secret_scan_failed', False))
+
+    def test_the_integer_limit_of_this_python_is_the_limit_of_both(self):
+        # 〈定義：機密掃描與遮罩〉 規則與版本: json.loads refuses an integer past sys.get_int_max_str_digits(), and
+        # reading stops there in both scanners: maz-secrets gets the limit with each request (rule 16)
+        deep = secrets_scan.MAX_DEPTH + 1
+        long_int = b'{"role":"service_role","a":' + b'9' * 5000
+        shallow = jwts.with_payload(long_int + b'}')
+        nested_after = jwts.with_payload(long_int + b',"x":' + b'[' * deep + b']' * deep + b'}')
+        before = sys.get_int_max_str_digits()
+        self.addCleanup(sys.set_int_max_str_digits, before)
+        for limit, want_shallow, want_nested in (
+                (4300, 'left', 'left'),  # the integer is refused: not JSON, left alone, the nesting never read
+                (10_000, 'judged', 'failed'),  # read past: a service-role key, and nesting too deep after it
+                (0, 'judged', 'failed')):  # no limit at all
+            sys.set_int_max_str_digits(limit)
+            for token, want in ((shallow, want_shallow), (nested_after, want_nested)):
+                with self.subTest(limit=limit, nested=token is nested_after):
+                    py, rs = self.outcome(self.py, f'key = {token}'), self.outcome(self.rs, f'key = {token}')
+                    self.assertEqual(rs, py)
+                    got = 'failed' if py[0] == 'failed' else 'judged' if py[1] else 'left'
+                    self.assertEqual(got, want)
 
     def test_where_the_reading_stops_both_scanners_agree(self):
         # The depth counts only where a value is read before the JSON stops being JSON: the two must agree on

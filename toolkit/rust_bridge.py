@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 from toolkit import secrets_scan, transport
@@ -69,7 +70,9 @@ class RustScanner:
         limit = self.timeout if self.timeout is not None else secrets_scan.TIME_LIMIT
         if limit <= 0:
             raise secrets_scan.ScanFailed(f'the secret scan took longer than {limit:g} seconds')
-        payload = json.dumps(payload_obj, ensure_ascii=False)
+        # the integer limit of this Python, which json.loads in the built-in scanner follows: the two read the same
+        # JWT payloads whatever it is set to (CODING_STANDARDS rule 16)
+        payload = json.dumps({**payload_obj, 'int_max_str_digits': sys.get_int_max_str_digits()}, ensure_ascii=False)
         try:
             proc = subprocess.run(
                 [str(self.binary)],
