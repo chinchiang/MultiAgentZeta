@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 import toolkit
 from toolkit import (authorization, budget, capability_record, confirmation, control, coverage, e1, environment, extract, inventory,
                      item_rule, journal as run_journal, model_review, observer, policy, report, review,
-                     secrets_scan, threats)
+                     rust_bridge, secrets_scan, threats)
 
 SOURCE_ID = 'toolkit.scan'
 FINGERPRINT_VERSION = 'fp-authz-v1'
@@ -160,7 +160,7 @@ class _RunState:
     relaxations: list = field(default_factory=list)  # 〈定義：第二人核准〉: each with its second approval
     registry_entry: dict | None = None
     model: object = None  # the model adapter of the run (toolkit.adapters), or None: no model review
-    scanner: object = None  # the secret scanner of the run (toolkit.secrets_scan), or None: the built-in one
+    scanner: object = None  # the secret scanner the caller chose, or None: maz-secrets, found at preflight
     salt: bytes | None = None  # 〈定義：機密掃描與遮罩〉 鹽值: project-level salt from the control zone
     capability_record: object = None  # path of the control zone's capability verification record, or None
     abort: object = None  # the run's Abort: once requested, nothing more is sent to the model either
@@ -1286,6 +1286,14 @@ def _preflight(state, now):
     if problem:
         return f'nothing was started: {problem}'
     state.salt = salt
+    if state.model is not None and state.scanner is None:
+        # 〈定義：機密掃描與遮罩〉 送出前: a run masks with maz-secrets, on every machine. Without its executable the
+        # run is blocked, never masked by the built-in scanner instead: which scanner masks does not depend on
+        # what happens to be built on the machine (#109).
+        try:
+            state.scanner = rust_bridge.RustScanner(salt)
+        except OSError as e:
+            return f'nothing was started: secret scanner: {e}'
     recipe, _ = e1.load_recipe(project)  # without one, e1.prepare blocks the run at the BuildRecipe step
     if recipe is not None:
         # 測試身分: known as soon as the recipe is read, so every path that blocks the run from here on lists them.
@@ -1714,14 +1722,9 @@ def _model_review(state, inv):
              if text is not None}
     in_scope = {i['item_id'] for i in state.listed.items.values() if not i['out_of_scope']}
     project = state.manifest['target']['project']
-    if state.scanner is not None:  # a scanner the caller chose explicitly, e.g. rust_bridge.RustScanner in a test
-        scanner = state.scanner
-    elif state.salt is not None:
-        # Always the built-in scanner (〈定義：機密掃描與遮罩〉): never the Rust one because a binary happens to be on
-        # this machine. Their rules differ, so the same project would be masked differently on two machines (#109).
-        scanner = secrets_scan.Scanner(state.salt)
-    else:  # unreachable once preflight ran; never derive a salt from public manifest fields
+    if state.scanner is None:  # unreachable once preflight ran: it found maz-secrets or blocked the run
         return None
+    scanner = state.scanner  # maz-secrets (preflight), or the scanner the caller chose
     limits = state.manifest.get('limits') or {}
     max_cost = limits.get('max_cost_usd')
     ledger = budget.CostLedger(max_cost, strict=True) if isinstance(max_cost, (int, float)) and not isinstance(max_cost, bool) else None

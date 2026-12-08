@@ -1,6 +1,7 @@
 """Secret scanning and masking before anything goes to a model (#15; 〈定義：機密掃描與遮罩〉, TK-SEC-001 to
 TK-SEC-006, TK-SEC-010, TK-SEC-011). The model is the replayed one of test_model_review_path; the secrets are
 planted in a copy of the sample. Expected values are written from the requirements."""
+import hashlib
 import base64
 import copy
 import json
@@ -453,8 +454,9 @@ def scripted_planted_run(test, policy_value, scanner=None):
     return scan.run(m, prepare=prepare, model=adapter, scanner=scanner), adapter
 
 
-class TheRunMasksWithTheBuiltInScanner(unittest.TestCase):
-    """#109; TK-SEC-001: one scanner, whatever is installed on the machine."""
+class TheRunMasksWithMazSecrets(unittest.TestCase):
+    """#109; TK-SEC-001; 〈定義：機密掃描與遮罩〉 送出前: one scanner, maz-secrets, on every machine. Without its
+    executable the run is blocked; the built-in scanner never masks in its place."""
 
     def test_a_key_next_to_chinese_in_a_policy_is_not_sent(self):
         result, adapter = scripted_planted_run(self, '金鑰AKIAIOSFODNN7EXAMPLE')
@@ -464,21 +466,42 @@ class TheRunMasksWithTheBuiltInScanner(unittest.TestCase):
         self.assertIn('金鑰<SECRET:aws_access_key:fp=', everything(adapter.requests))
         self.assertNotIn('AKIAIOSFODNN7EXAMPLE', everything(result.report) + result.markdown)
 
-    def test_a_maz_secrets_binary_on_the_machine_is_not_used(self):
+    def test_the_run_masks_with_maz_secrets_and_names_its_executable(self):
+        from toolkit import rust_bridge
+        binary = rust_bridge.find_binary('maz-secrets')
+        result, adapter = scripted_planted_run(self, IN_SOURCE)
+        self.assertEqual(report.validate(result.report), [])
+        reviewed = result.report['model_review']
+        self.assertEqual(reviewed['secrets']['rule_version'], 'maz-secrets-rules-v2')
+        self.assertEqual(reviewed['secrets']['scanner'],
+                         {'name': 'maz-secrets', 'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest()})
+        self.assertTrue(all(t['secrets']['sent'] for t in reviewed['tasks']))
+        self.assertNotIn(IN_SOURCE, everything(adapter.requests))
+
+    def test_the_executable_the_run_finds_is_the_one_that_masks(self):
+        # The built-in scanner does not stand in when maz-secrets fails: nothing is sent unmasked
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, True)
         marker, fake = root / 'called', root / 'maz-secrets'
         fake.write_text(f'#!/bin/sh\ntouch {marker}\nexit 3\n')
         fake.chmod(0o755)
-        from toolkit import rust_bridge
         with unittest.mock.patch.dict('os.environ', {'MAZ_MAZ_SECRETS_BIN': str(fake)}):
-            self.assertEqual(rust_bridge.find_binary('maz-secrets'), fake)  # the run could find it
             result, adapter = scripted_planted_run(self, IN_SOURCE)
-        self.assertFalse(marker.exists())
+        self.assertTrue(marker.exists())
         reviewed = result.report['model_review']
-        self.assertEqual(reviewed['secrets']['rule_version'], 'secret-rules-v2')
-        self.assertTrue(all(t['secrets']['sent'] for t in reviewed['tasks']))
-        self.assertNotIn(IN_SOURCE, everything(adapter.requests))
+        self.assertEqual(reviewed['secrets']['scanner']['binary_sha256'], hashlib.sha256(fake.read_bytes()).hexdigest())
+        self.assertFalse(any(t['secrets']['sent'] for t in reviewed['tasks']))
+        self.assertEqual(adapter.requests, [])
+
+    def test_without_the_executable_the_run_is_blocked(self):
+        from toolkit import rust_bridge
+        with unittest.mock.patch.object(rust_bridge, 'find_binary', return_value=None):
+            result, adapter = scripted_planted_run(self, IN_SOURCE)
+        self.assertEqual(report.validate(result.report), [])
+        self.assertEqual(result.report['status'], 'blocked')
+        preflight = next(s for s in result.report['stages'] if s['stage'] == 'preflight')
+        self.assertIn('secret scanner: maz-secrets binary not built', preflight['reason'])
+        self.assertEqual(adapter.requests, [])
 
 
 

@@ -178,7 +178,7 @@ class WiredPipelineGovernanceTests(unittest.TestCase):
         self.assertEqual(rep['model_review']['governance']['route']['allowed'], False)
         self.assertTrue(all(t['coverage'] == 'blocked' for t in rep['model_review']['tasks']))
 
-    def test_scan_run_uses_the_built_in_scanner_and_records_cost_ledger(self):
+    def test_scan_run_masks_with_maz_secrets_and_records_cost_ledger(self):
         from toolkit import report
         from toolkit.tests.test_scan import manifest
         from toolkit.tests.test_model_review_path import recorded
@@ -189,8 +189,9 @@ class WiredPipelineGovernanceTests(unittest.TestCase):
         self.assertEqual(rep['model_review']['governance']['route']['allowed'], True)
         self.assertEqual(rep['model_review']['governance']['cost_ledger']['max_cost_usd'], 0.0)
         self.assertEqual(len(adapter.requests), 5)
-        # The built-in scanner, whether or not a maz-secrets binary is on this machine (#109)
-        self.assertEqual(rep['model_review']['secrets']['rule_version'], secrets_scan.RULE_VERSION)
+        # 〈定義：機密掃描與遮罩〉 送出前: a run masks with maz-secrets, not the built-in scanner
+        self.assertEqual(rep['model_review']['secrets']['rule_version'], rust_bridge.RustScanner.rule_version)
+        self.assertEqual(rep['model_review']['secrets']['scanner']['name'], 'maz-secrets')
 
     def test_partial_review_omitted_symbols_and_markdown_rendering(self):
         from toolkit import report

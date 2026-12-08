@@ -36,10 +36,9 @@ class RustScanner:
     """Secret scanner backed by `rust/maz-secrets` (zero unsafe, hard OS timeout).
 
     Its rules are those of secrets_scan.Scanner, rule by rule (v2; v1 missed what the Python one masks, #109), and
-    a differential test holds the two to the same hits (test_rust_components). A run still never picks it on its
-    own: the other conditions of 〈定義：機密掃描與遮罩〉 for using it are not met. It is used only when a caller hands it
-    to scan.run() or model_review.review() explicitly, and it reports its own rule version, never the Python one,
-    so a report says which scanner masked it."""
+    a differential test holds the two to the same hits (test_rust_components). It is the scanner of a run
+    (〈定義：機密掃描與遮罩〉 送出前): scan.run() builds it at preflight and is blocked without its executable. It
+    reports its own rule version and the digest of its executable, so a report says which scanner masked it."""
     rule_version = 'maz-secrets-rules-v2'
     scanner_name = 'maz-secrets'
 
