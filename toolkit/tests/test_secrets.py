@@ -1,7 +1,6 @@
 """Secret scanning and masking before anything goes to a model (#15; 〈定義：機密掃描與遮罩〉, TK-SEC-001 to
 TK-SEC-006, TK-SEC-010, TK-SEC-011). The model is the replayed one of test_model_review_path; the secrets are
 planted in a copy of the sample. Expected values are written from the requirements."""
-import base64
 import copy
 import json
 import shutil
@@ -11,14 +10,13 @@ import unittest.mock
 from pathlib import Path
 
 from toolkit import adapters, e1, journal, model_review, report, scan, secrets_scan
+from toolkit.tests import jwts
 from toolkit.tests.test_model_review import SAMPLES
 from toolkit.tests.test_model_review_path import CANDIDATE, DOCUMENTS, POLICIES, blocks, output, recorded
 from toolkit.tests.test_scan import manifest
 
 
-def jwt(role):
-    part = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b'=').decode()  # noqa: E731
-    return f'{part({"alg": "HS256", "typ": "JWT"})}.{part({"iss": "supabase", "role": role})}.{"s" * 43}'
+jwt = jwts.for_role
 
 
 IN_SOURCE = 'sb_secret_PLANTEDinSOURCE0123456789'
@@ -532,7 +530,6 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
 
     def test_a_project_file_with_a_jwt_nested_too_deep_leaves_the_whole_project_unscanned(self):
         # 〈定義：機密掃描與遮罩〉 專案檔案掃描: one file that cannot be scanned, and no file's findings are listed
-        from toolkit.tests import jwts
         deep = jwts.with_payload(jwts.nested(secrets_scan.MAX_DEPTH + 1))  # inside the payload object: one more than is read
         files = {'notes/token.txt': f'key = {deep}\n', 'supabase/.env.local': f'JWT_SECRET = "{IN_CONFIG}"\n'}
         for scanner in (None, secrets_scan.Scanner(b'deep-project-salt-0123456789')):  # maz-secrets, the built-in one

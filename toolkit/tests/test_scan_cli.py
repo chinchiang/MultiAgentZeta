@@ -15,6 +15,7 @@ from toolkit.tests import scripted
 from toolkit.tests.test_e1 import SAMPLES, needs_env
 from toolkit.tests.test_scan import EXPECTED, judgement_results, shared_manifest
 from toolkit.tests.test_scripted_run import one_case, passing_read
+from toolkit.tests.verdicts import why_not_judged
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -140,7 +141,7 @@ class CommandLine(unittest.TestCase):
         doc = json.loads((self.out / 'report.json').read_text(encoding='utf-8'))
         self.assertEqual(report.validate(doc), [])
         self.assertEqual((self.out / 'report.md').read_text(encoding='utf-8'), report.render_markdown(doc))  # TK-EVD-003
-        self.assertEqual(doc['status'], 'completed')
+        self.assertEqual(doc['status'], 'completed', why_not_judged(doc))
         self.assertIn(f'run {doc["run_id"]}: completed (完整完成)', out)  # 完整完成, written here by hand
         self.assertIn(str(self.out / 'report.json'), out)
 
@@ -555,8 +556,8 @@ class CommandLineEnv(unittest.TestCase):
             self.assertEqual((code, err.getvalue()), (0, ''))
             doc = json.loads((Path(d) / 'report' / 'report.json').read_text(encoding='utf-8'))
         self.assertEqual(report.validate(doc), [])
-        self.assertEqual(doc['status'], 'completed')
-        self.assertEqual(judgement_results(doc), EXPECTED['vulnerable'])
+        self.assertEqual(doc['status'], 'completed', why_not_judged(doc))
+        self.assertEqual(judgement_results(doc), EXPECTED['vulnerable'], why_not_judged(doc))
 
 
 if __name__ == '__main__':

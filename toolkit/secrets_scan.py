@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import json
 import re
+import sys
 import threading
 import time
 from pathlib import Path
@@ -202,8 +203,9 @@ def _too_deep(text, end):
         elif c == ':':
             pending = 'value'
         elif (number := JSON_NUMBER.match(text, i)) is not None:
-            if number.group(2) is None and number.group(3) is None and len(number.group(1).lstrip('-')) > 4300:
-                return False  # int() refuses it (sys.int_info.default_max_str_digits): reading stops here
+            limit = sys.get_int_max_str_digits()  # what int() in json.loads refuses past; 0 is no limit
+            if number.group(2) is None and number.group(3) is None and limit and len(number.group(1).lstrip('-')) > limit:
+                return False  # json.loads stopped at this integer: so does the reading
             i = number.end()
             continue
         i += 1
@@ -240,7 +242,7 @@ def _jwt_type(token):
         payload, end = None, e.pos
     except UnicodeDecodeError:  # not text: maz-secrets does not read it either
         return None
-    except ValueError:  # an integer int() refuses; _too_deep stops at it as json.loads did
+    except ValueError:  # an integer int() refuses (the runtime limit); _too_deep stops at it as json.loads did
         payload = None
     text = raw.decode(json.detect_encoding(raw), 'surrogatepass')
     if _too_deep(text, len(text) if end is None else end):

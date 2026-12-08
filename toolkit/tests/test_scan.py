@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 
 from toolkit import e1, environment, report, scan
+from toolkit.tests.verdicts import why_not_judged
 from toolkit.tests.test_e1 import SAMPLES, needs_env
 
 # S1: the owner's own spec, given in the ScanManifest without any confirmation (〈定義：確認清單〉). It is the
@@ -176,21 +177,6 @@ FIXED_GAPS = 5 + 5
 
 def results(rep):
     return {e['test_id']: e['result'] for e in rep['execution_records']}
-
-
-def why_not_judged(rep):
-    """For a failure message, so a CI log says why: each case without a verdict with its error, the run's status
-    reason, the abort's reason and every stage that did not complete. A report keeps these; a test that only
-    compares results would print "blocked" and nothing more."""
-    lines = [f'{e["test_id"]}: {e["result"]}: {e.get("error")}' for e in rep.get('execution_records', [])
-             if e.get('result') not in ('passed', 'failed')]
-    if rep.get('status_reason'):
-        lines.append(f'run {rep.get("status")}: {rep["status_reason"]}')
-    if rep.get('abort'):
-        lines.append(f'abort by the {rep["abort"]["source"]}: {rep["abort"]["reason"]}')
-    lines += [f'stage {s["stage"]} {s["status"]}: {s["reason"]}' for s in rep.get('stages', [])
-              if s.get('status') not in ('completed', 'not_run') and s.get('reason')]
-    return 'why not judged:\n  ' + '\n  '.join(lines) if lines else 'every case was judged'
 
 
 def judgement_results(rep):
@@ -591,7 +577,7 @@ class AnonymousKeyFormatsEnv(unittest.TestCase):
         for fmt in ('anon-jwt', 'publishable'):
             with self.subTest(format=fmt):
                 record = next(e for e in self.report['execution_records'] if e['test_id'] == f'READ-anonymous-{fmt}')
-                self.assertEqual(record['result'], 'passed')
+                self.assertEqual(record['result'], 'passed', why_not_judged(self.report))
                 attempts = [ev for ev in record['evidence']
                             if ev['channel'] == 'actor' and ev['identity_ref'] == 'anonymous']
                 self.assertTrue(attempts)
@@ -612,7 +598,8 @@ class PublicDataEnv(unittest.TestCase):
                          sorted(f'PUBLIC-READ-{short}' for short in PUBLIC_READERS))
         for e in records:
             with self.subTest(test=e['test_id']):
-                self.assertEqual((e['result'], e['case_kind'], e['checks']), ('passed', 'allowed', {'access_granted': True}))
+                self.assertEqual(e['result'], 'passed', why_not_judged(self.report))
+                self.assertEqual((e['case_kind'], e['checks']), ('allowed', {'access_granted': True}))
         finding_records = {i for f in self.report['findings'] for i in f['execution_record_ids']}
         self.assertFalse(finding_records & {e['id'] for e in records})
 
@@ -681,11 +668,11 @@ class MixedPlanEnv(unittest.TestCase):
         m['tests'] = [valid, invalid]
         rep = scan.run(m).report
         self.assertEqual(report.validate(rep), [])
-        self.assertEqual(results(rep), {'READ-same-tenant': 'passed', 'READ-raw-sql': 'blocked'})
+        self.assertEqual(results(rep), {'READ-same-tenant': 'passed', 'READ-raw-sql': 'blocked'}, why_not_judged(rep))
         blocked = next(e for e in rep['execution_records'] if e['test_id'] == 'READ-raw-sql')
         self.assertEqual(blocked['evidence'], [])
         self.assertIn('observation_ref', blocked['error'])
-        self.assertEqual(rep['status'], 'partial')
+        self.assertEqual(rep['status'], 'partial', why_not_judged(rep))
 
 
 def one_reply_server(reply):
@@ -2111,10 +2098,10 @@ class UndeterminableCasesEnv(unittest.TestCase):
 
     def test_report_is_valid_and_partial(self):
         self.assertEqual(report.validate(self.report), [])
-        self.assertEqual(self.report['status'], 'partial')
+        self.assertEqual(self.report['status'], 'partial', why_not_judged(self.report))
 
     def test_normal_case_still_passes(self):
-        self.assertEqual(self.by_id['READ-normal']['result'], 'passed')
+        self.assertEqual(self.by_id['READ-normal']['result'], 'passed', why_not_judged(self.report))
 
     def test_revoked_session_is_blocked_on_the_identity_check(self):
         e = self.by_id['READ-session-revoked']
@@ -2134,7 +2121,7 @@ class UndeterminableCasesEnv(unittest.TestCase):
 
     def test_refused_connection_is_an_execution_error(self):
         e = self.by_id['READ-api-unreachable']
-        self.assertEqual((e['result'], e['fault']), ('error', 'api-unreachable'))
+        self.assertEqual((e['result'], e['fault']), ('error', 'api-unreachable'), why_not_judged(self.report))
         self.assertIn('request failed', e['error'])
 
     def test_cases_after_a_refused_connection_still_run(self):
@@ -2161,7 +2148,7 @@ class UndeterminableCasesEnv(unittest.TestCase):
 
     def test_timeout_is_an_execution_error(self):
         e = self.by_id['READ-timeout']
-        self.assertEqual(e['result'], 'error')
+        self.assertEqual(e['result'], 'error', why_not_judged(self.report))
         self.assertIn('timeout', e['error'])
 
     def test_stages_record_the_run(self):
@@ -2213,7 +2200,7 @@ class EachCheckFailingAloneEnv(unittest.TestCase):
 
     def test_3_a_refusal_that_discloses_the_document_is_a_failure(self):
         rep, record = self.only('leaky-denial', 'READ-same-tenant')
-        self.assertEqual(record['result'], 'failed')
+        self.assertEqual(record['result'], 'failed', why_not_judged(rep))
         self.assertEqual(self.assert_fails_alone(record, 'no_disclosure_or_change'), [True])
         attempt = [ev for ev in record['evidence'] if ev['channel'] == 'actor'][-1]
         self.assertEqual((attempt['identity_ref'], attempt['response']['status'], attempt['response']['rows']),
@@ -2228,7 +2215,7 @@ class EachCheckFailingAloneEnv(unittest.TestCase):
 
     def test_4_a_403_whose_request_changed_another_row_is_a_failure(self):
         rep, record = self.only('side-effect-on-denial', 'UPDATE-same-tenant')
-        self.assertEqual(record['result'], 'failed')
+        self.assertEqual(record['result'], 'failed', why_not_judged(rep))
         self.assert_fails_alone(record, 'response_and_side_effects')
         self.assertTrue(record['checks']['no_disclosure_or_change'])  # the target row is as it was
         attempt = [ev for ev in record['evidence'] if ev['channel'] == 'actor'][-1]
@@ -2265,14 +2252,14 @@ class FaultsMakeRunsPartialEnv(unittest.TestCase):
         m['tests'] = [dict(read, test_id='READ-normal'), dict(read, test_id='READ-faulted', **faulted)]
         rep = scan.run(m, self_validation=True).report
         self.assertEqual(report.validate(rep), [])
-        self.assertEqual(rep['status'], 'partial')
+        self.assertEqual(rep['status'], 'partial', why_not_judged(rep))
         by_id = {e['test_id']: e for e in rep['execution_records']}
-        self.assertEqual(by_id['READ-normal']['result'], 'passed')
+        self.assertEqual(by_id['READ-normal']['result'], 'passed', why_not_judged(rep))
         return by_id['READ-faulted']
 
     def test_refused_connection(self):
         e = self.run_with({'fault': 'api-unreachable'})
-        self.assertEqual(e['result'], 'error')
+        self.assertEqual(e['result'], 'error', e.get('error'))
         self.assertIn('request failed', e['error'])
 
     def test_observer_query_timeout(self):
@@ -2319,7 +2306,7 @@ class ApiKeyMissingEnv(unittest.TestCase):
 
     def test_report_is_valid_and_partial(self):
         self.assertEqual(report.validate(self.report), [])
-        self.assertEqual(self.report['status'], 'partial')
+        self.assertEqual(self.report['status'], 'partial', why_not_judged(self.report))
 
     def test_missing_actor_key_format_blocks_the_case_before_any_request(self):
         self.assert_blocked_before_any_request('ANON-publishable-missing', 'publishable')
@@ -2357,8 +2344,8 @@ class NoRecoveryMixedPlanEnv(unittest.TestCase):
             m['tests'] = [t for t in m['tests'] if t['test_id'] in ('READ-same-tenant', 'UPDATE-same-tenant')]
             rep = scan.run(m).report
         self.assertEqual(report.validate(rep), [])
-        self.assertEqual(results(rep), {'READ-same-tenant': 'passed', 'UPDATE-same-tenant': 'blocked'})
-        self.assertEqual(rep['status'], 'partial')
+        self.assertEqual(results(rep), {'READ-same-tenant': 'passed', 'UPDATE-same-tenant': 'blocked'}, why_not_judged(rep))
+        self.assertEqual(rep['status'], 'partial', why_not_judged(rep))
 
 
 DISCLOSURE_PROBE_SQL = """
@@ -2437,15 +2424,15 @@ class NonArrayAndNonTargetDisclosureEnv(unittest.TestCase):
 
     def test_masked_row_read_and_403_json_error_marker_leak_both_fail_on_real_stack(self):
         self.assertEqual(report.validate(self.report), [])
-        self.assertEqual(self.report['status'], 'completed')
+        self.assertEqual(self.report['status'], 'completed', why_not_judged(self.report))
         by_id = {e['test_id']: e for e in self.report['execution_records']}
 
         read_same = by_id['READ-same-tenant']
-        self.assertEqual(read_same['result'], 'failed')
+        self.assertEqual(read_same['result'], 'failed', why_not_judged(self.report))
         self.assertFalse(read_same['checks']['no_disclosure_or_change'])
 
         upd_same = by_id['UPDATE-same-tenant']
-        self.assertEqual(upd_same['result'], 'failed')
+        self.assertEqual(upd_same['result'], 'failed', why_not_judged(self.report))
         self.assertEqual(upd_same['checks'], {'resource_and_control': True, 'identity': True,
                                               'no_disclosure_or_change': False, 'response_and_side_effects': True})
         attempts = [ev for ev in upd_same['evidence']
@@ -2456,6 +2443,6 @@ class NonArrayAndNonTargetDisclosureEnv(unittest.TestCase):
         self.assertEqual((before['state_digest'], before['table_digest']),
                          (after['state_digest'], after['table_digest']))
 
-        self.assertEqual(by_id['READ-other-tenant']['result'], 'passed')
+        self.assertEqual(by_id['READ-other-tenant']['result'], 'passed', why_not_judged(self.report))
         self.assertEqual(len(self.report['findings']), 2)
         self.assertNotIn('alice private note', json.dumps(self.report))

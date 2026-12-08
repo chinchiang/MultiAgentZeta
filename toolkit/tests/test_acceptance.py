@@ -565,10 +565,13 @@ class AcceptanceEnv(unittest.TestCase):
         print('\n' + report.render_acceptance_markdown(cls.record), file=sys.stderr)  # the record, in the CI log
 
     def why_unmet(self, unmet):
-        """The reasons the runs of the unmet cases give, for the CI log (test_scan.why_not_judged)."""
-        from toolkit.tests.test_scan import why_not_judged
-        return '\n'.join(f'{run}: {why_not_judged(self.reports[run])}'
-                         for run in sorted({u['run'] for u in unmet}) if run in self.reports)
+        """Each unmet case with what the record notes of it, then the reasons its run gives, for the CI log."""
+        from toolkit.tests.verdicts import why_not_judged
+        cases = [f"{u.get('run')} {u.get('test_id') or u.get('case_id')}: expected {u.get('expected')}, got {u.get('actual')}"
+                 + (f" ({u['note']})" if u.get('note') else '') for u in unmet]
+        runs = [f'{run}: {why_not_judged(self.reports[run])}'
+                for run in sorted({u['run'] for u in unmet}) if run in self.reports]
+        return '\n'.join(cases + runs)
 
     def test_every_control_case_comes_to_its_expected_result(self):
         group = groups(self.record)['AG-01']

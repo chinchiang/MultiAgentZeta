@@ -1,5 +1,4 @@
 """Cross-language parity and integration tests for Rust components (ADR-0002, ADR-0003)."""
-import base64
 import json
 import unittest
 from pathlib import Path
@@ -9,11 +8,6 @@ from toolkit.tests import jwts
 from toolkit.tests.test_model_review_path import DOCUMENTS, REQUIREMENTS, blocks, files, output, sample_inventory
 
 SAMPLES = Path(__file__).resolve().parents[2] / 'samples' / 'object-authz'
-
-
-def _jwt(role):
-    enc = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b'=').decode()  # noqa: E731
-    return f'{enc({"alg": "HS256", "typ": "JWT"})}.{enc({"iss": "supabase", "role": role})}.{"s" * 43}'
 
 
 # A JWT is typed by json.loads of its payload (_jwt_type): what Python's json takes, refuses, and how it reads keys
@@ -43,6 +37,25 @@ class JwtEdgeCasesReachThePayload(unittest.TestCase):
         self.assertEqual(judged, [0, 1, 3, 6, 7, 10, 12, 13, 17, 18])
 
 
+class TheDepthLimitFollowsTheIntegerLimitOfThisPython(unittest.TestCase):
+    """〈定義：機密掃描與遮罩〉 未涵蓋: json.loads refuses an integer past Python's runtime limit of digits, and the
+    depth walk stops where json.loads did, at the same limit: with the limit raised, the walk reads on past the
+    integer and a payload nested too deep after it still fails the scan."""
+
+    def test_a_raised_limit_is_read_past_by_the_depth_walk_too(self):
+        import sys
+        scanner = secrets_scan.Scanner(b'digit-limit-salt-0123456789')
+        deep = secrets_scan.MAX_DEPTH + 1
+        token = jwts.with_payload(b'{"role":"service_role","a":' + b'9' * 5000 + b',"x":' + b'[' * deep
+                                  + b']' * deep + b'}')
+        self.assertEqual(scanner.scan(token), [])  # the default limit refuses the integer: not JSON, left alone
+        before = sys.get_int_max_str_digits()
+        self.addCleanup(sys.set_int_max_str_digits, before)
+        sys.set_int_max_str_digits(10_000)
+        with self.assertRaisesRegex(secrets_scan.ScanFailed, 'nested deeper than the scanner reads'):
+            scanner.scan(token)
+
+
 class RustSecretsParityTests(unittest.TestCase):
     """`rust/maz-secrets` against Python `secrets_scan.Scanner` (CODING_STANDARDS rule 16).
 
@@ -65,8 +78,8 @@ class RustSecretsParityTests(unittest.TestCase):
             'c="AIzaSyDummyKeyForTestingPurposes1234567"\n'
             'd="ghp_abcdefghijklmnopqrstuvwxyz012345"\n'
             'e="AKIAIOSFODNN7EXAMPLE"\n'
-            f'f="{_jwt("service_role")}"\n'
-            f'pub="{_jwt("anon")}"\n'
+            f'f="{jwts.for_role("service_role")}"\n'
+            f'pub="{jwts.for_role("anon")}"\n'
             'db="postgresql://postgres:hunter2-password@db.internal:5432/app"\n'
             'STRIPE_API_KEY="rk_live_0123456789abcdef"\n'
             '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n'

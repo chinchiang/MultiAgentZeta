@@ -19,6 +19,11 @@ def with_payload(payload):
     return f'{_b64(HEADER)}.{_b64(payload)}.{"s" * 43}'
 
 
+def for_role(role):
+    """A JWT whose payload is a Supabase token of this role."""
+    return with_payload(json.dumps({"iss": "supabase", "role": role}).encode())
+
+
 def nested(depth, open_=b'[', close=b']', core=b''):
     """A service-role payload with depth containers nested in it, under the payload object (itself one level)."""
     return b'{"role":"service_role","x":' + open_ * depth + (core or (b'1' if open_ != b'[' else b'')) + close * depth + b'}'
