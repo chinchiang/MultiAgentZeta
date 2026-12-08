@@ -437,6 +437,47 @@ class WhatTheIsolationRecordSaysItDoesNotCover(unittest.TestCase):
             self.assertIn(word, said[0])
 
 
+class StoppingTheStackIsNotBrokenInto(unittest.TestCase):
+    """〈定義：中止與清理〉 強制中斷 (#118): each way e1 stops a stack says so while it does, so that a second signal
+    of the command line waits for it. Docker is replaced by stubs that record what e1.stopping() said."""
+
+    def stopping_during(self, entry):
+        from unittest import mock
+        from toolkit import scan, scan_cli
+        said, interrupted = [], []
+        signals = scan_cli._Signals(scan.Abort(), __import__('io').StringIO())
+        self.addCleanup(signals.restore)
+        signals.handle(15, None)  # the abort; the next one would force the stop
+
+        def stop(*args, **kwargs):
+            said.append(e1.stopping())
+            try:
+                signals.handle(15, None)  # the second signal, while the stack is being stopped
+            except KeyboardInterrupt:
+                interrupted.append('broke in')
+            return []
+        env = e1.Environment(Path('/nonexistent'), 'proj', {}, cli='')
+        with mock.patch.object(e1, '_stop_stack', stop), mock.patch.object(e1, '_leftovers', lambda env: []), \
+                mock.patch.object(e1, '_give_back', lambda env: None), mock.patch.object(e1, '_take_host', lambda: None), \
+                mock.patch.object(e1, '_give_host', lambda: None), \
+                mock.patch.object(e1, '_project_config', lambda d: {'project_id': 'proj'}), \
+                mock.patch.object(e1, '_clear', lambda d, p, m: stop()):
+            try:
+                entry(env)
+            except KeyboardInterrupt:
+                interrupted.append('after the stop')  # the forced stop comes once the stop is over
+        return said, interrupted
+
+    def test_destroy_a_stop_on_a_failure_path_and_clearing_a_resume_each_say_they_are_stopping(self):
+        for name, entry in (('destroy', e1.destroy), ('stop on a failure path', e1._stop_quietly),
+                            ('clear before a resume', lambda env: e1.clear('/nonexistent'))):
+            with self.subTest(name):
+                said, interrupted = self.stopping_during(entry)
+                self.assertEqual(said, [True])
+                self.assertEqual(interrupted, ['after the stop'])
+                self.assertFalse(e1.stopping())
+
+
 class IsolationProblems(unittest.TestCase):
     """〈定義：E1 隔離〉 啟動後檢查 (TK-SBX-001, TK-SBX-002, TK-SBX-004, TK-SBX-005, TK-ENV-008), on inspect output."""
 
