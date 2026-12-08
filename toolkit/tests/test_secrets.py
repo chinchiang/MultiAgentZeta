@@ -1,7 +1,6 @@
 """Secret scanning and masking before anything goes to a model (#15; 〈定義：機密掃描與遮罩〉, TK-SEC-001 to
 TK-SEC-006, TK-SEC-010, TK-SEC-011). The model is the replayed one of test_model_review_path; the secrets are
 planted in a copy of the sample. Expected values are written from the requirements."""
-import hashlib
 import base64
 import copy
 import json
@@ -469,27 +468,29 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
     def test_the_run_masks_with_maz_secrets_and_names_its_executable(self):
         from toolkit import rust_bridge
         binary = rust_bridge.find_binary('maz-secrets')
+        self.assertIsNotNone(binary, 'maz-secrets is not built: cargo build --locked --manifest-path rust/Cargo.toml')
         result, adapter = scripted_planted_run(self, IN_SOURCE)
         self.assertEqual(report.validate(result.report), [])
         reviewed = result.report['model_review']
         self.assertEqual(reviewed['secrets']['rule_version'], 'maz-secrets-rules-v2')
         self.assertEqual(reviewed['secrets']['scanner'],
-                         {'name': 'maz-secrets', 'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest()})
+                         {'name': 'maz-secrets', 'binary_sha256': rust_bridge.file_sha256(binary)})
         self.assertTrue(all(t['secrets']['sent'] for t in reviewed['tasks']))
         self.assertNotIn(IN_SOURCE, everything(adapter.requests))
 
-    def test_the_executable_the_run_finds_is_the_one_that_masks(self):
-        # The built-in scanner does not stand in when maz-secrets fails: nothing is sent unmasked
+    def test_when_maz_secrets_fails_the_built_in_scanner_does_not_stand_in(self):
+        # The executable the run finds is the one that masks; when it fails, nothing is sent (TK-SEC-002)
+        from toolkit import rust_bridge
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, True)
         marker, fake = root / 'called', root / 'maz-secrets'
-        fake.write_text(f'#!/bin/sh\ntouch {marker}\nexit 3\n')
+        fake.write_text(f'#!/bin/sh\ntouch {marker}\nexit 9\n')  # not TOO_DEEP: a failure of any kind
         fake.chmod(0o755)
         with unittest.mock.patch.dict('os.environ', {'MAZ_MAZ_SECRETS_BIN': str(fake)}):
             result, adapter = scripted_planted_run(self, IN_SOURCE)
         self.assertTrue(marker.exists())
         reviewed = result.report['model_review']
-        self.assertEqual(reviewed['secrets']['scanner']['binary_sha256'], hashlib.sha256(fake.read_bytes()).hexdigest())
+        self.assertEqual(reviewed['secrets']['scanner']['binary_sha256'], rust_bridge.file_sha256(fake))
         self.assertFalse(any(t['secrets']['sent'] for t in reviewed['tasks']))
         self.assertEqual(adapter.requests, [])
 
@@ -498,6 +499,20 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
         with unittest.mock.patch.object(rust_bridge, 'find_binary', return_value=None):
             result, adapter = scripted_planted_run(self, IN_SOURCE)
         self.assertEqual(report.validate(result.report), [])
+        self.assertEqual(result.report['status'], 'blocked')
+        preflight = next(s for s in result.report['stages'] if s['stage'] == 'preflight')
+        self.assertIn('secret scanner: maz-secrets binary not built', preflight['reason'])
+        self.assertEqual(adapter.requests, [])
+
+    def test_an_override_naming_no_file_blocks_the_run_rather_than_use_another_build(self):
+        # MAZ_MAZ_SECRETS_BIN names the executable: when it is not there, a build under rust/target does not stand in
+        from toolkit import rust_bridge
+        self.assertIsNotNone(rust_bridge.find_binary('maz-secrets'), 'this test needs a build under rust/target')
+        missing = Path(tempfile.mkdtemp()) / 'no-such-maz-secrets'
+        self.addCleanup(shutil.rmtree, missing.parent, True)
+        with unittest.mock.patch.dict('os.environ', {'MAZ_MAZ_SECRETS_BIN': str(missing)}):
+            self.assertIsNone(rust_bridge.find_binary('maz-secrets'))
+            result, adapter = scripted_planted_run(self, IN_SOURCE)
         self.assertEqual(result.report['status'], 'blocked')
         preflight = next(s for s in result.report['stages'] if s['stage'] == 'preflight')
         self.assertIn('secret scanner: maz-secrets binary not built', preflight['reason'])

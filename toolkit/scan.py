@@ -1249,8 +1249,9 @@ def _needs_handover(prepared, tests, plan):
 def _preflight(state, now):
     """Everything a run checks before it starts the environment, in this order (the first problem found is the
     reason, TK-RUN-001): the required inputs (TK-SCP-002), the S2 template and S1 entries (TK-REQ-008), the
-    source digest, then the records of the control zone (authorization, confirmation list, review record), what
-    the BuildRecipe provides, and each test. Returns why the run is blocked, or None; the records it read and the
+    source digest, then the records of the control zone (authorization, confirmation list, review record), the
+    secret salt and, for a run with a model, the maz-secrets executable, what the BuildRecipe provides, and each
+    test. Returns why the run is blocked, or None; the records it read and the
     checks of each test are then in state."""
     manifest = state.manifest
     missing = _input_problems(manifest)
@@ -1447,7 +1448,8 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
     instead of being sent again, unless the two runs differ in what their results depend on. model is the
     model adapter of the run (toolkit.adapters): with one, the review tasks of the inventory are sent to it
     (〈定義：模型審查的最小路徑〉); without one the model-review stage does not run. scanner is the secret
-    scanner everything sent to the model passes through (〈定義：機密掃描與遮罩〉); the built-in one when None.
+    scanner everything sent to the model passes through (〈定義：機密掃描與遮罩〉); when None, maz-secrets
+    (rust_bridge.RustScanner): a run with a model is then blocked at preflight without its executable.
     capability_record is the path of the control zone's capability verification record (TK-MOD-011): a probe
     that succeeds is kept there, and a later run within the validity period does not probe again.
     """

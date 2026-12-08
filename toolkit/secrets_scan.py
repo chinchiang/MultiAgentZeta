@@ -161,6 +161,55 @@ class ScanFailed(Exception):
     """The scan did not complete, took too long, or what it produced still holds a secret (TK-SEC-002)."""
 
 
+# 〈定義：機密掃描與遮罩〉 規則與版本: how deep the JSON of a JWT payload is read. Python's json reads deeper, to a
+# limit that depends on the Python version and its stack (measured 2026-12-08: 3.12 reads 5,000 levels and fails
+# from 10,000; 3.14 reads 50,000 and fails at 200,000), so past this depth, set by policy, the scan fails rather
+# than judge the token: on every Python, and in maz-secrets alike (CODING_STANDARDS rule 16), a service-role key
+# nested deeper is neither judged nor sent.
+MAX_DEPTH = 900
+TOO_DEEP = f'a JWT payload is nested deeper than the scanner reads ({MAX_DEPTH} levels)'
+JSON_SPACE = ' \t\n\r'
+JSON_NUMBER = re.compile(r'(-?(?:0|[1-9][0-9]*))(\.[0-9]+)?([eE][-+]?[0-9]+)?')
+
+
+def _too_deep(text, end):
+    """Whether reading text as JSON starts a value inside more than MAX_DEPTH open arrays and objects before end,
+    where json.loads stopped (the end of the text, or where it found an error). It is where maz-secrets' reader
+    gives up, found without recursion: a value is read after `[` (unless `]` follows), after `,` in an array and
+    after `:`, and the depth is checked before the value is looked at."""
+    if text.count('[', 0, end) + text.count('{', 0, end) <= MAX_DEPTH:
+        return False
+    open_, pending, i = [], 'value', 0  # pending: 'value', 'array' (just after `[`) or None
+    while i < end:
+        c = text[i]
+        if c in JSON_SPACE:
+            i += 1
+            continue
+        if pending and len(open_) > MAX_DEPTH and not (pending == 'array' and c == ']'):
+            return True
+        pending = None
+        if c == '"':
+            i += 1
+            while i < end and text[i] != '"':
+                i += 2 if text[i] == '\\' else 1
+        elif c in '[{':
+            open_.append(c)
+            pending = 'array' if c == '[' else None
+        elif c in ']}':
+            open_.pop()
+        elif c == ',':
+            pending = 'value' if open_[-1] == '[' else None
+        elif c == ':':
+            pending = 'value'
+        elif (number := JSON_NUMBER.match(text, i)) is not None:
+            if number.group(2) is None and number.group(3) is None and len(number.group(1).lstrip('-')) > 4300:
+                return False  # int() refuses it (sys.int_info.default_max_str_digits): reading stops here
+            i = number.end()
+            continue
+        i += 1
+    return bool(pending) and len(open_) > MAX_DEPTH
+
+
 def read_salt(path, digest, source_root):
     """The project-level secret salt from a control-zone file (〈定義：機密掃描與遮罩〉 佔位符, TK-SEC-003,
     TK-SEC-005). Returns the salt bytes (>= MIN_SALT_BYTES); raises control.RecordUnusable when the file is
@@ -175,12 +224,27 @@ def read_salt(path, digest, source_root):
 
 
 def _jwt_type(token):
-    """'supabase_service_role_jwt' for a JWT whose payload names the service role, else None (IGNORED)."""
+    """'supabase_service_role_jwt' for a JWT whose payload names the service role, else None (IGNORED). Raises
+    ScanFailed when the payload is nested deeper than MAX_DEPTH (TK-SEC-002)."""
     try:
         body = token.split('.')[1]
-        payload = json.loads(base64.urlsafe_b64decode(body + '=' * (-len(body) % 4)))
-    except (ValueError, IndexError, UnicodeDecodeError):
+        raw = base64.urlsafe_b64decode(body + '=' * (-len(body) % 4))
+    except (ValueError, IndexError):
         return None
+    end = None  # where json.loads stopped reading: None for the end of the text
+    try:
+        payload = json.loads(raw)
+    except RecursionError:  # deeper than this Python reads: deeper than MAX_DEPTH too
+        raise ScanFailed(TOO_DEEP) from None
+    except json.JSONDecodeError as e:
+        payload, end = None, e.pos
+    except UnicodeDecodeError:  # not text: maz-secrets does not read it either
+        return None
+    except ValueError:  # an integer int() refuses; _too_deep stops at it as json.loads did
+        payload = None
+    text = raw.decode(json.detect_encoding(raw), 'surrogatepass')
+    if _too_deep(text, len(text) if end is None else end):
+        raise ScanFailed(TOO_DEEP)
     return 'supabase_service_role_jwt' if isinstance(payload, dict) and payload.get('role') == 'service_role' else None
 
 

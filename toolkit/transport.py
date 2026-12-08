@@ -130,7 +130,10 @@ def _holds_credential(name, value):
     if any(part in name.upper() for part in CREDENTIAL_NAME_PARTS) or _URL_PASSWORD.search(value):
         return True
     from toolkit import secrets_scan  # not at the top: the scanner is not what every user of this module needs
-    return bool(secrets_scan.Scanner(b'child-env-check-salt').scan(value))
+    try:
+        return bool(secrets_scan.Scanner(b'child-env-check-salt').scan(value))
+    except secrets_scan.ScanFailed:  # e.g. a JWT nested too deep to judge: not passed on, as if it were one
+        return True
 
 
 def child_env(passed=None):

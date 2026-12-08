@@ -15,12 +15,13 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def find_binary(name):
-    """Locate a compiled Rust binary (env override, release build, or debug build), or None."""
+    """Locate a compiled Rust binary (env override, release build, or debug build), or None. An override names
+    the binary: when it is not a file there is none, and no build under rust/target is used in its place, so
+    which executable runs does not depend on what else happens to be built (〈定義：機密掃描與遮罩〉 送出前)."""
     env_key = f'MAZ_{name.upper().replace("-", "_")}_BIN'
     if os.environ.get(env_key):
         p = Path(os.environ[env_key])
-        if p.is_file():
-            return p
+        return p if p.is_file() else None
     for profile in ('release', 'debug'):
         cand = REPO / 'rust' / 'target' / profile / name
         if cand.is_file():
@@ -28,7 +29,12 @@ def find_binary(name):
     return None
 
 
-def _file_sha256(path):
+# maz-secrets exits with this status for a JWT payload nested deeper than secrets_scan.MAX_DEPTH, where the
+# built-in scanner fails the scan too (〈定義：機密掃描與遮罩〉 規則與版本).
+TOO_DEEP = 3
+
+
+def file_sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
@@ -46,15 +52,15 @@ class RustScanner:
         self._salt = salt if isinstance(salt, bytes) else str(salt).encode('utf-8')
         self.binary = Path(binary) if binary is not None else find_binary('maz-secrets')
         if self.binary is None or not self.binary.is_file():
-            raise FileNotFoundError('maz-secrets binary not built; run `cargo build --manifest-path rust/Cargo.toml`')
+            raise FileNotFoundError('maz-secrets binary not built; run `cargo build --locked --manifest-path rust/Cargo.toml`')
         self.timeout = timeout
         # 〈定義：機密掃描與遮罩〉 報告: the digest of the executable that masks, as the report records it. It is
         # checked again before each run, so what was run is what the report names.
-        self.binary_sha256 = _file_sha256(self.binary)
+        self.binary_sha256 = file_sha256(self.binary)
 
     def _call_payload(self, payload_obj):
         try:
-            now = _file_sha256(self.binary)
+            now = file_sha256(self.binary)
         except OSError:
             now = None
         if now != self.binary_sha256:  # replaced since: its masking is not the one the report would name
@@ -77,6 +83,8 @@ class RustScanner:
             raise secrets_scan.ScanFailed(f'the secret scan took longer than {limit:g} seconds') from None
         except OSError as e:
             raise secrets_scan.ScanFailed(f'the secret scan did not complete: {type(e).__name__}') from None
+        if proc.returncode == TOO_DEEP:
+            raise secrets_scan.ScanFailed(secrets_scan.TOO_DEEP)
         if proc.returncode != 0:
             raise secrets_scan.ScanFailed(f'maz-secrets exited with {proc.returncode}')
         try:
@@ -103,7 +111,7 @@ def run_extract(project_dir, *, binary=None, timeout=30.0):
     """Run `rust/maz-extract` on `project_dir` and return parsed JSON {'rule', 'facts', 'unresolved'}."""
     bin_path = Path(binary) if binary is not None else find_binary('maz-extract')
     if bin_path is None or not bin_path.is_file():
-        raise FileNotFoundError('maz-extract binary not built; run `cargo build --manifest-path rust/Cargo.toml`')
+        raise FileNotFoundError('maz-extract binary not built; run `cargo build --locked --manifest-path rust/Cargo.toml`')
     proc = subprocess.run([str(bin_path), str(project_dir)], capture_output=True, text=True, timeout=timeout, check=True,
                           env=transport.child_env())
     return json.loads(proc.stdout)
@@ -115,7 +123,7 @@ class RelayProcess:
     def __init__(self, listen_addr, upstream_addr, *, binary=None):
         bin_path = Path(binary) if binary is not None else find_binary('maz-relay')
         if bin_path is None or not bin_path.is_file():
-            raise FileNotFoundError('maz-relay binary not built; run `cargo build --manifest-path rust/Cargo.toml`')
+            raise FileNotFoundError('maz-relay binary not built; run `cargo build --locked --manifest-path rust/Cargo.toml`')
         self.proc = subprocess.Popen(
             [str(bin_path), '--listen', listen_addr, '--upstream', upstream_addr],
             stdout=subprocess.DEVNULL,

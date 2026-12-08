@@ -558,10 +558,20 @@ enum Json {
     Other,
 }
 
+/// How deep the JSON of a JWT payload is read: secrets_scan.MAX_DEPTH. A value that starts inside more open
+/// arrays and objects fails the scan here and in the built-in scanner alike (TK-SEC-002, ADR-0003); how deep
+/// Python's json.loads itself reads depends on the Python version, so it is not the limit.
+const MAX_DEPTH: usize = 900;
+
+/// A JWT payload nested deeper than MAX_DEPTH: the scan of the text fails.
+#[derive(Debug, PartialEq, Eq)]
+struct TooDeep;
+
 struct PyJson<'a> {
     t: &'a [u32],
     i: usize,
     depth: usize,
+    too_deep: bool, // the reading stopped at MAX_DEPTH, not at something Python would refuse
 }
 
 impl PyJson<'_> {
@@ -679,8 +689,9 @@ impl PyJson<'_> {
     }
 
     fn value(&mut self) -> Option<Json> {
-        if self.depth > 900 {
-            return None; // Python stops at its recursion limit; see ADR-0003 for this one difference
+        if self.depth > MAX_DEPTH {
+            self.too_deep = true;
+            return None;
         }
         let c = *self.t.get(self.i)?;
         match c {
@@ -764,15 +775,24 @@ impl PyJson<'_> {
 }
 
 /// _jwt_type: "supabase_service_role_jwt" when the payload, the second part of the token, is a JSON object whose
-/// "role" is "service_role"; None otherwise (the token is left alone, IGNORED).
-fn jwt_type(token: &[char]) -> Option<&'static str> {
+/// "role" is "service_role"; None otherwise (the token is left alone, IGNORED); TooDeep when the payload is
+/// nested deeper than MAX_DEPTH, where what Python decides is not known here.
+fn jwt_type(token: &[char]) -> Result<Option<&'static str>, TooDeep> {
+    let mut too_deep = false;
+    let kind = jwt_kind(token, &mut too_deep);
+    if too_deep { Err(TooDeep) } else { Ok(kind) }
+}
+
+fn jwt_kind(token: &[char], too_deep: &mut bool) -> Option<&'static str> {
     let first = token.iter().position(|&c| c == '.')?;
     let rest = &token[first + 1..];
     let body = &rest[..rest.iter().position(|&c| c == '.').unwrap_or(rest.len())];
     let text = json_text(&b64url(body)?)?;
-    let mut p = PyJson { t: &text, i: 0, depth: 0 };
+    let mut p = PyJson { t: &text, i: 0, depth: 0, too_deep: false };
     p.ws();
-    let v = p.value()?;
+    let v = p.value();
+    *too_deep = p.too_deep;
+    let v = v?;
     p.ws();
     if p.i != text.len() {
         return None;
@@ -795,8 +815,9 @@ fn is_placeholder(s: &[char]) -> bool {
         && fp.iter().all(|&c| c.is_ascii_digit() || ('a'..='f').contains(&c))
 }
 
-/// The secrets of a text as (byte start, byte end, type), in order of their start.
-fn find_spans(text: &str) -> Vec<(usize, usize, &'static str)> {
+/// The secrets of a text as (byte start, byte end, type), in order of their start; TooDeep when a JWT payload in
+/// it is nested deeper than MAX_DEPTH.
+fn find_spans(text: &str) -> Result<Vec<(usize, usize, &'static str)>, TooDeep> {
     let t: Vec<char> = text.chars().collect();
     let mut offsets: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
     offsets.push(text.len());
@@ -811,7 +832,7 @@ fn find_spans(text: &str) -> Vec<(usize, usize, &'static str)> {
     for (kind, rule) in rules {
         for (start, end, ws, we) in rule(&t) {
             let kind = if kind == "jwt" {
-                match jwt_type(&t[ws..we]) {
+                match jwt_type(&t[ws..we])? {
                     Some(k) => k,
                     None => continue,
                 }
@@ -825,7 +846,7 @@ fn find_spans(text: &str) -> Vec<(usize, usize, &'static str)> {
             found.insert(before, (start, end, kind));
         }
     }
-    found.into_iter().map(|(s, e, k)| (offsets[s], offsets[e], k)).collect()
+    Ok(found.into_iter().map(|(s, e, k)| (offsets[s], offsets[e], k)).collect())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -837,8 +858,8 @@ struct Hit {
     fp: String,
 }
 
-fn mask_text(salt: &[u8], text: &str) -> (String, Vec<Hit>) {
-    let spans = find_spans(text);
+fn mask_text(salt: &[u8], text: &str) -> Result<(String, Vec<Hit>), TooDeep> {
+    let spans = find_spans(text)?;
     let mut out = String::with_capacity(text.len());
     let mut hits = Vec::with_capacity(spans.len());
     let mut at = 0;
@@ -854,7 +875,18 @@ fn mask_text(salt: &[u8], text: &str) -> (String, Vec<Hit>) {
         hits.push(Hit { start, end, kind, line, fp });
     }
     out.push_str(&text[at..]);
-    (out, hits)
+    Ok((out, hits))
+}
+
+/// Exit status 3: a JWT payload nested deeper than MAX_DEPTH; nothing is written to stdout, the scan failed.
+fn masked_or_exit(salt: &[u8], text: &str) -> (String, Vec<Hit>) {
+    match mask_text(salt, text) {
+        Ok(found) => found,
+        Err(TooDeep) => {
+            let _ = writeln!(io::stderr(), "a JWT payload is nested deeper than {} levels", MAX_DEPTH);
+            std::process::exit(3);
+        }
+    }
 }
 
 // --- Top-level JSON parser for stdio protocol (no substring collision) ---
@@ -1085,7 +1117,7 @@ fn main() {
         let mut out = String::from("[");
         for (idx, item) in items.iter().enumerate() {
             if idx > 0 { out.push(','); }
-            let (masked, hits) = mask_text(&salt, item);
+            let (masked, hits) = masked_or_exit(&salt, item);
             out.push_str(&format!(
                 "{{\"masked\":{},\"hits\":{}}}",
                 json_escape(&masked),
@@ -1103,7 +1135,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let (masked, hits) = mask_text(&salt, &text);
+    let (masked, hits) = masked_or_exit(&salt, &text);
     let hits_json = format_hits(&hits);
     if op == "scan" {
         println!("{{\"rule_version\":{},\"hits\":{}}}", json_escape(RULE_VERSION), hits_json);
@@ -1120,6 +1152,37 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn b64url_encode(bytes: &[u8]) -> String {
+        const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let n = chunk.iter().enumerate().fold(0u32, |n, (i, &b)| n | (b as u32) << (16 - 8 * i));
+            for i in 0..chunk.len() + 1 {
+                out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+            }
+        }
+        out
+    }
+
+    fn service_role_jwt(depth: usize) -> String {
+        let payload = format!("{{\"role\":\"service_role\",\"x\":{}{}}}", "[".repeat(depth), "]".repeat(depth));
+        format!("{}.{}.{}", b64url_encode(br#"{"alg":"HS256","typ":"JWT"}"#), b64url_encode(payload.as_bytes()),
+                "sig".repeat(10))
+    }
+
+    #[test]
+    fn a_jwt_nested_deeper_than_it_reads_fails_the_scan() {
+        // Not judged, and not left alone either: leaving it would send a service-role key unmasked
+        // the payload object is one level, so MAX_DEPTH arrays inside it are read and one more is not
+        let deepest_read = format!("key = {}", service_role_jwt(MAX_DEPTH));
+        assert_eq!(find_spans(&deepest_read).unwrap().len(), 1);
+        for depth in [MAX_DEPTH + 1, MAX_DEPTH * 10] {
+            let text = format!("key = {}", service_role_jwt(depth));
+            assert_eq!(find_spans(&text), Err(TooDeep), "depth {}", depth);
+            assert!(mask_text(b"salt", &text).is_err());
+        }
+    }
 
     #[test]
     fn hmac_sha256_rfc4231_test_case_2() {
@@ -1141,7 +1204,7 @@ mod tests {
             "STRIPE_API_KEY=\"rk_live_0123456789abcdef\"\n",
             "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n"
         );
-        let (masked, hits) = mask_text(salt, text);
+        let (masked, hits) = mask_text(salt, text).unwrap();
         let kinds: Vec<&str> = hits.iter().map(|h| h.kind).collect();
         assert_eq!(
             kinds,
@@ -1159,12 +1222,12 @@ mod tests {
         assert!(!masked.contains("PLANTEDinSOURCE"));
         assert!(!masked.contains("hunter2-password"));
         // Second scan finds nothing
-        let (_, second) = mask_text(salt, &masked);
+        let (_, second) = mask_text(salt, &masked).unwrap();
         assert!(second.is_empty());
     }
 
     fn kinds(text: &str) -> Vec<(&'static str, String)> {
-        find_spans(text).into_iter().map(|(s, e, k)| (k, text[s..e].to_string())).collect()
+        find_spans(text).unwrap().into_iter().map(|(s, e, k)| (k, text[s..e].to_string())).collect()
     }
 
     #[test]
@@ -1208,13 +1271,13 @@ mod tests {
 
     #[test]
     fn hits_carry_the_line_they_start_on() {
-        let (_, hits) = mask_text(b"0123456789abcdef", "a\nb\nk = sb_secret_ABCDEFGHIJKLMNOPQRST\n\n\nk = sb_secret_ZYXWVUTSRQPONMLKJIHG\nsb_secret_AAAAAAAAAAAAAAAAAAAA sb_secret_BBBBBBBBBBBBBBBBBBBB");
+        let (_, hits) = mask_text(b"0123456789abcdef", "a\nb\nk = sb_secret_ABCDEFGHIJKLMNOPQRST\n\n\nk = sb_secret_ZYXWVUTSRQPONMLKJIHG\nsb_secret_AAAAAAAAAAAAAAAAAAAA sb_secret_BBBBBBBBBBBBBBBBBBBB").unwrap();
         assert_eq!(hits.iter().map(|h| h.line).collect::<Vec<_>>(), vec![3, 6, 7, 7]);
     }
 
     #[test]
     fn handles_multibyte_utf8_text_without_panicking() {
-        let (masked, hits) = mask_text(b"salt", "正體中文測試 sb_secret_UTF8TEST0123456789 結尾");
+        let (masked, hits) = mask_text(b"salt", "正體中文測試 sb_secret_UTF8TEST0123456789 結尾").unwrap();
         assert_eq!(hits.len(), 1);
         assert!(masked.contains("正體中文測試 <SECRET:supabase_secret:fp="));
         assert!(masked.ends_with("> 結尾"));

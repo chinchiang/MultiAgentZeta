@@ -20,6 +20,16 @@ def _payload_jwt(payload):
     return f'{enc(b"{}")}.{enc(payload)}.{"s" * 43}'
 
 
+def _service_role_jwt(payload):
+    enc = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b'=').decode()  # noqa: E731
+    return f'{enc(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())}.{enc(payload)}.{"s" * 43}'
+
+
+def _nested(depth, open_=b'[', close=b']', core=b''):
+    """A service-role payload with depth containers nested in it, under the payload object."""
+    return b'{"role":"service_role","x":' + open_ * depth + (core or (b'1' if open_ != b'[' else b'')) + close * depth + b'}'
+
+
 # A JWT is typed by json.loads of its payload (_jwt_type): what Python's json takes, refuses, and how it reads keys
 JWT_EDGE_CASES = [_payload_jwt(p) for p in (
     b'{"role":"service_role"}', b'{"role":"anon","role":"service_role"}', b'{"role":"service_role","role":"anon"}',
@@ -36,8 +46,8 @@ class RustSecretsParityTests(unittest.TestCase):
 
     v2 of the Rust rules follows the Python ones rule by rule; these tests hold the two to the same hits and the
     same masked text on a fixed corpus and on text put together from the pieces of the rules with fixed seeds. They
-    show agreement on these inputs, not on every input. A run still never picks the Rust scanner on its own
-    (test_secrets.TheRunMasksWithTheBuiltInScanner), and the two keep their own rule versions."""
+    show agreement on these inputs, not on every input. A run masks with the Rust scanner
+    (test_secrets.TheRunMasksWithMazSecrets), and the two keep their own rule versions."""
 
     def setUp(self):
         if rust_bridge.find_binary('maz-secrets') is None:
@@ -102,8 +112,7 @@ class RustSecretsParityTests(unittest.TestCase):
 
     def test_the_review_records_the_scanner_and_the_digest_of_the_binary_that_ran(self):
         # 〈定義：機密掃描與遮罩〉 報告: the condition for maz-secrets on the runtime path that the report can show
-        import hashlib
-        digest = hashlib.sha256(self.rs.binary.read_bytes()).hexdigest()
+        digest = rust_bridge.file_sha256(self.rs.binary)
         self.assertEqual(self.rs.binary_sha256, digest)
         inv = sample_inventory()
         inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
@@ -124,6 +133,84 @@ class RustSecretsParityTests(unittest.TestCase):
                 f.write(b'\0')  # another executable now than the one the report would name
             with self.assertRaisesRegex(secrets_scan.ScanFailed, 'no longer the one with digest sha256:'):
                 scanner.scan('x = 1')
+
+    def outcome(self, scanner, text):
+        """What a scanner makes of text: the masked text and hits, or that the scan failed and why."""
+        try:
+            masked, hits = scanner.mask(text)
+        except secrets_scan.ScanFailed as e:
+            return 'failed', str(e)
+        return masked, [(h['type'], h['line'], h['fingerprint']) for h in hits]
+
+    def assert_same_outcome(self, payloads):
+        for payload in payloads:
+            text = f'key = {_service_role_jwt(payload)}'
+            py, rs = self.outcome(self.py, text), self.outcome(self.rs, text)
+            if py != rs:
+                self.fail(f'the scanners differ on payload {payload[:120]!r}…{payload[-60:]!r}: {py[0]!r} / {rs[0]!r}')
+
+    def test_a_jwt_nested_deeper_than_the_scanners_read_fails_both(self):
+        # 〈定義：機密掃描與遮罩〉 規則與版本: past MAX_DEPTH neither scanner judges the token, on any Python version
+        deep = secrets_scan.MAX_DEPTH
+        read, too_deep = _nested(deep), _nested(deep + 1)  # the payload object is one level of its own
+        self.assertEqual(self.outcome(self.py, f'key = {_service_role_jwt(read)}')[1][0][0], 'supabase_service_role_jwt')
+        for payload in (too_deep, _nested(deep + 1, b'{"k":', b'}'), _nested(50_000), _nested(200_000)):
+            with self.subTest(size=len(payload)):
+                self.assertEqual(self.outcome(self.py, f'key = {_service_role_jwt(payload)}'),
+                                 ('failed', secrets_scan.TOO_DEEP))
+        self.assert_same_outcome([read, too_deep, _nested(50_000), _nested(200_000)])
+        with self.assertRaisesRegex(secrets_scan.ScanFailed, 'nested deeper than the scanner reads'):
+            self.rs.mask_batch(['x = 1', f'key = {_service_role_jwt(too_deep)}'])
+        # Through the review, with either scanner: the task carrying it is not sent (TK-SEC-002)
+        for scanner in (self.py, self.rs):
+            with self.subTest(scanner=scanner.scanner_name):
+                inv = sample_inventory()
+                inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
+                inv['unresolved'] = [{'file': 'x.sql', 'line': 1, 'reason': f'leaked {_service_role_jwt(too_deep)}'}]
+                adapter = adapters.Replay({DOCUMENTS: blocks(output())})
+                rec = model_review.review(inv, files(), REQUIREMENTS, adapter, scanner=scanner,
+                                          data_context='public_approved_sample')
+                self.assertEqual(adapter.requests, [])
+                self.assertEqual((rec['tasks'][0]['outcome'], rec['tasks'][0]['secrets']['sent']),
+                                 ('secret_scan_failed', False))
+
+    def test_where_the_reading_stops_both_scanners_agree(self):
+        # The depth counts only where a value is read before the JSON stops being JSON: the two must agree on
+        # every shape at the edge, objects and arrays, broken JSON, brackets inside strings, refused integers
+        deep = secrets_scan.MAX_DEPTH
+        fixed = [
+            _nested(deep - 1), _nested(deep), _nested(deep + 1), _nested(deep, b'{"k":', b'}'),
+            _nested(deep + 1, b'{"k":', b'}'), _nested(deep, b'[', b']', core=b'[]'), _nested(deep, b'[', b']', core=b'[1]'),
+            _nested(deep, b'[', b']', core=b'[,]'), _nested(deep, b'[', b']', core=b'[ ]'),
+            _nested(deep + 1, b'[', b']', core=b'x'), _nested(deep + 1, b'[', b']')[:-5],  # broken past the depth
+            b'{"role":"service_role","x":' + b'[' * (deep + 5),  # never closed
+            b'{"role":"service_role","x":' + b'[' * deep + b'1,' + b'2',
+            b'{"role":"service_role","x":"' + b'[' * (deep + 5) + b'"}',  # brackets inside a string
+            b'{"role":"service_role","x":"\\\"' + b'[' * (deep + 5) + b'"}',
+            b'{"role":"service_role","a":' + b'9' * 4301 + b',"x":' + b'[' * (deep + 1) + b']' * (deep + 1) + b'}',
+            b'{"role":"service_role","a":' + b'9' * 4300 + b',"x":' + b'[' * (deep + 1) + b']' * (deep + 1) + b'}',
+            b'{"role":"service_role","x":' + b'[' * (deep + 1) + b']' * (deep + 1) + b'} x',
+            b'x' + _nested(deep + 1), b'{"role":"service_role",' + b'"k":{' * (deep + 1),
+        ]
+        self.assert_same_outcome(fixed)
+
+    def test_random_nesting_at_the_edge_agrees(self):
+        import random
+        payloads = []
+        for seed in range(300):
+            rng = random.Random(seed)
+            opens, closes = [], []
+            for _ in range(rng.randrange(secrets_scan.MAX_DEPTH - 4, secrets_scan.MAX_DEPTH + 4)):
+                o, c = rng.choice([(b'[', b']'), (b'{"k":', b'}'), (b'[1,', b']'), (b'{"a":"[{","k":', b'}')])
+                opens.append(o)
+                closes.append(c)
+            payload = (b'{"role":"service_role","x":' + b''.join(opens) + rng.choice([b'1', b'[]', b'{}', b'"s"', b'NaN'])
+                       + b''.join(reversed(closes)) + b'}')
+            if rng.random() < 0.5:  # break it somewhere: cut short, a stray character, a trailing comma
+                at = rng.randrange(len(payload))
+                payload = rng.choice([payload[:at], payload[:at] + b'x' + payload[at:], payload[:at] + b',' + payload[at:]])
+            payloads.append(payload)
+        self.assert_same_outcome(payloads)
 
     def test_rust_scanner_plugs_into_model_review(self):
         inv = sample_inventory()

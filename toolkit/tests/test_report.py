@@ -4,7 +4,6 @@ The fixtures are hand-written reports (not produced by the toolkit), so expected
 results come from the spec's definitions rather than from the code under test.
 """
 import copy
-import hashlib
 import json
 import re
 import unittest
@@ -51,9 +50,11 @@ class Validate(unittest.TestCase):
         import copy
         from toolkit.tests.test_injection import run_with
         from toolkit import rust_bridge
+        binary = rust_bridge.find_binary('maz-secrets')
+        self.assertIsNotNone(binary, 'maz-secrets is not built: cargo build --locked --manifest-path rust/Cargo.toml')
         doc, _ = run_with()
         secrets = doc['model_review']['secrets']
-        ran = hashlib.sha256(rust_bridge.find_binary('maz-secrets').read_bytes()).hexdigest()
+        ran = rust_bridge.file_sha256(binary)
         self.assertEqual(secrets['scanner'], {'name': 'maz-secrets', 'binary_sha256': ran})  # a run masks with it
         self.assertIn(f'掃描器 `maz-secrets`（執行檔摘要 `sha256:{ran}`），規則版本 `maz-secrets-rules-v2`',
                       report.render_markdown(doc))

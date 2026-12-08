@@ -3,7 +3,7 @@
 rust/maz-extract is a port of toolkit/extract.py. These tests give both the same SQL and require the same facts
 and the same unresolved entries, in the same order with the same lines: a fixed corpus written by hand, and SQL
 put together from fragments with fixed seeds. They show agreement on these inputs, not on every input.
-Skipped when the binary is not built (`cargo build --manifest-path rust/Cargo.toml`); CI builds it.
+Skipped when the binary is not built (`cargo build --locked --manifest-path rust/Cargo.toml`); CI builds it.
 """
 import random
 import tempfile
