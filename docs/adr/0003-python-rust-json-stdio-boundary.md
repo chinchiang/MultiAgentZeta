@@ -12,6 +12,7 @@
   - v1.4.103 `maz-extract` 依 `toolkit/extract.py` 逐段重寫（#141）：原本以位元組切字串，遇到非 ASCII 文字會當掉；字串常值裡的 `enable row level security` 被當成 RLS 事實；`DO$$` 沒有列為未解析。現在兩者對固定案例與固定種子的隨機 SQL 給出相同輸出，由 `toolkit/tests/test_rust_extract_parity.py` 比對。已知限制：字元類別（字詞字元、空白）各依 Rust 與 Python 自己的 Unicode 表，在 ASCII、中日韓文字與常見文字上一致，組合用符號緊貼關鍵字時可能不同。兩個元件都仍不在執行期路徑上。
   - v1.4.125 `maz-secrets` 的規則改為逐條依照 `toolkit/secrets_scan.py`（`maz-secrets-rules-v2`）：v1 與 Python 掃描器在 4,000 組由規則片段組成的隨機文字中有 1,236 組結果不同，原因包括 IGNORECASE 折疊的字元（`ſ`、`K`、`İ`、`ı`）、Python `\s` 的 29 個空白字元、字詞邊界、規則之間的重疊，以及 JWT 以子字串而不是 `json.loads` 判斷服務角色。v2 以字元為單位照 Python 的規則、比對順序與字元集合實作，JWT 依 `base64.urlsafe_b64decode` 與 `json.loads` 的行為判斷（編碼偵測、`NaN` 與 `Infinity`、超過 4300 位的整數、重複的鍵取最後一個）；6 萬組隨機文字、約 22.6 萬個命中上兩者完全相同（2026-12-08）。已知的一處不同：JSON 巢狀深度超過 Python 的遞迴上限時，Python 掃描失敗，Rust 在 900 層以上不判為服務角色。兩個元件仍不在執行期路徑上。
   - v1.4.125 `maz-extract` 與 `toolkit/extract.py` 的字元類別改為 PostgreSQL 的詞法（擷取規則 `sql-rls-v2`）：空白只有六個 ASCII 字元，識別碼字元是 ASCII 字母、數字、`_`、`$` 與所有非 ASCII 字元，關鍵字只把 ASCII 視為不分大小寫，沒有加引號的名稱只把 ASCII 轉小寫。兩者不再依各自的 Unicode 表判斷，v1.4.103 記下的字元類別限制因此不再存在；橫跨整個 Unicode 範圍的 15,000 組隨機 SQL 上兩者完全相同。v1 在 IGNORECASE 下把 `ſ`、`K`、`İ` 當成 ASCII 字母，政策名稱 `İx` 被轉成 `i̇x`。
+  - v1.4.129 `maz-secrets` 回到執行期路徑：一次執行有模型審查時以它遮罩，前置檢查找不到它的執行檔時受阻，不改用 Python 掃描器，因此由哪個掃描器遮罩不取決於機器上建置了什麼；v1.4.88 拿掉的正是依有沒有執行檔自動擇一。重新使用的條件都已具備：規則逐條依照 Python 掃描器並由差異比對測試核對（v1.4.125），Rust 工具鏈在 CI 固定並核對（v1.4.122），報告記下掃描器與執行檔摘要、每次掃描前重新核對（v1.4.128）。規則仍以 `toolkit/secrets_scan.py` 為定義。env-tests 工作流程因此在測試前核對工具鏈並建置 Rust 元件。`maz-relay` 與 `maz-extract` 仍不在執行期路徑上。
 
 ## 背景
 
@@ -24,7 +25,7 @@ ADR-0002 決定工具包以 Python 為預設語言，信任邊界與解析不可
 - **相依原則**：優先使用 Rust 標準函式庫（`std`），減少外部 crate 供應鏈暴露面（`TK-SUP-002`）。
 - **硬逾時與故障隔離**：Python 主控制器透過 `subprocess.run(..., timeout=...)` 呼叫 Rust 執行檔；逾時或子行程異常時由作業系統強制終止子行程，控制器依 `TK-SEC-002`／`TK-RUN-001` 記為受阻，絕不拖垮主程序。
 - **首批元件**：
-  - `rust/maz-secrets`：送出前與專案檔案的機密掃描與遮罩，不使用會回溯的正規表示式，規則逐條依照 `toolkit/secrets_scan.py`（v1.4.125 起）。在已試過的輸入形狀上，掃描時間與輸入長度成正比，見修訂 v1.4.96、v1.4.103 與 v1.4.115。
+  - `rust/maz-secrets`：送出前與專案檔案的機密掃描與遮罩，不使用會回溯的正規表示式，規則逐條依照 `toolkit/secrets_scan.py`（v1.4.125 起），一次執行以它遮罩（v1.4.129 起）。在已試過的輸入形狀上，掃描時間與輸入長度成正比，見修訂 v1.4.96、v1.4.103 與 v1.4.115。
   - `rust/maz-relay`：E1 內部網路回送 TCP 轉發器（對應 `toolkit/forward.py`）。
   - `rust/maz-extract`：SQL RLS 確定性事實擷取器（對應 `toolkit/extract.py`）。
 
@@ -35,5 +36,5 @@ ADR-0002 決定工具包以 Python 為預設語言，信任邊界與解析不可
 ## 影響
 
 - `rust/` 目錄建立 Cargo workspace，CI（`.github/workflows/docs-check.yml`）加入 `cargo test --manifest-path rust/Cargo.toml`。
-- Python 端透過薄封裝呼叫編譯後的執行檔，並保留純 Python 實作作為無二進位檔時的接縫與比對基準。
-- 自 v1.4.88 起，執行期的機密掃描一律使用純 Python 實作，不因有執行檔就改用 Rust：兩套實作只有在規則與結果經驗證一致後，才能互相取代（#109）。
+- Python 端透過薄封裝呼叫編譯後的執行檔，並保留純 Python 實作作為比對基準；`maz-relay` 與 `maz-extract` 沒有執行檔時，執行期照舊使用 Python 實作。
+- v1.4.88 到 v1.4.128，執行期的機密掃描一律使用純 Python 實作，不因有執行檔就改用 Rust：兩套實作只有在規則與結果經驗證一致後，才能互相取代（#109）。自 v1.4.129 起改為一律使用 `maz-secrets`，沒有執行檔的機器上，有模型審查的執行受阻：同樣不依機器擇一，代價是使用者須先建置 Rust 元件，env-tests 也在測試前建置。

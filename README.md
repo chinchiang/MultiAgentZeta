@@ -27,7 +27,7 @@
 
 | 元件 | Python 如何呼叫 | 目前使用位置 |
 | :--- | :--- | :--- |
-| `maz-secrets` | 每次呼叫啟動子程序，以 JSON 讀寫標準輸入與輸出，並設定逾時 | 不在執行期路徑上使用：它的規則與 Python 掃描器不一致（#109），一次執行一律用 Python 掃描器。測試會在兩者處理結果相同的輸入上比對；明確傳入時才使用，報告記下它自己的規則版本。 |
+| `maz-secrets` | 每次呼叫啟動子程序，以 JSON 讀寫標準輸入與輸出，並設定逾時 | 一次執行有模型審查時以它遮罩送往模型的內容，找不到執行檔時前置檢查受阻（先執行 `cargo build --manifest-path rust/Cargo.toml`），不改用 Python 掃描器。規則逐條依照 Python 掃描器，由差異比對測試核對；報告記下它的規則版本與執行檔摘要。 |
 | `maz-extract` | 命令列傳入專案路徑，由標準輸出讀取 JSON | 測試會與 Python 的 SQL 擷取結果比對。正式盤點使用 Python 擷取器。 |
 | `maz-relay` | 以監聽與上游位址參數啟動長駐 TCP 子程序 | Rust 元件與 Python 包裝有測試。正式 E1 的回送連線使用 Python 的 `forward.Relay`。 |
 
@@ -35,12 +35,15 @@
 
 ## 開始使用
 
-快速測試需要 Python 3 與鎖定的相依套件。E1 掃描與環境測試另需 Docker 和支援矩陣指定的 Supabase CLI。
+快速測試需要 Python 3、鎖定的相依套件，以及建置好的 Rust 元件：有模型審查的執行以 `maz-secrets` 遮罩，沒有它的執行檔就受阻。Rust 工具鏈由 `rust-toolchain.toml` 指定。E1 掃描與環境測試另需 Docker 和支援矩陣指定的 Supabase CLI。
 
 ```sh
 # 安裝相依套件（雜湊鎖定）
 python3 -m venv .venv
 .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r toolkit/requirements.lock
+
+# 建置 Rust 元件（Cargo.lock 照原樣使用）
+cargo build --locked --manifest-path rust/Cargo.toml
 
 # 快速測試：不需要 Docker，環境測試會略過
 .venv/bin/python -I -m unittest discover -s toolkit/tests -t .

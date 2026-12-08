@@ -81,6 +81,17 @@ jobs:
         # registry said. The attempts and waits are bounded in the tool, with their reasons (#145).
         run: python3 -I toolkit/tools/pull_build_images.py
 
+      # A run with a model masks with maz-secrets and is blocked without it (〈定義：機密掃描與遮罩〉), so it is built
+      # here as in docs-check: the toolchain the support matrix pins, and Cargo.lock as it is (TK-SUP-002).
+      - name: Check the Rust toolchain against the support matrix
+        run: |
+          rustc --version --verbose
+          cargo --version
+          python3 -I toolkit/tools/check_rust_toolchain.py
+
+      - name: Build the Rust components (ADR-0003)
+        run: cargo build --locked --manifest-path rust/Cargo.toml
+
       - name: Run toolkit tests, environment tests included
         # Service images are not pre-pulled or cached: supabase start pulls by tag, as on a
         # user's machine, so a moved tag fails the digest check here too. The build images above are
