@@ -18,11 +18,11 @@ def _jwt(role):
 JWT_HEADER = json.dumps({"alg": "HS256", "typ": "JWT"}).encode()
 
 
-def _payload_jwt(payload, header=JWT_HEADER):
-    """A JWT with these bytes as its payload. The header must encode to `eyJ…` for the JWT rule to see the token
+def _payload_jwt(payload):
+    """A JWT with these bytes as its payload. Its header encodes to `eyJ…`, as the JWT rule needs to see the token
     at all: with `{}` (`e30`) the rule never reaches the payload."""
     enc = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b'=').decode()  # noqa: E731
-    return f'{enc(header)}.{enc(payload)}.{"s" * 43}'
+    return f'{enc(JWT_HEADER)}.{enc(payload)}.{"s" * 43}'
 
 
 def _nested(depth, open_=b'[', close=b']', core=b''):
@@ -39,6 +39,22 @@ JWT_EDGE_CASES = [_payload_jwt(p) for p in (
     b'{"a":"\x01","role":"service_role"}', b'{"a":"\\ud83d","role":"service_role"}', b'{"a":"\xed\xa0\x80","role":"service_role"}',
     b'{"a":"\xc0\x80","role":"service_role"}', b'{"role":"service_role"}\x0b', b'{"a":1e,"role":"service_role"}',
     b'{"role":"service_role", "a": {"role": "anon"}}')] + [_payload_jwt(b'{"role":"service_role"}') + 'x']
+
+
+class JwtEdgeCasesReachThePayload(unittest.TestCase):
+    """The parity tests only compare the two scanners: were the cases never typed as JWTs, both would leave them
+    alone and still agree. These are the ones json.loads reads as a service-role payload, by the built-in scanner."""
+
+    def test_the_edge_cases_are_judged_by_their_payload(self):
+        scanner = secrets_scan.Scanner(b'edge-case-salt-0123456789')
+        judged = [i for i, case in enumerate(JWT_EDGE_CASES)
+                  if [h['type'] for h in scanner.scan(case)] == ['supabase_service_role_jwt']]
+        # judged: the last of two role keys (1, not 2), escapes in key and value (3), NaN and -Infinity (6, 7), an
+        # integer of 4300 digits (10, not 4301 in 9), a lone surrogate as an escape and as raw bytes (12, 13), a
+        # nested role that is not the payload's (17), and the token before a trailing x (18). Not: a trailing x or
+        # comma inside the payload (4, 5), 01 (8), a raw control character (11), an overlong UTF-8 form (14),
+        # \x0b after the object, not JSON space (15), and 1e (16).
+        self.assertEqual(judged, [0, 1, 3, 6, 7, 10, 12, 13, 17, 18])
 
 
 class RustSecretsParityTests(unittest.TestCase):

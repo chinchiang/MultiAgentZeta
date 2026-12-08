@@ -532,10 +532,8 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
 
     def test_a_project_file_with_a_jwt_nested_too_deep_leaves_the_whole_project_unscanned(self):
         # 〈定義：機密掃描與遮罩〉 專案檔案掃描: one file that cannot be scanned, and no file's findings are listed
-        enc = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b'=').decode()  # noqa: E731
-        depth = secrets_scan.MAX_DEPTH + 1  # inside the payload object: one more than is read
-        payload = b'{"role":"service_role","x":' + b'[' * depth + b']' * depth + b'}'
-        deep = f'{enc(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())}.{enc(payload)}.{"s" * 43}'
+        from toolkit.tests.test_rust_components import _nested, _payload_jwt
+        deep = _payload_jwt(_nested(secrets_scan.MAX_DEPTH + 1))  # inside the payload object: one more than is read
         files = {'notes/token.txt': f'key = {deep}\n', 'supabase/.env.local': f'JWT_SECRET = "{IN_CONFIG}"\n'}
         for scanner in (None, secrets_scan.Scanner(b'deep-project-salt-0123456789')):  # maz-secrets, the built-in one
             with self.subTest(scanner='maz-secrets' if scanner is None else 'built-in'):
