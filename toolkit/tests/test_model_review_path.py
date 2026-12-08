@@ -964,6 +964,25 @@ class TheInputBudgetIsWhatIsSent(unittest.TestCase):
         self.assertEqual((adapter.requests, task_['coverage'], task_['secrets']['sent']), ([], 'blocked', False))
         self.assertRegex(task_['detail'], r'^input budget exceeded: the complete provider request takes \d+ bytes after masking')
 
+    def test_a_request_that_only_masking_made_too_large_is_not_sent(self):
+        # TK-REV-006: the request as it would go out is measured after masking; every placeholder is longer than
+        # the key it replaces, so the window lies between the unmasked and the masked size
+        from toolkit import model_registry, secrets_scan
+        entry = copy.deepcopy(model_registry.find_model(model_registry.load_registry(), 'replay-v1'))
+        keys = ' or '.join(f"k = 'sb_secret_{n:016d}'" for n in range(10))
+        inv = documents_inventory({'p0': keys})
+        adapter = InTurn([])
+        first = next(iter(model_review.review_tasks(inv)))
+        request = model_review.request_for(first, model_review.slice_of(first, inv), model_review.bundle(adapter), entry)
+        unmasked = model_review.request_size(adapter, request)
+        masked = model_review.request_size(adapter, secrets_scan.mask_tree(secrets_scan.Scanner(b'x' * 16), request)[0])
+        self.assertGreater(masked - unmasked, 100)
+        entry['context_limit'] = unmasked + 50  # the request fits before masking and not after
+        task_, adapter = self.review(inv, 10 ** 9, registry_entry=entry)
+        self.assertEqual((adapter.requests, task_['coverage'], task_['secrets']['sent']), ([], 'blocked', False))
+        self.assertEqual(task_['detail'], f'input budget exceeded: the complete provider request takes {masked} bytes '
+                                          f'after masking and the model takes {unmasked + 50} tokens of input')
+
     def test_a_slice_of_megabytes_is_sent_to_a_real_adapter_in_parts_and_not_given_up(self):
         import io
         from datetime import datetime, timezone
