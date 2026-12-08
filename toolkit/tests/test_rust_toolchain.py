@@ -11,7 +11,7 @@ from toolkit import acceptance
 from toolkit.tools import check_rust_toolchain as check
 
 REPO = Path(__file__).resolve().parents[2]
-COMPONENTS_STD = 'rust-std-x86_64-unknown-linux-gnu'
+COMPONENTS_STD = 'rust-std'
 PINNED = {'version': '1.93.1', 'commit': 'c' * 40, 'binary_sha256': 'd' * 64, 'toolchain_sha256': 'a' * 64,
           'source': 'somewhere'}
 TOOLCHAIN = '[toolchain]\nchannel = "1.93.1"\n'
@@ -94,8 +94,9 @@ def toolchain(root, files, extra=None):
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_bytes(data)
         lists[(extra or {}).get(rel, 'rustc')].append(f'file:{rel}')
-    for component, lines in lists.items():
-        (root / 'lib' / 'rustlib' / f'manifest-{component}').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    for component, lines in lists.items():  # rustup names each manifest with its target
+        (root / 'lib' / 'rustlib' / f'manifest-{component}-{check.TARGET}').write_text('\n'.join(lines) + '\n',
+                                                                                      encoding='utf-8')
     (root / 'lib' / 'rustlib' / 'components').write_text('\n'.join(check.COMPONENTS) + '\n', encoding='utf-8')
 
 
@@ -127,22 +128,37 @@ class TheToolchainDigest(unittest.TestCase):
     def test_what_rustup_writes_of_its_own_does_not_change_it(self):
         def bookkeeping(root):
             (root / 'lib' / 'rustlib' / 'multirust-channel-manifest.toml').write_text('x', encoding='utf-8')
-            with open(root / 'lib' / 'rustlib' / 'manifest-rustc', 'a', encoding='utf-8') as f:
+            with open(root / 'lib' / 'rustlib' / f'manifest-rustc-{check.TARGET}', 'a', encoding='utf-8') as f:
                 f.write('file:lib/rustlib/manifest-rustc\nfile:lib/rustlib/components\n')
         self.assertEqual(self.digest(change=bookkeeping), self.digest())
 
     def test_a_directory_in_a_manifest_stands_for_every_file_under_it(self):
         def as_directory(root):
-            (root / 'lib' / 'rustlib' / f'manifest-{COMPONENTS_STD}').write_text(
+            (root / 'lib' / 'rustlib' / f'manifest-{COMPONENTS_STD}-{check.TARGET}').write_text(
                 'dir:lib/rustlib/x86_64-unknown-linux-gnu\n', encoding='utf-8')
         self.assertEqual(self.digest(change=as_directory), self.digest())
 
-    def test_a_missing_manifest_or_file_or_an_unknown_line_is_nothing_learned(self):
-        for name, change in (('no manifest of cargo', lambda r: (r / 'lib/rustlib/manifest-cargo').unlink()),
-                             ('a file gone', lambda r: (r / 'bin/cargo').unlink()),
-                             ('an unknown line', lambda r: (r / 'lib/rustlib/manifest-cargo').write_text('link:x\n'))):
+    def test_a_manifest_named_as_the_dist_archive_names_it_is_read_too_and_blank_lines_are_nothing(self):
+        def as_in_the_archive(root):
+            rustlib = root / 'lib' / 'rustlib'
+            for component in ('rustc', 'cargo'):
+                text = (rustlib / f'manifest-{component}-{check.TARGET}').read_text(encoding='utf-8')
+                (rustlib / f'manifest-{component}-{check.TARGET}').unlink()
+                (rustlib / f'manifest-{component}').write_text('\n' + text + '\n\n', encoding='utf-8')
+        self.assertEqual(self.digest(change=as_in_the_archive), self.digest())
+
+    def test_a_missing_manifest_or_file_or_an_unknown_line_is_nothing_learned_and_says_what(self):
+        cargo = f'lib/rustlib/manifest-cargo-{check.TARGET}'
+        for name, change, said in (('no manifest of cargo', lambda r: (r / cargo).unlink(), 'no manifest of cargo'),
+                                   ('a file gone', lambda r: (r / 'bin/cargo').unlink(), 'bin/cargo, listed in'),
+                                   ('an unknown line', lambda r: (r / cargo).write_text('link:x\n'), 'neither file: nor dir:')):
             with self.subTest(name):
-                self.assertIsNone(self.digest(change=change))
+                with tempfile.TemporaryDirectory() as d:
+                    root = Path(d)
+                    toolchain(root, self.FILES, self.OWNERS)
+                    change(root)
+                    self.assertIsNone(check.toolchain_digest(root))
+                    self.assertIn(said, check.toolchain_problem(root))
 
 
 class WhatTheRepositoryPins(unittest.TestCase):
