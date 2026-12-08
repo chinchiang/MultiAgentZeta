@@ -28,15 +28,16 @@ jobs:
   env-tests:
     # Same OS as the development machine, so a red run here is not a CI-only difference.
     runs-on: ubuntu-26.04
-    # Measured runs (job time, from the job's start to its end; time queued is not in it): 41276297711 2026-11-01 14m55s, 41395696689 2026-11-02 30m42s (S2 template
-    # self-acceptance, #39); 46786411036 2026-12-02 47m07s, 46947192264 2026-12-02 52m00s,
-    # 47073763421 2026-12-03 53m27s (model review, secret scanning and protection cases; #13, #15, #19, #97);
-    # with the Rust toolchain check and build before the tests (v1.4.129; about 9 s of each run):
+    # Measured job times (from the env-tests job's start to its end; a run's own time would also count the
+    # wait in the concurrency queue): 41276297711 2026-11-01 14m52s, 41395696689 2026-11-02 30m40s (S2 template
+    # self-acceptance, #39); 46786411036 2026-12-02 47m04s, 46947192264 2026-12-02 51m56s,
+    # 47073763421 2026-12-03 53m23s (model review, secret scanning and protection cases; #13, #15, #19, #97);
+    # with the Rust toolchain check and build before the tests (v1.4.129; about 9 s of each job):
     # 47996334065 2026-12-08 46m51s, 47997505507 2026-12-08 46m50s, 48011673805 2026-12-08 45m36s. Not
     # counted: 48006620562 2026-12-08 failed after 44m05s: every case of lax-update-policy after its first
     # three was blocked, most likely by a reset of the stack that failed (inferred from the shape: the log gave
     # no reason; the env tests print it now); the same code passed before and after it.
-    # Limit = longest x 2 (53m27s x 2 = 106m54s, rounded up to whole minutes); re-measure when it grows.
+    # Limit = longest x 2 (53m23s x 2 = 106m46s, rounded up to whole minutes); re-measure when it grows.
     timeout-minutes: 107
     steps:
       # Actions are pinned by commit, as the toolkit's own tools are pinned by digest (TK-SUP-002).
