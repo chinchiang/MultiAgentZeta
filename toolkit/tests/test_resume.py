@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 import toolkit
-from toolkit import e1, journal, report, scan
+from toolkit import e1, journal, report, scan, scan_cli
 from toolkit.tests import scripted
 from toolkit.tests import test_scan
 from toolkit.tests.test_scripted_run import cases
@@ -59,7 +59,7 @@ class Resuming(unittest.TestCase):
         if resume:
             argv += ['--resume', str(self.work / resume)]
         err = io.StringIO()
-        code = scan.main(argv, io.StringIO(), err, prepare=prepare or prepared, clear=clear or self.clear)
+        code = scan_cli.main(argv, io.StringIO(), err, prepare=prepare or prepared, clear=clear or self.clear)
         return code, err.getvalue(), world, lifecycle
 
     def report(self, out):

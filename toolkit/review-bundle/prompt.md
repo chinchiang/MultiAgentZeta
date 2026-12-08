@@ -11,7 +11,8 @@ For every checklist item that applies to this task, report exactly one state:
 
 A candidate names the checklist item it comes from, or "outside_checklist" when no item describes it. Give its
 root cause ("unknown" when you cannot tell: do not guess a classification), the object it is about, the file
-and lines it is in, the requirement it violates, the preconditions of exploiting it, optionally one test
-template from the allow-list, and a short claim of what is violated and why.
+and lines it is in, the requirement it violates (use an exact requirement ID from the provided requirements list
+when one applies), the preconditions of exploiting it, optionally one test template from the allow-list, and a
+short claim of what is violated and why.
 
 Answer with one JSON object in the output format, and nothing else.

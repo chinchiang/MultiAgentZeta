@@ -156,6 +156,23 @@ class Run(unittest.TestCase):
         self.assertEqual((record['user'], record['network']), ('65534:65534', 'none'))
         self.assertTrue(record['not_covered'])
 
+    def test_pids_exhaustion_is_detected_when_exec_cannot_fork_to_read_cgroup_events(self):
+        docker = Docker()
+
+        def answer(argv):
+            if argv == ['cat', '/sys/fs/cgroup/memory.events']:
+                return 126, 'OCI runtime exec failed: fork/exec: resource temporarily unavailable'
+            if argv == ['cat', '/sys/fs/cgroup/pids.events']:
+                return 126, 'OCI runtime exec failed: fork/exec: resource temporarily unavailable'
+            if argv[:2] == ['sh', '-c'] and argv[2] == 'fork-bomb':
+                return 2, 'sh: can\'t fork'
+            return 0, ''
+
+        docker.exec_answer = answer
+        record = self.run_build(docker, ['fork-bomb'])
+        self.assertEqual(record['commands'][0]['limit'], 'pids')
+        self.assertIn('pids limit', record['problem'])
+
     def test_the_build_stops_at_the_first_command_that_fails(self):
         docker = Docker()
         docker.exec_answer = lambda argv: docker.events(argv) or ((3, 'error: no such target') if argv[-1] == 'make' else (0, ''))

@@ -11,6 +11,8 @@ mounted and no variable of this process is passed in. The container is removed w
 
 The record is free of command output except for the last lines of each command, which are untrusted text.
 """
+import os
+import signal
 import subprocess
 import threading
 import time
@@ -100,7 +102,10 @@ def _bounded(argv, timeout):
     try:
         code = p.wait(timeout=max(timeout, 0.1))
     except subprocess.TimeoutExpired:
-        p.kill()
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            p.kill()
         p.wait()
         code = None
     reader.join(timeout=5)
@@ -124,17 +129,18 @@ def _count(text, key):
 
 
 def _events(name, container_id, file):
-    """A cgroup events file of the sandbox. It is read on the host where the host shows it, which needs no
-    process in a container that may have none left to give; else by one program started straight in the
+    """(ok, text) of a cgroup events file of the sandbox. It is read on the host where the host shows it, which
+    needs no process in a container that may have none left to give; else by one program started straight in the
     container, without a shell."""
     for path in (f'/sys/fs/cgroup/system.slice/docker-{container_id}.scope/{file}',
                  f'/sys/fs/cgroup/docker/{container_id}/{file}'):
         try:
             with open(path, encoding='ascii') as f:
-                return f.read()
+                return True, f.read()
         except (OSError, UnicodeDecodeError):
             continue
-    return _exec(name, ['cat', f'/sys/fs/cgroup/{file}'], 10)[1]
+    code, text = _exec(name, ['cat', f'/sys/fs/cgroup/{file}'], 10)
+    return code == 0, text
 
 
 def _limit_hit(name, failed):
@@ -143,9 +149,14 @@ def _limit_hit(name, failed):
     _, state = _docker(['inspect', '-f', '{{.Id}} {{.State.OOMKilled}}', name])
     container_id, _, killed = state.partition(' ')
     container_id = container_id if container_id.isalnum() else 'unknown'
-    if killed == 'true' or _count(_events(name, container_id, 'memory.events'), 'oom_kill'):
+    _, mem_text = _events(name, container_id, 'memory.events')
+    if killed == 'true' or _count(mem_text, 'oom_kill'):
         return 'memory'
-    if _count(_events(name, container_id, 'pids.events'), 'max'):
+    pids_ok, pids_text = _events(name, container_id, 'pids.events')
+    if _count(pids_text, 'max'):
+        return 'pids'
+    if not pids_ok and failed and any(hint in pids_text.lower()
+                                      for hint in ('resource temporarily unavailable', 'cannot fork', "can't fork", 'pids')):
         return 'pids'
     if failed:
         _, free = _exec(name, ['df', '-Pk', WORK], 10)

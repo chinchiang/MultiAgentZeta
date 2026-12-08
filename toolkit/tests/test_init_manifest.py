@@ -88,11 +88,11 @@ class InitManifestTests(unittest.TestCase):
 
     def test_a_scan_of_the_fresh_control_zone_is_not_started(self):
         import io
-        from toolkit import scan
+        from toolkit import scan_cli
         paths = self.scaffold()
         prepared = []
-        code = scan.main(['--manifest', str(paths['manifest']), '--out', str(self.root / 'report')], io.StringIO(),
-                         io.StringIO(), prepare=lambda project: prepared.append(project))
+        code = scan_cli.main(['--manifest', str(paths['manifest']), '--out', str(self.root / 'report')], io.StringIO(),
+                             io.StringIO(), prepare=lambda project: prepared.append(project))
         self.assertEqual(prepared, [])  # no environment
         doc = json.loads((self.root / 'report' / 'report.json').read_text(encoding='utf-8'))
         self.assertEqual((code, doc['status']), (0, 'blocked'))

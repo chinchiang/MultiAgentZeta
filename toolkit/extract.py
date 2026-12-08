@@ -16,7 +16,8 @@ MIGRATIONS = re.compile(r'(?:^|/)supabase/migrations/[^/]+\.sql$')
 # letters in either case, and an unquoted name is folded to lower case in its ASCII letters only. Every pattern
 # is compiled with re.ASCII, so that \s and IGNORECASE mean that and nothing of Unicode (where ſ, K and İ would
 # count as s, k and i); a word boundary is the end or start of an identifier as PostgreSQL reads one. Python and
-# Rust need no shared Unicode table to agree (rust/maz-extract has the same classes).
+# PostgreSQL lexical classes (ASCII whitespace and ASCII-only case folding) keep extraction independent of
+# Python's Unicode tables.
 SPACE = ' \t\n\r\f\v'
 _BEYOND_ASCII = '\u0080-\U0010ffff'
 _WORD = rf'[A-Za-z0-9_$${_BEYOND_ASCII}]'

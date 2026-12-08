@@ -46,7 +46,7 @@ class RustScanner:
     a differential test holds the two to the same hits (test_rust_components). It is the scanner of a run
     (〈定義：機密掃描與遮罩〉 送出前): scan.run() builds it at preflight and is blocked without its executable. It
     reports its own rule version and the digest of its executable, so a report says which scanner masked it."""
-    rule_version = 'maz-secrets-rules-v2'
+    rule_version = 'maz-secrets-rules-v3'
     scanner_name = 'maz-secrets'
 
     def __init__(self, salt, *, binary=None, timeout=None):
@@ -108,39 +108,3 @@ class RustScanner:
             return []
         res = self._call_payload({'op': 'mask_batch', 'salt_hex': self._salt.hex(), 'texts': list(texts)})
         return [(item['masked'], item['hits']) for item in res['results']]
-
-
-def run_extract(project_dir, *, binary=None, timeout=30.0):
-    """Run `rust/maz-extract` on `project_dir` and return parsed JSON {'rule', 'facts', 'unresolved'}."""
-    bin_path = Path(binary) if binary is not None else find_binary('maz-extract')
-    if bin_path is None or not bin_path.is_file():
-        raise FileNotFoundError('maz-extract binary not built; run `cargo build --locked --manifest-path rust/Cargo.toml`')
-    proc = subprocess.run([str(bin_path), str(project_dir)], capture_output=True, text=True, timeout=timeout, check=True,
-                          env=transport.child_env())
-    return json.loads(proc.stdout)
-
-
-class RelayProcess:
-    """Managed subprocess for `rust/maz-relay` loopback TCP relay (TK-ENV-008, ADR-0003)."""
-
-    def __init__(self, listen_addr, upstream_addr, *, binary=None):
-        bin_path = Path(binary) if binary is not None else find_binary('maz-relay')
-        if bin_path is None or not bin_path.is_file():
-            raise FileNotFoundError('maz-relay binary not built; run `cargo build --locked --manifest-path rust/Cargo.toml`')
-        self.proc = subprocess.Popen(
-            [str(bin_path), '--listen', listen_addr, '--upstream', upstream_addr],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            env=transport.child_env(),
-        )
-
-    def close(self):
-        if self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
-        if self.proc.stderr is not None:
-            self.proc.stderr.close()

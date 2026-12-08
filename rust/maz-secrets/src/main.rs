@@ -8,7 +8,7 @@
 //! Protocol (stdin -> stdout, single JSON object):
 //!   Input:  {"op": "scan" | "mask", "salt_hex": "<hex>", "text": "<string>", "int_max_str_digits": <n>}
 //!           ("mask_batch" takes "texts": [...] instead of "text")
-//!   Output: {"rule_version": "maz-secrets-rules-v2", "masked": "<string>", "hits": [...]}
+//!   Output: {"rule_version": "maz-secrets-rules-v3", "masked": "<string>", "hits": [...]}
 //! int_max_str_digits is the caller's sys.get_int_max_str_digits(), 0 for none; without it, Python's default.
 
 use std::io::{self, Read, Write};
@@ -21,7 +21,7 @@ static INT_MAX_STR_DIGITS: AtomicUsize = AtomicUsize::new(DEFAULT_INT_MAX_STR_DI
 const DEFAULT_INT_MAX_STR_DIGITS: usize = 4300; // sys.int_info.default_max_str_digits
 
 // Its own name, not the Python scanner's: a report must say which one ran (#109). v2 follows the Python rules.
-const RULE_VERSION: &str = "maz-secrets-rules-v2"; // v2: the rules of the Python scanner, rule by rule
+const RULE_VERSION: &str = "maz-secrets-rules-v3"; // v3: the rules of the Python scanner, rule by rule
 const VALIDITY: &str = "assumed_valid";
 
 // --- SHA-256 & HMAC-SHA256 (FIPS 180-4 / RFC 2104, zero unsafe) ---
@@ -413,6 +413,42 @@ fn assigned_secrets(t: &[char]) -> Vec<Found> {
                     let v = run(t, q + 1, |c| !(matches!(c, '"' | '\'' | '<' | '>') || py_space(c)));
                     if v - (q + 1) >= 12 && v < t.len() && matches!(t[v], '"' | '\'') {
                         matched = Some((q + 1, v, s, v + 1));
+                    }
+                }
+            }
+        }
+        match matched {
+            Some(found) => {
+                out.push(found);
+                at = found.3;
+            }
+            None => at = e,
+        }
+    }
+    out
+}
+
+/// `(?i)_B[A-Z0-9_]*(?:SECRET|…)[A-Z0-9_]*[ \t]*=[ \t]*([^\s"'<>()\[\]{}$,;#]{12,})(?=[ \t]*(?:#|\r|\n|$))`, group 1.
+fn assigned_secrets_unquoted(t: &[char]) -> Vec<Found> {
+    let words: Vec<Vec<char>> = KEYWORDS.iter().map(|w| w.chars().collect()).collect();
+    let mut out = Vec::new();
+    let mut at = 0;
+    loop {
+        let Some(s) = (at..t.len()).find(|&i| ci_word(t[i]) && (i == 0 || !ci_word(t[i - 1]))) else { break };
+        let e = run(t, s, ci_word);
+        let named = (s..e).any(|i| words.iter().any(|w| i + w.len() <= e && (0..w.len()).all(|k| fold(t[i + k]) == w[k])));
+        let mut matched = None;
+        if named {
+            let j = run(t, e, |c| matches!(c, ' ' | '\t'));
+            if j < t.len() && t[j] == '=' {
+                let v0 = run(t, j + 1, |c| matches!(c, ' ' | '\t'));
+                let v1 = run(t, v0, |c| {
+                    !(py_space(c) || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}' | '$' | ',' | ';' | '#'))
+                });
+                if v1 - v0 >= 12 {
+                    let k = run(t, v1, |c| matches!(c, ' ' | '\t'));
+                    if k == t.len() || matches!(t[k], '#' | '\r' | '\n') {
+                        matched = Some((v0, v1, s, v1));
                     }
                 }
             }
@@ -831,10 +867,11 @@ fn find_spans(text: &str) -> Result<Vec<(usize, usize, &'static str)>, TooDeep> 
     let t: Vec<char> = text.chars().collect();
     let mut offsets: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
     offsets.push(text.len());
-    let rules: [(&'static str, fn(&[char]) -> Vec<Found>); 9] = [
+    let rules: [(&'static str, fn(&[char]) -> Vec<Found>); 10] = [
         ("private_key", private_keys), ("supabase_secret", supabase_secrets), ("openai_key", openai_keys),
         ("google_api_key", google_keys), ("github_token", github_tokens), ("aws_access_key", aws_keys), ("jwt", jwts),
         ("connection_password", connection_passwords), ("assigned_secret", assigned_secrets),
+        ("assigned_secret_unquoted", assigned_secrets_unquoted),
     ];
     // The spans found do not overlap, so ordered by start they are ordered by end too: only the last one that
     // starts before a new one ends can overlap it.

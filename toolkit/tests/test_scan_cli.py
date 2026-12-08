@@ -1,4 +1,4 @@
-"""The command line of one scan run (〈定義：命令列入口〉): scan.main() over a stack that answers from a script
+"""The command line of one scan run (〈定義：命令列入口〉): scan_cli.main() over a stack that answers from a script
 (tests/scripted.py), so no Docker is needed; one environment test runs it against a real stack."""
 import io
 import json
@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from toolkit import report, scan, transport
+from toolkit import report, scan, scan_cli, transport
 from toolkit.tests import scripted
 from toolkit.tests.test_e1 import SAMPLES, needs_env
 from toolkit.tests.test_scan import EXPECTED, judgement_results, shared_manifest
@@ -21,6 +21,15 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 class CommandLine(unittest.TestCase):
+    def test_scan_and_scan_cli_have_no_circular_import(self):
+        proc = subprocess.run(
+            [sys.executable, '-I', '-c',
+             'import sys; sys.path.insert(0, %r); import toolkit.scan; assert "toolkit.scan_cli" not in sys.modules; '
+             'import toolkit.scan_cli' % str(REPO)],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
@@ -44,7 +53,7 @@ class CommandLine(unittest.TestCase):
             self.cleared.append(project)
             return 'absent'
         out, err = io.StringIO(), io.StringIO()
-        code = scan.main(['--manifest', str(self.manifest_file(manifest)), '--out', str(out_dir or self.out)],
+        code = scan_cli.main(['--manifest', str(self.manifest_file(manifest)), '--out', str(out_dir or self.out)],
                          out, err, prepare=prepare, clear=clear or nothing_left)
         return code, out.getvalue(), err.getvalue(), world
 
@@ -72,7 +81,7 @@ class CommandLine(unittest.TestCase):
                 with mock.patch.object(model_registry, 'load_registry', return_value=registry) as load, \
                         mock.patch('toolkit.adapters.GeminiAdapter.review') as dispatch:
                     dispatch.return_value = adapters.Answer('empty')
-                    self.assertEqual(scan.main(args, io.StringIO(), io.StringIO(), prepare=prepare), 0)
+                    self.assertEqual(scan_cli.main(args, io.StringIO(), io.StringIO(), prepare=prepare), 0)
                     dispatch.assert_not_called()
                     load.assert_called_once()
                 doc = json.loads((self.work / name / 'report.json').read_text())
@@ -83,7 +92,7 @@ class CommandLine(unittest.TestCase):
 
     def test_authorized_gemini_uses_reported_usage_and_retains_unknown_charges(self):
         from datetime import datetime, timezone
-        from toolkit import model_registry
+        from toolkit import adapters, extract, inventory, model_registry, model_review
 
         registry = model_registry.load_registry()
         entry = model_registry.find_model(registry, 'gemini-flash')
@@ -91,11 +100,23 @@ class CommandLine(unittest.TestCase):
         # Deliberately simple prices and limits make the expected amounts independent of runtime pricing.
         entry.update(context_limit=100_000, max_output_tokens=128)
         entry['pricing'].update(input_per_1m_usd=1, cached_input_per_1m_usd=0.5, output_per_1m_usd=2)
-        upper = 0.100256
+        m0, _ = passing_read()
+        inv0 = inventory.inventory(extract.read_migrations(m0['target']['project']))
+        in_scope0 = {i['item_id'] for i in json.loads(Path(m0['confirmation_list']['path']).read_text())['items']
+                     if not i.get('out_of_scope')}
+        adapter0 = adapters.GeminiAdapter(model_id=entry['model_id'], api_key='test-only', endpoint=entry['endpoint'])
+        bundle0 = model_review.bundle(adapter0)
+        uppers = [
+            round((model_review.request_size(
+                adapter0, model_review.request_for(t, model_review.slice_of(t, inv0), bundle0, entry, requirements=in_scope0)
+            ) * 1 + 128 * 2) / 1_000_000, 12)
+            for t in model_review.review_tasks(inv0)
+        ]
+        upper = uppers[0]
         verified = {'promptTokenCount': 11, 'cachedContentTokenCount': 2, 'candidatesTokenCount': 4,
                     'thoughtsTokenCount': 3, 'totalTokenCount': 18}
         for name, limit, usage, expected_calls in (
-                ('insufficient', upper - 0.000001, verified, 0),
+                ('insufficient', min(uppers) - 0.000001, verified, 0),
                 ('verified', 1, verified, 5),
                 ('missing', upper, {}, 1),
                 ('payload-too-large', 1, verified, 0),
@@ -115,7 +136,7 @@ class CommandLine(unittest.TestCase):
                 with mock.patch.dict('os.environ', GEMINI_API_KEY='test-only'), \
                         mock.patch.object(model_registry, 'load_registry', return_value=registry), \
                         mock.patch('toolkit.transport.exchange', side_effect=reply) as transport:
-                    self.assertEqual(scan.main(args, io.StringIO(), io.StringIO(), prepare=prepare), 0)
+                    self.assertEqual(scan_cli.main(args, io.StringIO(), io.StringIO(), prepare=prepare), 0)
                 self.assertEqual(transport.call_count, expected_calls)
                 doc = json.loads((self.work / name / 'report.json').read_text())
                 self.assertEqual(report.validate(doc), [])
@@ -168,7 +189,7 @@ class CommandLine(unittest.TestCase):
             with self.subTest(said=said):
                 out, err = io.StringIO(), io.StringIO()
                 path = manifest if isinstance(manifest, Path) else self.manifest_file(manifest)
-                code = scan.main(['--manifest', str(path), '--out', str(self.out)], out, err, prepare=prepare)
+                code = scan_cli.main(['--manifest', str(path), '--out', str(self.out)], out, err, prepare=prepare)
                 self.assertEqual((code, out.getvalue(), prepared, self.written()), (2, '', [], []))
                 self.assertIn(said, err.getvalue())
                 self.assertNotIn('Traceback', err.getvalue())
@@ -398,17 +419,17 @@ class CommandLine(unittest.TestCase):
         code, out, _, _ = self.run_main(m, world)
         self.assertEqual(code, 0)
         self.assertIn(str(self.out / 'seal.json'), out)
-        self.assertEqual(scan.seal_problems(self.out), [])
+        self.assertEqual(scan_cli.seal_problems(self.out), [])
         for name in ('report.json', 'report.md', 'seal.json', 'journal.jsonl'):
             self.assertFalse(stat.S_IMODE(os.stat(self.out / name).st_mode) & 0o222, name)
         sealed = json.loads((self.out / 'seal.json').read_text(encoding='utf-8'))
         self.assertEqual(sorted(sealed['files']), ['journal.jsonl', 'report.json', 'report.md'])
         os.chmod(self.out / 'report.md', 0o644)
         (self.out / 'report.md').write_text('rewritten', encoding='utf-8')
-        self.assertEqual(scan.seal_problems(self.out), ['report.md was changed after it was sealed'])
+        self.assertEqual(scan_cli.seal_problems(self.out), ['report.md was changed after it was sealed'])
         os.chmod(self.out / 'report.json', 0o644)
         (self.out / 'report.json').unlink()
-        self.assertIn('report.json is missing', scan.seal_problems(self.out))
+        self.assertIn('report.json is missing', scan_cli.seal_problems(self.out))
 
     def sealed_dir(self):
         """The output directory of a run, with its files writable so that a test can change the seal."""
@@ -438,7 +459,7 @@ class CommandLine(unittest.TestCase):
                  ['seal.json does not cover journal.jsonl', 'report.json was changed after it was sealed'])):
             with self.subTest(name):
                 self.write_seal(files)
-                self.assertEqual(sorted(scan.seal_problems(self.out)), sorted(expect))
+                self.assertEqual(sorted(scan_cli.seal_problems(self.out)), sorted(expect))
 
     def test_a_seal_of_the_wrong_shape_is_a_problem_and_not_an_exception(self):
         self.sealed_dir()
@@ -447,7 +468,7 @@ class CommandLine(unittest.TestCase):
                            ('empty', '')):
             with self.subTest(name):
                 (self.out / 'seal.json').write_text(text, encoding='utf-8')
-                problems = scan.seal_problems(self.out)
+                problems = scan_cli.seal_problems(self.out)
                 self.assertTrue(problems and all('seal.json' in x for x in problems), problems)
 
     def test_a_digest_that_is_no_sha256_and_a_name_outside_the_directory_are_problems(self):
@@ -462,17 +483,17 @@ class CommandLine(unittest.TestCase):
                 ('an absolute path', {'/etc/hostname': kept['report.json']}, "names '/etc/hostname'")):
             with self.subTest(name):
                 self.write_seal({**kept, **change})
-                self.assertTrue(any(expect in x for x in scan.seal_problems(self.out)), scan.seal_problems(self.out))
+                self.assertTrue(any(expect in x for x in scan_cli.seal_problems(self.out)), scan_cli.seal_problems(self.out))
 
     def test_a_seal_that_covers_everything_and_matches_has_no_problem(self):
         self.sealed_dir()
-        self.assertEqual(scan.seal_problems(self.out), [])
+        self.assertEqual(scan_cli.seal_problems(self.out), [])
         (self.out / 'journal.jsonl').unlink()  # a seal that lists more than the directory needs is not a problem
-        self.assertEqual(scan.seal_problems(self.out), ['journal.jsonl is missing'])
+        self.assertEqual(scan_cli.seal_problems(self.out), ['journal.jsonl is missing'])
 
     def test_a_directory_without_a_seal_is_not_taken_for_sealed(self):
         self.out.mkdir()
-        self.assertEqual(scan.seal_problems(self.out), ['seal.json is missing or unreadable'])
+        self.assertEqual(scan_cli.seal_problems(self.out), ['seal.json is missing or unreadable'])
 
     def test_an_earlier_seal_is_not_overwritten_either(self):
         self.out.mkdir()
@@ -492,7 +513,7 @@ class CommandLine(unittest.TestCase):
         prepare, _ = scripted.prepare_with(world)
         stdout, err = io.StringIO(), io.StringIO()
         other = self.work / 'self-validation'
-        code = scan.main(['--manifest', str(self.manifest_file(m)), '--out', str(other), '--self-validation'],
+        code = scan_cli.main(['--manifest', str(self.manifest_file(m)), '--out', str(other), '--self-validation'],
                          stdout, err, prepare=prepare)
         self.assertEqual((code, err.getvalue()), (0, ''))
         doc = json.loads((other / 'report.json').read_text(encoding='utf-8'))
@@ -552,7 +573,7 @@ class CommandLineEnv(unittest.TestCase):
             manifest = Path(d) / 'manifest.json'
             manifest.write_text(json.dumps(shared_manifest('vulnerable')), encoding='utf-8')
             out, err = io.StringIO(), io.StringIO()
-            code = scan.main(['--manifest', str(manifest), '--out', str(Path(d) / 'report')], out, err)
+            code = scan_cli.main(['--manifest', str(manifest), '--out', str(Path(d) / 'report')], out, err)
             self.assertEqual((code, err.getvalue()), (0, ''))
             doc = json.loads((Path(d) / 'report' / 'report.json').read_text(encoding='utf-8'))
         self.assertEqual(report.validate(doc), [])

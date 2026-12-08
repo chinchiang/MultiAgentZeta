@@ -144,13 +144,15 @@ def _parsed(answer, items):
 SCAN_FAILED = 'secret_scan_failed'  # TK-SEC-002: the content was not sent, or the answer was not used
 
 
-def request_for(task, slice_, review_bundle, entry=None):
+def request_for(task, slice_, review_bundle, entry=None, requirements=None):
     """The request of one task (or one part of it): everything the model is sent, before masking."""
     items = applicable(review_bundle['checklist'], task)
     request = {'bundle_version': review_bundle['version'], 'task': dict(task), 'slice': slice_,
                'prompt': review_bundle['prompt'],
                'checklist': [{k: i[k] for k in ('id', 'look_for', 'requirement', 'root_cause', 'false_positives')} for i in items],
                'output_format': OUTPUT_SCHEMA}
+    if requirements is not None:
+        request['requirements'] = sorted(requirements)
     if entry is not None and entry['provider'] == 'google-gemini':
         request['max_output_tokens'] = entry['max_output_tokens']
     return request
@@ -166,7 +168,8 @@ def request_size(adapter, request):
     return len(json.dumps(request, ensure_ascii=False).encode('utf-8'))
 
 
-def review_task(task, slice_, review_bundle, adapter, scanner, *, entry=None, ledger=None, job_key=None):
+def review_task(task, slice_, review_bundle, adapter, scanner, *, entry=None, ledger=None, job_key=None,
+                requirements=None):
     """Send one task to the model and read its answer. Returns the task's record and its raw candidates.
 
     Everything that is sent is first scanned for secrets and masked, and the masked copy is verified; when the
@@ -177,7 +180,7 @@ def review_task(task, slice_, review_bundle, adapter, scanner, *, entry=None, le
     back for the whole slice, 'blocked' for anything else, with the worker's outcome (TK-MOD-006). The item
     states are kept as the model's words: they are no coverage and no evidence of safety (TK-REV-019)."""
     items = applicable(review_bundle['checklist'], task)
-    request = request_for(task, slice_, review_bundle, entry)
+    request = request_for(task, slice_, review_bundle, entry, requirements=requirements)
     record = {'task_id': task['id'], 'kind': task['kind'], 'unit': task['unit'], 'slice_digest': slice_['digest'],
               'bundle_version': review_bundle['version'], 'adapter_id': adapter.adapter_id, 'family': adapter.family,
               'outcome': SCAN_FAILED, 'detail': None, 'coverage': BLOCKED, 'item_states': [],
@@ -187,20 +190,23 @@ def review_task(task, slice_, review_bundle, adapter, scanner, *, entry=None, le
         sent, hits = secrets_scan.mask_tree(scanner, request)  # a masked copy: nothing the worker does reaches the run
     except secrets_scan.ScanFailed as e:
         return {**record, 'detail': f'nothing was sent: {e}'}, []
-    if isinstance(adapter, adapters.GeminiAdapter) and entry is None:
+    if entry is None and (isinstance(adapter, adapters.GeminiAdapter) or ledger is not None):
         return {**record, 'outcome': 'unavailable', 'detail': 'model capability check failed: missing registry entry'}, []
     # Masking can lengthen what was measured before it: the request as it will be sent is measured once more,
     # against the whole input window of the model, whatever the adapter (TK-REV-006)
-    if entry is not None and isinstance(entry.get('context_limit'), int) and not isinstance(entry['context_limit'], bool):
+    size = None
+    has_limit = entry is not None and isinstance(entry.get('context_limit'), int) and not isinstance(entry['context_limit'], bool)
+    if has_limit or ledger is not None:
         size = request_size(adapter, sent)
-        if size > entry['context_limit']:
-            return {**record, 'outcome': 'unavailable',
-                    'detail': f'input budget exceeded: the complete provider request takes {size} bytes after masking '
-                              f'and the model takes {entry["context_limit"]} tokens of input'}, []
+    if has_limit and size > entry['context_limit']:
+        return {**record, 'outcome': 'unavailable',
+                'detail': f'input budget exceeded: the complete provider request takes {size} bytes after masking '
+                          f'and the model takes {entry["context_limit"]} tokens of input'}, []
     if ledger is not None:
-        # TK-BUD-001: without a provider tokenizer reserve its entire input window.
-        # This bounds the full serialized request, including the prompt, schema and checklist.
-        upper = _usage_cost(entry, (entry['context_limit'], 0, entry['max_output_tokens']))
+        # TK-BUD-001: a token is at least one byte (request_size), so the masked wire size is a conservative
+        # upper bound on input tokens without reserving the entire unused context window.
+        input_bound = min(size, entry['context_limit']) if has_limit else size
+        upper = _usage_cost(entry, (input_bound, 0, entry['max_output_tokens']))
         ok, why = ledger.reserve(job_key, upper, provider_supports_cap=entry.get('supports_per_call_cap') is True)
         if not ok:
             return {**record, 'outcome': 'unavailable', 'detail': f'cost budget blocked: {why}'}, []
@@ -555,11 +561,11 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
             # unresolved); a policy costs what it adds to it, and the separator between two policies.
             # A policy is told apart by its place in the slice, not by its name: a migration may create, drop and
             # create again a policy of the same name, and both are in the slice. Its name is what is reported.
-            fixed = request_size(adapter, request_for(task, {**sl, 'policies': []}, review_bundle, entry))
+            fixed = request_size(adapter, request_for(task, {**sl, 'policies': []}, review_bundle, entry, requirements=requirements))
             policies = sl.get('policies') or []
             policy_items = [
                 {'symbol': idx,
-                 'content': request_size(adapter, request_for(task, {**sl, 'policies': [p]}, review_bundle, entry)) - fixed + 2}
+                 'content': request_size(adapter, request_for(task, {**sl, 'policies': [p]}, review_bundle, entry, requirements=requirements)) - fixed + 2}
                 for idx, p in enumerate(policies)
             ]
             assembled = budget.assemble_slices(
@@ -588,7 +594,7 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                 part_rec, part_raw = _blocked_task(task, sub_sl, review_bundle, adapter, 'unavailable', short), []
             else:
                 part_rec, part_raw = review_task(task, sub_sl, review_bundle, adapter, scanner,
-                                                 entry=entry, ledger=ledger, job_key=job_key)
+                                                 entry=entry, ledger=ledger, job_key=job_key, requirements=requirements)
             parts.append({'input_digest': part_rec['input_digest'], 'sent': part_rec['secrets']['sent'],
                           'outcome': part_rec['outcome'],
                           'item_states': copy.deepcopy(part_rec['item_states'])})  # as this part said it (TK-REV-019)

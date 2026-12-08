@@ -31,5 +31,17 @@ class TheVersionRuleSeesEveryPushToMain(unittest.TestCase):
         self.assertIn('build.py --check-commits "$BASE"', text)
 
 
+class EnvTestsTriggerOnRustChanges(unittest.TestCase):
+    """env-tests builds and runs maz-secrets; changes to rust/ or rust-toolchain.toml must trigger it."""
+
+    def test_push_and_pull_request_paths_include_rust_and_toolchain(self):
+        text = (WORKFLOWS / 'env-tests.yml').read_text(encoding='utf-8')
+        path_lines = re.findall(r'^\s+paths:\s*(\[.*\])$', text, re.M)
+        self.assertEqual(len(path_lines), 2)
+        for line in path_lines:
+            self.assertIn("'rust/**'", line)
+            self.assertIn("'rust-toolchain.toml'", line)
+
+
 if __name__ == '__main__':
     unittest.main()

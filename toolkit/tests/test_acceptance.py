@@ -429,7 +429,8 @@ class CommandLine(unittest.TestCase):
         path = self.work / f'{name}.json'
         path.write_text(json.dumps(m), encoding='utf-8')
         prepare, _ = scripted.prepare_with(world)
-        code = scan.main(['--manifest', str(path), '--out', str(self.work / name)], io.StringIO(), io.StringIO(), prepare=prepare)
+        from toolkit import scan_cli
+        code = scan_cli.main(['--manifest', str(path), '--out', str(self.work / name)], io.StringIO(), io.StringIO(), prepare=prepare)
         self.assertEqual(code, 0)
         return self.work / name
 

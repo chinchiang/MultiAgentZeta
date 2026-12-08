@@ -18,7 +18,7 @@
 | `docs/adr/` | 架構決策紀錄（文件拆分、實作語言 Python 與 Rust、Python 與 Rust 的銜接方式） |
 | `docs/agents/` | 議題追蹤器、分流標籤與領域文件的使用約定 |
 | `toolkit/` | 原型程式、結構檔案（`schemas/`）、模型登錄表（`model-registry.json`）、政策範本、快速測試與環境測試（`tests/`） |
-| `rust/` | 零 `unsafe` Rust 元件工作區（`maz-secrets`、`maz-extract`、`maz-relay`，見 ADR-0003） |
+| `rust/` | 零 `unsafe` Rust 元件工作區（`maz-secrets`，見 ADR-0003） |
 | `samples/` | 受測樣本：`object-authz` 的有漏洞版、修補版、合法行為版、寬鬆更新政策版，以及各自只讓拒絕案例一項驗證不成立的兩個版本（拒絕訊息洩漏內容、回應 403 但有副作用） |
 | `GLOSSARY.md` | 核心術語；文件與議題一律用這裡的說法 |
 | `CODING_STANDARDS.md` | 程式與文件的審查標準 |
@@ -28,8 +28,8 @@
 | 元件 | Python 如何呼叫 | 目前使用位置 |
 | :--- | :--- | :--- |
 | `maz-secrets` | 每次呼叫啟動子程序，以 JSON 讀寫標準輸入與輸出，並設定逾時 | 一次執行有模型審查時以它遮罩送往模型的內容，找不到執行檔時前置檢查受阻（先執行 `cargo build --locked --manifest-path rust/Cargo.toml`），不改用 Python 掃描器。規則逐條依照 Python 掃描器，由差異比對測試核對；報告記下它的規則版本與執行檔摘要。 |
-| `maz-extract` | 命令列傳入專案路徑，由標準輸出讀取 JSON | 測試會與 Python 的 SQL 擷取結果比對。正式盤點使用 Python 擷取器。 |
-| `maz-relay` | 以監聽與上游位址參數啟動長駐 TCP 子程序 | Rust 元件與 Python 包裝有測試。正式 E1 的回送連線使用 Python 的 `forward.Relay`。 |
+
+SQL 盤點與 E1 回送連線統一由 Python（`toolkit/extract.py`、`toolkit/forward.py`）負責；原實驗性質、未進入執行期路徑的 `maz-extract` 與 `maz-relay` 已於 v1.4.135 移除，避免重複實作的維護負擔（見 ADR-0003）。
 
 實作流程與部署邊界見[規格第 3 章](docs/toolkit/spec.md#定義主流程)。Rust 呼叫介面見 [rust_bridge.py](toolkit/rust_bridge.py)。
 

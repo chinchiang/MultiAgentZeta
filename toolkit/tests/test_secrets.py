@@ -71,7 +71,7 @@ class TheScanner(unittest.TestCase):
         self.assertRegex(masked, r'^key = "<SECRET:supabase_secret:fp=[0-9a-f]{16}>"$')
         self.assertNotIn(IN_SOURCE, masked)
         self.assertNotIn(IN_SOURCE, everything(hits))
-        self.assertEqual((hits[0]['type'], hits[0]['line'], hits[0]['rule_version']), ('supabase_secret', 1, 'secret-rules-v2'))
+        self.assertEqual((hits[0]['type'], hits[0]['line'], hits[0]['rule_version']), ('supabase_secret', 1, 'secret-rules-v3'))
 
     def test_the_fingerprint_is_stable_for_a_project_and_depends_on_its_salt(self):
         # TK-SEC-005: a hash keyed with the project's salt
@@ -96,6 +96,22 @@ class TheScanner(unittest.TestCase):
         for value in ('hunter2-password', 'rk_live_0123456789abcdef', 'MIIEow'):
             self.assertNotIn(value, masked)
         self.assertIn('postgresql://postgres:<SECRET:connection_password:', masked)  # what is no secret stays
+
+    def test_unquoted_env_style_secrets_are_masked_without_matching_placeholders_or_vars(self):
+        text = ('DATABASE_PASSWORD=my_unquoted_secret_12345\n'
+                'SUPABASE_SERVICE_ROLE_KEY = another-unquoted-secret-99 # inline comment\n'
+                'API_KEY=$FROM_ENV_VAR_NAME_LONG\n'
+                'JWT_SECRET=${INTERPOLATED_SECRET_VALUE}\n'
+                'PASSWD=short\n')
+        masked, hits = SCANNER.mask(text)
+        self.assertEqual([(h['type'], h['line']) for h in hits],
+                         [('assigned_secret_unquoted', 1), ('assigned_secret_unquoted', 2)])
+        self.assertNotIn('my_unquoted_secret_12345', masked)
+        self.assertNotIn('another-unquoted-secret-99', masked)
+        self.assertIn('# inline comment', masked)
+        self.assertIn('$FROM_ENV_VAR_NAME_LONG', masked)
+        self.assertIn('${INTERPOLATED_SECRET_VALUE}', masked)
+        self.assertEqual(SCANNER.scan(masked), [])
 
     def test_masked_text_scans_clean_and_masking_again_changes_nothing(self):
         masked, _ = SCANNER.mask(f'{IN_SOURCE} {SERVICE_JWT}')
@@ -330,7 +346,7 @@ class NoValueIsKept(unittest.TestCase):
         from toolkit.tests.test_model_review_path import files, sample_inventory, REQUIREMENTS
         adapter = adapters.Replay(recorded())
         got = model_review.review(sample_inventory(), files(), REQUIREMENTS, adapter, data_context='public_approved_sample')
-        self.assertEqual(got['secrets']['rule_version'], 'secret-rules-v2')
+        self.assertEqual(got['secrets']['rule_version'], 'secret-rules-v3')
         self.assertTrue(all(t['secrets']['sent'] for t in got['tasks']))
 
     def test_scan_uses_control_zone_salt_not_manifest_id_and_blocks_when_missing(self):
@@ -382,13 +398,15 @@ NEXT_TO_CHINESE = {
     'supabase_secret': '金鑰sb_secret_' + 'd' * 20 + '說明',
     'connection_password': '連線postgres://app:hunter2pass@db.internal/app 備註',
     'assigned_secret': '設定JWT_SECRET = "super-secret-value-123"，正式環境另設',
+    'assigned_secret_unquoted': '設定DATABASE_PASSWORD=super-unquoted-secret-123\n',
     'private_key': '私鑰-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----結尾',
     'supabase_service_role_jwt': '服務金鑰' + jwt('service_role') + '說明',
 }
 VALUES = {
     'aws_access_key': 'AKIAIOSFODNN7EXAMPLE', 'github_token': 'ghp_' + 'a' * 36, 'openai_key': 'sk-proj-' + 'b' * 24,
     'google_api_key': 'AIza' + 'c' * 35, 'supabase_secret': 'sb_secret_' + 'd' * 20, 'connection_password': 'hunter2pass',
-    'assigned_secret': 'super-secret-value-123', 'private_key': 'MIIEow', 'supabase_service_role_jwt': jwt('service_role'),
+    'assigned_secret': 'super-secret-value-123', 'assigned_secret_unquoted': 'super-unquoted-secret-123',
+    'private_key': 'MIIEow', 'supabase_service_role_jwt': jwt('service_role'),
 }
 
 
@@ -430,8 +448,8 @@ class SecretsNextToNonAsciiText(unittest.TestCase):
                 self.assertEqual(SCANNER.scan(text), [])
 
     def test_the_rule_version_says_the_rules_changed(self):
-        self.assertEqual(secrets_scan.RULE_VERSION, 'secret-rules-v2')
-        self.assertEqual({h['rule_version'] for h in SCANNER.scan(NEXT_TO_CHINESE['aws_access_key'])}, {'secret-rules-v2'})
+        self.assertEqual(secrets_scan.RULE_VERSION, 'secret-rules-v3')
+        self.assertEqual({h['rule_version'] for h in SCANNER.scan(NEXT_TO_CHINESE['aws_access_key'])}, {'secret-rules-v3'})
 
 
 def assert_blocked_at_preflight(test, result, adapter, reason):
@@ -483,7 +501,7 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
         result, adapter = scripted_planted_run(self, IN_SOURCE)
         self.assertEqual(report.validate(result.report), [])
         reviewed = result.report['model_review']
-        self.assertEqual(reviewed['secrets']['rule_version'], 'maz-secrets-rules-v2')
+        self.assertEqual(reviewed['secrets']['rule_version'], 'maz-secrets-rules-v3')
         self.assertEqual(reviewed['secrets']['scanner'],
                          {'name': 'maz-secrets', 'binary_sha256': rust_bridge.file_sha256(binary)})
         self.assertTrue(all(t['secrets']['sent'] for t in reviewed['tasks']))

@@ -886,6 +886,29 @@ class AnAbortedRun(unittest.TestCase):
         self.assertEqual(rep['status'], 'partial')
         self.assertEqual((rep['abort']['source'], rep['abort']['in_flight']), ('operator', 'CASE-1'))
 
+    def test_an_abort_during_model_review_is_recorded_and_cancels_the_run(self):
+        from toolkit import adapters, secrets_scan
+        from toolkit.tests.test_model_review_path import recorded
+        prepare, _ = scripted.prepare_with(scripted.World(attempt=self.DENIED))
+        abort = scan.Abort()
+        base = recorded()
+
+        class AbortingReplay(adapters.Replay):
+            def review(self, request):
+                ans = super().review(request)
+                abort.request('stopped during model review')
+                return ans
+
+        m = self.plan(1)
+        m['data_context'] = 'public_approved_sample'
+        m['limits']['model_providers'] = ['replay']
+        rep = scan.run(m, prepare=prepare, abort=abort, model=AbortingReplay(base),
+                       scanner=secrets_scan.Scanner('s' * 20)).report
+        self.assertEqual(report.validate(rep), [])
+        self.assertEqual(rep['status'], 'cancelled')
+        self.assertEqual((rep['abort']['source'], rep['abort']['reason']), ('operator', 'stopped during model review'))
+        self.assertTrue(any(str(t.get('detail') or '').startswith('aborted:') for t in rep['model_review']['tasks']))
+
     def test_a_run_whose_time_is_used_up_is_aborted_by_the_system(self):
         ticks = iter(range(0, 100_000, 90))
         prepare, _ = scripted.prepare_with(scripted.World(attempt=self.DENIED))

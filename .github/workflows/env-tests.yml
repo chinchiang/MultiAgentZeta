@@ -7,9 +7,9 @@ name: env-tests
 on:
   push:
     branches: [main]
-    paths: ['toolkit/**', 'samples/**', '.github/workflows/env-tests.yml']
+    paths: ['toolkit/**', 'samples/**', 'rust/**', 'rust-toolchain.toml', '.github/workflows/env-tests.yml']
   pull_request:
-    paths: ['toolkit/**', 'samples/**', '.github/workflows/env-tests.yml']
+    paths: ['toolkit/**', 'samples/**', 'rust/**', 'rust-toolchain.toml', '.github/workflows/env-tests.yml']
   schedule:
     # Nightly, 03:00 Taiwan time: catches upstream image tags re-pushed under the
     # same name (digest no longer matches the support matrix) with no code change.

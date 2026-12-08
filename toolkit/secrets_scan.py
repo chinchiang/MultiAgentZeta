@@ -29,7 +29,7 @@ from pathlib import Path
 from toolkit import control
 
 MIN_SALT_BYTES = 16  # minimum length of a project-level secret salt in the control zone
-RULE_VERSION = 'secret-rules-v2'  # v2: ASCII-only boundaries, case-insensitive URL scheme (#109)
+RULE_VERSION = 'secret-rules-v3'  # v3: unquoted .env-style assigned secrets
 VALIDITY = 'assumed_valid'  # TK-SEC-006: never verified, so never taken as expired
 TIME_LIMIT = 10.0  # seconds one scan may take before its result is not used (TK-SEC-002)
 FILE_LIMIT = 2 * 1024 * 1024  # bytes of one file that are scanned; a larger file is listed as not scanned
@@ -53,6 +53,9 @@ RULES = (
     ('assigned_secret', re.compile(
         r'(?i)' + _B + r'[A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|SERVICE_ROLE_KEY)[A-Z0-9_]*'
         r'''\s*[:=]\s*["']([^"'\s<>]{12,})["']'''), 1),
+    ('assigned_secret_unquoted', re.compile(
+        r'(?i)' + _B + r'[A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|SERVICE_ROLE_KEY)[A-Z0-9_]*'
+        r'''[ \t]*=[ \t]*([^\s"'<>()\[\]{}$,;#]{12,})(?=[ \t]*(?:#|\r|\n|$))'''), 1),
 )
 # 〈定義：機密掃描與遮罩〉 掃描失敗 (TK-SEC-002): RULES define what each rule finds; four of them are not searched with their pattern.
 # Matched from every position of a text, the patterns of private_key, jwt, connection_password and
@@ -71,6 +74,7 @@ _CREDENTIALS = re.compile(r'://[^\s:/@\'"]+:([^\s@/\'"]{4,})@')
 _NAME = re.compile(r'(?i)' + _B + r'[A-Z0-9_]+')  # a whole name: _B allows no start inside one
 _KEYWORD = re.compile(r'(?i)SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|SERVICE_ROLE_KEY')
 _ASSIGNED = re.compile(r'''\s*[:=]\s*["']([^"'\s<>]{12,})["']''')
+_ASSIGNED_UNQUOTED = re.compile(r'''[ \t]*=[ \t]*([^\s"'<>()\[\]{}$,;#]{12,})(?=[ \t]*(?:#|\r|\n|$))''')
 
 
 def _private_keys(text):
@@ -130,8 +134,21 @@ def _assigned_secrets(text):
             at = name.end()
 
 
+def _assigned_secrets_unquoted(text):
+    """(start, end, match) of the value of RULES assigned_secret_unquoted: a whole name holding one of its words,
+    followed by '=' and an unquoted .env-style value to the end of the line or a '#' comment."""
+    at = 0
+    while (name := _NAME.search(text, at)) is not None:
+        value = _KEYWORD.search(text, name.start(), name.end()) and _ASSIGNED_UNQUOTED.match(text, name.end())
+        if value:
+            yield value.start(1), value.end(1), text[name.start():value.end()]
+            at = value.end()
+        else:
+            at = name.end()
+
+
 _FINDERS = {'private_key': _private_keys, 'jwt': _jwts, 'connection_password': _connection_passwords,
-            'assigned_secret': _assigned_secrets}
+            'assigned_secret': _assigned_secrets, 'assigned_secret_unquoted': _assigned_secrets_unquoted}
 
 
 def _matches(kind, pattern, group, text):

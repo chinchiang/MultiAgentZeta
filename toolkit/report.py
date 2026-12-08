@@ -594,8 +594,11 @@ def _abort_problems(doc):
     if doc.get('status') == 'cancelled':
         if not isinstance(abort, dict):
             problems.append('abort: a cancelled run records who asked for the abort, why and when (TK-RUN-004)')
-        if not any(isinstance(e, dict) and e.get('result') == 'cancelled' for e in _list(doc, 'execution_records')):
-            problems.append('status: a cancelled run has at least one cancelled case (TK-RUN-005)')
+        cancelled_case = any(isinstance(e, dict) and e.get('result') == 'cancelled' for e in _list(doc, 'execution_records'))
+        aborted_task = any(isinstance(t, dict) and str(t.get('detail') or '').startswith('aborted:')
+                           for t in _list(doc.get('model_review') or {}, 'tasks'))
+        if not (cancelled_case or aborted_task):
+            problems.append('status: a cancelled run has at least one cancelled case or aborted review task (TK-RUN-005)')
     if not isinstance(abort, dict):
         return problems
     steps = [s for s in abort.get('steps') or [] if isinstance(s, dict)]

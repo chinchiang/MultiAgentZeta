@@ -1,7 +1,5 @@
 [workspace]
 members = [
     "maz-secrets",
-    "maz-relay",
-    "maz-extract",
 ]
 resolver = "2"

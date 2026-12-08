@@ -515,7 +515,8 @@ class PoliciesOfTheSameName(unittest.TestCase):
         task = model_review.review_tasks(inv)[0]
         sl = model_review.slice_of(task, inv)
         bundle = model_review.bundle(adapter)
-        bare = model_review.request_size(adapter, model_review.request_for(task, {**sl, 'policies': []}, bundle, None))
+        bare = model_review.request_size(adapter, model_review.request_for(task, {**sl, 'policies': []}, bundle, None,
+                                                                           requirements=REQUIREMENTS))
         limit = bare + 1500
         rec = model_review.review(inv, files(), REQUIREMENTS, adapter, input_budget_limit=limit,
                                   data_context='public_approved_sample')
@@ -731,7 +732,8 @@ def fixed_size(adapter, inv, entry=None):
     first = next(iter(model_review.review_tasks(inv)))
     whole = model_review.slice_of(first, inv)
     return model_review.request_size(adapter, model_review.request_for(first, {**whole, 'policies': []},
-                                                                      model_review.bundle(adapter), entry))
+                                                                      model_review.bundle(adapter), entry,
+                                                                      requirements=REQUIREMENTS))
 
 
 def states(items):
@@ -973,7 +975,8 @@ class TheInputBudgetIsWhatIsSent(unittest.TestCase):
         inv = documents_inventory({'p0': keys})
         adapter = InTurn([])
         first = next(iter(model_review.review_tasks(inv)))
-        request = model_review.request_for(first, model_review.slice_of(first, inv), model_review.bundle(adapter), entry)
+        request = model_review.request_for(first, model_review.slice_of(first, inv), model_review.bundle(adapter), entry,
+                                           requirements=REQUIREMENTS)
         unmasked = model_review.request_size(adapter, request)
         masked = model_review.request_size(adapter, secrets_scan.mask_tree(secrets_scan.Scanner(b'x' * 16), request)[0])
         self.assertGreater(masked - unmasked, 100)
@@ -1016,6 +1019,45 @@ class TheInputBudgetIsWhatIsSent(unittest.TestCase):
         gemini = adapters.GeminiAdapter(api_key='k')
         request['max_output_tokens'] = 64
         self.assertEqual(model_review.request_size(gemini, request), len(gemini.encode_request(request)))
+
+    def test_request_includes_confirmation_requirements_and_reserves_wire_size_not_full_window(self):
+        import io
+        from datetime import datetime, timezone
+        from toolkit import budget as budget_module, model_registry, secrets_scan
+        entry = copy.deepcopy(model_registry.find_model(model_registry.load_registry(), 'gemini-flash'))
+        entry['capability_verified_at'] = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        inv = documents_inventory({'p0': 'owner_id = auth.uid()'})
+        adapter = adapters.GeminiAdapter(api_key='k')
+        sent_payloads = []
+
+        def reply(request, timeout):
+            sent_payloads.append(json.loads(request.data))
+            body = {'candidates': [{'content': {'parts': [{'text': json.dumps(output())}]}, 'finishReason': 'STOP'}],
+                    'usageMetadata': {'promptTokenCount': 100, 'candidatesTokenCount': 20, 'totalTokenCount': 120}}
+            return io.BytesIO(json.dumps(body).encode())
+
+        # $0.10 is far below reserving the full 1M context window (~$0.525) but ample for a small slice (~$0.03)
+        ledger = budget_module.CostLedger(0.10, strict=True)
+        with mock.patch('toolkit.transport.exchange', side_effect=reply):
+            rec = model_review.review(inv, files(), REQUIREMENTS, adapter, registry_entry=entry,
+                                      scanner=secrets_scan.Scanner('s' * 20), data_context='public_approved_sample',
+                                      allowlist={'providers': ['google-gemini']}, ledger=ledger)
+        self.assertEqual(rec['tasks'][0]['coverage'], 'full', rec['tasks'][0]['detail'])
+        prompt_text = sent_payloads[0]['contents'][0]['parts'][0]['text']
+        for req_id in REQUIREMENTS:
+            self.assertIn(req_id, prompt_text)
+
+    def test_review_task_with_ledger_and_missing_entry_blocks_instead_of_crashing(self):
+        from toolkit import budget as budget_module, secrets_scan
+        inv = documents_inventory({'p0': 'true'})
+        task = next(iter(model_review.review_tasks(inv)))
+        sl = model_review.slice_of(task, inv)
+        adapter = adapters.Replay({})
+        rec, raw = model_review.review_task(task, sl, model_review.bundle(adapter), adapter,
+                                            secrets_scan.Scanner('s' * 20), entry=None,
+                                            ledger=budget_module.CostLedger(1.0))
+        self.assertEqual((rec['outcome'], rec['coverage'], raw), ('unavailable', 'blocked', []))
+        self.assertIn('missing registry entry', rec['detail'])
 
 
 class AReportSaysWhyATaskWasNotSent(unittest.TestCase):

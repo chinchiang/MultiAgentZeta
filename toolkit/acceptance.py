@@ -402,10 +402,11 @@ def main(argv, out, err):
             name, sep, directory = item.partition('=')
             if not sep or not name or name in reports:
                 raise ValueError(f'--report takes RUN=DIRECTORY, each run once; got {item!r}')
-            changed = scan.seal_problems(directory)  # TK-DAT-009: a report that was changed is no evidence
+            from toolkit import scan_cli
+            changed = scan_cli.seal_problems(directory)  # TK-DAT-009: a report that was changed is no evidence
             if changed:
                 raise ValueError(f'the report of run {name} in {directory} does not match its seal: ' + '; '.join(changed))
-            reports[name] = json.loads((Path(directory) / scan.REPORT_JSON).read_text(encoding='utf-8'))
+            reports[name] = json.loads((Path(directory) / scan_cli.REPORT_JSON).read_text(encoding='utf-8'))
         unknown = sorted(set(reports) - {r['run'] for r in ground_truth['runs']})
         if unknown:
             raise ValueError(f'the ground truth has no run named {unknown}')

@@ -243,20 +243,6 @@ class RustSecretsParityTests(unittest.TestCase):
         self.assertEqual(rec['tasks'][0]['secrets']['input_masked'], 1)
 
 
-class RustExtractTests(unittest.TestCase):
-    def test_extracts_tables_rls_and_policies_matching_python_extractor(self):
-        if rust_bridge.find_binary('maz-extract') is None:
-            self.skipTest('maz-extract binary not built')
-        from toolkit import extract
-        for version in ('vulnerable', 'patched', 'legit'):
-            with self.subTest(version=version):
-                rs_out = rust_bridge.run_extract(SAMPLES / version)
-                py_out = extract.extract_facts(extract.read_migrations(SAMPLES / version))
-                self.assertEqual(rs_out['rule'], py_out['rule'])
-                self.assertEqual(rs_out['facts'], py_out['facts'])
-                self.assertEqual(rs_out['unresolved'], py_out['unresolved'])
-
-
 def scripted_run(m, adapter, review=None):
     """scan.run() on a scripted stack (toolkit/tests/scripted.py), never a real E1 one: the result must not depend on
     whether the machine running the test has Docker (#108). review replaces model_review.review for the run."""
@@ -328,7 +314,12 @@ class WiredPipelineGovernanceTests(unittest.TestCase):
         # The same through a whole run: a budget that holds the mandatory prefix and little else makes every task
         # partial. The run itself then says it is partial (TK-MOD-006); the report is not edited by hand (#108).
         def tight(*args, **kwargs):
-            kwargs['input_budget_limit'] = prefix_len + 300
+            t0 = next(t for t in model_review.review_tasks(args[0]) if t['id'] == DOCUMENTS)
+            sl0 = model_review.slice_of(t0, args[0])
+            fixed = model_review.request_size(
+                args[3], model_review.request_for(t0, {**sl0, 'policies': []}, model_review.bundle(args[3]),
+                                                  requirements=args[2]))
+            kwargs['input_budget_limit'] = fixed + 100
             return review(*args, **kwargs)
         review = model_review.review
         rep = scripted_run(manifest('vulnerable'), adapters.Replay(recorded()), review=tight)
@@ -389,26 +380,12 @@ class WiredPipelineGovernanceTests(unittest.TestCase):
                 self.assertEqual([p['sent'] for p in task['parts']], [i == allowed_index for i in range(len(parts))])
                 self.assertEqual(mixed['candidates'][0]['input_digest'], parts[allowed_index]['input_digest'])
 
-    def test_relay_process_can_be_constructed_and_closed(self):
-        if rust_bridge.find_binary('maz-relay') is None:
-            self.skipTest('maz-relay binary not built')
-        import socket
-        with socket.socket() as s:
-            s.bind(('127.0.0.1', 0))
-            port = s.getsockname()[1]
-        relay = rust_bridge.RelayProcess(f'127.0.0.1:{port}', '127.0.0.1:1')
-        try:
-            self.assertIsNone(relay.proc.poll())
-        finally:
-            relay.close()
-        self.assertIsNotNone(relay.proc.poll())
-
     def test_cli_model_flag_refuses_unknown_model(self):
         import io
-        from toolkit import scan
+        from toolkit import scan_cli
         err = io.StringIO()
-        code = scan.main(['--manifest', 'nonexistent.json', '--out', '/tmp/x', '--model', 'no-such-model'], io.StringIO(), err)
-        self.assertEqual(code, scan.EXIT_REFUSED)
+        code = scan_cli.main(['--manifest', 'nonexistent.json', '--out', '/tmp/x', '--model', 'no-such-model'], io.StringIO(), err)
+        self.assertEqual(code, scan_cli.EXIT_REFUSED)
         self.assertIn('not in toolkit/model-registry.json', err.getvalue())
 
 

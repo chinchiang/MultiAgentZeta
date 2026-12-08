@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from toolkit import adapters, capability_record, model_registry, model_review, report, scan
+from toolkit import adapters, capability_record, model_registry, model_review, report, scan, scan_cli
 from toolkit.tests import scripted
 from toolkit.tests.test_model_review_path import REQUIREMENTS, TABLES, files, recorded, sample_inventory
 from toolkit.tests.test_scripted_run import passing_read
@@ -79,6 +79,22 @@ class TheRecord(Workspace):
         self.assertEqual(len(doc['verifications']), 2)
         self.assertEqual(store.verified_at(ENTRY, 'tag-1'), later(30))
         self.assertEqual(store.verified_at({**ENTRY, 'id': 'other'}, 'tag-1'), NOW)
+
+    def test_verified_at_compares_parsed_timestamps_not_lexicographical_strings(self):
+        self.path.parent.mkdir()
+        earlier = '2026-12-08T10:00:00Z'
+        later_subsec = '2026-12-08T10:00:00.500000Z'  # '.' < 'Z' lexicographically, but chronologically later
+        later_offset = '2026-12-08T18:00:01+08:00'    # 10:00:01Z
+        self.path.write_text(json.dumps({'schema': capability_record.SCHEMA, 'verifications': [
+            {**ENTRY, 'credential': 'tag-1', 'verified_at': earlier},
+            {**ENTRY, 'credential': 'tag-1', 'verified_at': later_subsec},
+        ]}), encoding='utf-8')
+        self.assertEqual(self.store().verified_at(ENTRY, 'tag-1'), later_subsec)
+        self.path.write_text(json.dumps({'schema': capability_record.SCHEMA, 'verifications': [
+            {**ENTRY, 'credential': 'tag-1', 'verified_at': later_subsec},
+            {**ENTRY, 'credential': 'tag-1', 'verified_at': later_offset},
+        ]}), encoding='utf-8')
+        self.assertEqual(self.store().verified_at(ENTRY, 'tag-1'), later_offset)
 
     def test_the_file_holds_the_tag_and_never_the_credential(self):
         store = self.store()
@@ -282,7 +298,7 @@ class TheCommandLine(Workspace):
             return io.BytesIO(json.dumps(self.PROBE_REPLY if probe else self.REVIEW_REPLY).encode())
         err = io.StringIO()
         with mock.patch.dict('os.environ', GEMINI_API_KEY=key), mock.patch('toolkit.transport.exchange', side_effect=reply):
-            code = scan.main(['--manifest', str(manifest), '--out', str(self.work / name), *more], io.StringIO(), err,
+            code = scan_cli.main(['--manifest', str(manifest), '--out', str(self.work / name), *more], io.StringIO(), err,
                              prepare=prepare)
         report_file = self.work / name / 'report.json'
         return code, sent, json.loads(report_file.read_text()) if report_file.exists() else None, err.getvalue()

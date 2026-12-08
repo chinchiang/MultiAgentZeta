@@ -8,7 +8,7 @@ import signal
 import socket
 from pathlib import Path
 
-from toolkit import control, e1, environment, journal as run_journal, report
+from toolkit import control, e1, environment, journal as run_journal, report, scan, scan_common
 
 # --- command line (〈定義：命令列入口〉) -----------------------------------------------
 
@@ -35,7 +35,7 @@ def _seal(directory, created):
     the directory is never inside the source under test (TK-SBX-005)."""
     names = [REPORT_JSON, REPORT_MARKDOWN] + [n for n in (run_journal.FILE,) if (directory / n).exists()]
     digests = {name: 'sha256:' + hashlib.sha256((directory / name).read_bytes()).hexdigest() for name in names}
-    _write_new(directory, SEAL, json.dumps({'sealed_at': __import__("toolkit.scan", fromlist=["_now"])._now(),
+    _write_new(directory, SEAL, json.dumps({'sealed_at': scan_common._now(),
                                             'files': digests}, indent=2) + '\n', created)
     for name in (*names, SEAL):
         (directory / name).chmod(0o444)
@@ -186,11 +186,11 @@ def load_resume(directory):
             and isinstance(head.get('pid'), int) and head['pid'] != os.getpid() and _alive(head['pid'])):
         raise _Refused(f'cannot resume: run {head["run_id"]} has not ended and process {head["pid"]} is still '
                        f'there; resuming would remove the environment it is using')
-    from toolkit.scan import Resume
-    return Resume(run_id=head['run_id'], inputs=head['inputs'], jobs=head['jobs'],
-                  completed={e['test_id']: e for e in results}, dispatched={e['test_id'] for e in sent},
-                  source='report' if sealed else 'journal', journal_digest=__import__("toolkit.control", fromlist=["file_digest"]).file_digest(directory / run_journal.FILE),
-                  report_digest=__import__("toolkit.control", fromlist=["file_digest"]).file_digest(directory / REPORT_JSON) if sealed else None)
+    return scan_common.Resume(run_id=head['run_id'], inputs=head['inputs'], jobs=head['jobs'],
+                              completed={e['test_id']: e for e in results}, dispatched={e['test_id'] for e in sent},
+                              source='report' if sealed else 'journal',
+                              journal_digest=control.file_digest(directory / run_journal.FILE),
+                              report_digest=control.file_digest(directory / REPORT_JSON) if sealed else None)
 
 
 ABORT_SIGNALS = ('SIGINT', 'SIGTERM')
@@ -311,8 +311,7 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
     except OSError as e:
         print(f'not started: the journal cannot be written in {args.out}: {e.strerror or e}', file=err)
         return EXIT_REFUSED
-    from toolkit import scan
-    abort = scan.Abort()
+    abort = scan_common.Abort()
     signals = _Signals(abort, err)
     created = []  # the files of the report written so far
     try:

@@ -17,6 +17,8 @@
   - v1.4.131 更正 v1.4.125：當時說 JWT 的 JSON 判斷（編碼偵測、`NaN` 與 `Infinity`、超過 4300 位的整數、重複的鍵）兩者相同，並沒有驗證到。測試的 JWT 邊界案例標頭是 `{}`，編碼為 `e30`，JWT 規則要求 `eyJ` 開頭，所以這些案例從未被當成 JWT；隨機文字也沒有刻意涵蓋這些判斷：片段裡的完整 JWT 只有一般內容的 `service_role` 與 `anon`，邊界案例的內容只在偶然與單獨的 `eyJ…` 標頭片段拼接成 JWT 時才被判斷到。兩者在這些案例上「相同」，是因為都沒有判斷。2026-12-08 換成標準標頭後，19 個邊界案例中 10 個判為服務角色，兩者仍完全相同，這段說法才有依據；另加一項測試，要求內建掃描器判出的正是那 10 個，標頭再失效時測試會失敗，不會因為兩者一致地不判斷而通過。
   - v1.4.134 JWT 內容的整數位數上限改為兩者共用：`RustScanner` 每次請求都把呼叫的 Python 的 `sys.get_int_max_str_digits()` 以 `int_max_str_digits` 欄位傳給 `maz-secrets`，`maz-secrets` 以它判斷整數是否被拒（0 為沒有上限），沒有這個欄位時用 Python 的預設 4300。原本 `maz-secrets` 寫死 4300，內建掃描器跟著執行期上限，以改過上限的 Python 執行時，兩者對含長整數的 JWT 判斷不同（是否判為服務角色、之後的巢狀是否超過 900 層而失敗）；v1.4.133 讓內建掃描器的深度判斷跟著執行期上限時，只改了 Python 一方，不符合 `CODING_STANDARDS.md` 第 16 條。差異比對測試在上限 4300、10,000 與 0 下比對兩者，結果相同。規格「未涵蓋」的 4300 位一項因此刪除。
 
+  - v1.4.135 移除從未進入執行期路徑的 `rust/maz-extract` 與 `rust/maz-relay`（及其橋接包裝與差異比對測試）：正式盤點與 E1 回送連線皆由 Python（`toolkit/extract.py`、`toolkit/forward.py`，其中 `forward.Relay` 支援容器重啟後動態查 IP，而 `maz-relay` 僅支援靜態位址）負責，保留這兩個未上線 crate 只增加雙邊維護成本。`rust/` 工作區聚焦於已在執行期路徑上的 `maz-secrets`（規則同步升至 `maz-secrets-rules-v3`）。
+
 ## 背景
 
 ADR-0002 決定工具包以 Python 為預設語言，信任邊界與解析不可信輸入的元件採用 Rust，並將「Python 與 Rust 的銜接方式（獨立執行檔加結構化輸入輸出，或 PyO3 擴充模組）」留待第一個 Rust 元件時決定。
@@ -27,10 +29,9 @@ ADR-0002 決定工具包以 Python 為預設語言，信任邊界與解析不可
 - **記憶體安全**：所有 Rust crate 頂端一律宣告 `#![forbid(unsafe_code)]`，由編譯器強制禁止 `unsafe`。
 - **相依原則**：優先使用 Rust 標準函式庫（`std`），減少外部 crate 供應鏈暴露面（`TK-SUP-002`）。
 - **硬逾時與故障隔離**：Python 主控制器透過 `subprocess.run(..., timeout=...)` 呼叫 Rust 執行檔；逾時或子行程異常時由作業系統強制終止子行程，控制器依 `TK-SEC-002`／`TK-RUN-001` 記為受阻，絕不拖垮主程序。
-- **首批元件**：
+- **執行期元件**：
   - `rust/maz-secrets`：送出前與專案檔案的機密掃描與遮罩，不使用會回溯的正規表示式，規則逐條依照 `toolkit/secrets_scan.py`（v1.4.125 起），一次執行以它遮罩（v1.4.129 起）。在已試過的輸入形狀上，掃描時間與輸入長度成正比，見修訂 v1.4.96、v1.4.103 與 v1.4.115。
-  - `rust/maz-relay`：E1 內部網路回送 TCP 轉發器（對應 `toolkit/forward.py`）。
-  - `rust/maz-extract`：SQL RLS 確定性事實擷取器（對應 `toolkit/extract.py`）。
+  - （已於 v1.4.135 移除）`rust/maz-relay` 與 `rust/maz-extract` 原為首批嘗試元件，但未曾進入執行期路徑，已移除以避免重複實作的維護負擔。
 
 ## 考慮過的其他做法
 
@@ -39,6 +40,6 @@ ADR-0002 決定工具包以 Python 為預設語言，信任邊界與解析不可
 ## 影響
 
 - `rust/` 目錄建立 Cargo workspace，CI（`.github/workflows/docs-check.yml`）加入 `cargo test --manifest-path rust/Cargo.toml`。
-- Python 端透過薄封裝呼叫編譯後的執行檔，並保留純 Python 實作作為比對基準；`maz-relay` 與 `maz-extract` 沒有執行檔時，執行期照舊使用 Python 實作。
+- Python 端透過薄封裝（`toolkit/rust_bridge.py`）呼叫編譯後的 `maz-secrets` 執行檔，並保留純 Python 實作作為規則定義與比對基準。
 - 第 16 條（對應實作一致）在 `maz-secrets` 進入執行期路徑後只剩「兩方一起改」一條路：改動其中一方會影響輸出的行為，另一方同一個提交裡一起改。
 - v1.4.88 到 v1.4.128，執行期的機密掃描一律使用純 Python 實作，不因有執行檔就改用 Rust：兩套實作只有在規則與結果經驗證一致後，才能互相取代（#109）。自 v1.4.129 起改為一律使用 `maz-secrets`，沒有執行檔的機器上，有模型審查的執行受阻：同樣不依機器擇一，代價是使用者須先建置 Rust 元件，env-tests 也在測試前建置。

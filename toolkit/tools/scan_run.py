@@ -23,5 +23,5 @@ if __name__ == '__main__':
             stream.reconfigure(encoding='utf-8')
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))
-    from toolkit import scan
-    sys.exit(scan.main(sys.argv[1:], sys.stdout, sys.stderr))
+    from toolkit import scan_cli
+    sys.exit(scan_cli.main(sys.argv[1:], sys.stdout, sys.stderr))

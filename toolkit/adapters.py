@@ -133,11 +133,12 @@ class GeminiAdapter:
         return capability_record.credential_tag(salt, self._api_key)
 
     def _build_payload(self, request):
-        prompt = (
-            f"{request['prompt']}\n\n"
-            f"Checklist:\n{json.dumps(request['checklist'], ensure_ascii=False)}\n\n"
-            f"Slice:\n{json.dumps(request['slice'], ensure_ascii=False)}"
-        )
+        parts = [f"{request['prompt']}\n\n"]
+        if request.get('requirements'):
+            parts.append(f"Requirements:\n{json.dumps(request['requirements'], ensure_ascii=False)}\n\n")
+        parts.append(f"Checklist:\n{json.dumps(request['checklist'], ensure_ascii=False)}\n\n")
+        parts.append(f"Slice:\n{json.dumps(request['slice'], ensure_ascii=False)}")
+        prompt = ''.join(parts)
         return {
             'contents': [{'role': 'user', 'parts': [{'text': prompt}]}],
             'generationConfig': {
@@ -244,7 +245,10 @@ class GeminiAdapter:
     def _usage(body):
         """TK-BUD-001: account only for complete, consistent standard-tier text usage."""
         usage = body.get('usageMetadata') if isinstance(body, dict) else None
-        if not isinstance(usage, dict) or usage.get('serviceTier', 'standard') != 'standard':
+        if not isinstance(usage, dict):
+            return None
+        tier = usage.get('serviceTier', 'standard')
+        if not isinstance(tier, str) or tier.lower() != 'standard':
             return None
         prompt = usage.get('promptTokenCount')
         total = usage.get('totalTokenCount')
@@ -275,7 +279,12 @@ class GeminiAdapter:
                 if e.code == 429:
                     return Answer('rate_limited', detail='HTTP 429 from provider')
                 if e.code == 400:
-                    return Answer('format_error', detail='HTTP 400: unsupported parameter or invalid request')
+                    try:
+                        said = e.read(4096).decode('utf-8', 'replace').strip()
+                    except (OSError, http.client.HTTPException):
+                        said = ''
+                    detail = f'HTTP 400: {said}' if said else 'HTTP 400: unsupported parameter or invalid request'
+                    return Answer('format_error', detail=detail)
                 return Answer('unavailable', detail=f'HTTP {e.code} from provider')
         except TimeoutError:
             return Answer('timeout', detail='provider request timed out')

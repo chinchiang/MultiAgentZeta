@@ -56,18 +56,18 @@ class Validate(unittest.TestCase):
         secrets = doc['model_review']['secrets']
         ran = rust_bridge.file_sha256(binary)
         self.assertEqual(secrets['scanner'], {'name': 'maz-secrets', 'binary_sha256': ran})  # a run masks with it
-        self.assertIn(f'掃描器 `maz-secrets`（執行檔摘要 `sha256:{ran}`），規則版本 `maz-secrets-rules-v2`',
+        self.assertIn(f'掃描器 `maz-secrets`（執行檔摘要 `sha256:{ran}`），規則版本 `maz-secrets-rules-v3`',
                       report.render_markdown(doc))
         digest = 'a' * 64
-        rust = {'scanner': {'name': 'maz-secrets', 'binary_sha256': digest}, 'rule_version': 'maz-secrets-rules-v2'}
-        built_in = {'scanner': {'name': 'built-in', 'binary_sha256': None}, 'rule_version': 'secret-rules-v2'}
+        rust = {'scanner': {'name': 'maz-secrets', 'binary_sha256': digest}, 'rule_version': 'maz-secrets-rules-v3'}
+        built_in = {'scanner': {'name': 'built-in', 'binary_sha256': None}, 'rule_version': 'secret-rules-v3'}
         for name, change, valid in (
                 ('maz-secrets with its digest', rust, True),
                 ('maz-secrets without a digest', {**rust, 'scanner': {'name': 'maz-secrets', 'binary_sha256': None}}, False),
-                ('maz-secrets with the built-in rules', {**rust, 'rule_version': 'secret-rules-v2'}, False),
+                ('maz-secrets with the built-in rules', {**rust, 'rule_version': 'secret-rules-v3'}, False),
                 ('built-in', built_in, True),
                 ('built-in with a digest', {**built_in, 'scanner': {'name': 'built-in', 'binary_sha256': digest}}, False),
-                ('built-in with other rules', {**built_in, 'rule_version': 'maz-secrets-rules-v2'}, False),
+                ('built-in with other rules', {**built_in, 'rule_version': 'maz-secrets-rules-v3'}, False),
                 ('a digest that is no sha256', {'scanner': {'name': 'other', 'binary_sha256': 'abc'}}, False),
                 ('no scanner', None, False)):
             with self.subTest(name):
@@ -79,7 +79,7 @@ class Validate(unittest.TestCase):
                 self.assertEqual(report.validate(changed) == [], valid, report.validate(changed))
         changed = copy.deepcopy(doc)
         changed['model_review']['secrets'].update(built_in)
-        self.assertIn('掃描器 `built-in`（內建，無執行檔），規則版本 `secret-rules-v2`', report.render_markdown(changed))
+        self.assertIn('掃描器 `built-in`（內建，無執行檔），規則版本 `secret-rules-v3`', report.render_markdown(changed))
 
     def test_split_task_json_and_markdown_retain_the_answered_part(self):
         from toolkit.tests.test_injection import run_with, with_claim

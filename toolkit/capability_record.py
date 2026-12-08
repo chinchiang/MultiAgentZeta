@@ -13,6 +13,7 @@ adapter version) with one credential; the credential is held as a hash keyed wit
 itself. Nothing here decides freshness: the time is handed to model_registry.check_capabilities, which does.
 A record that cannot be read is no verification, and one that cannot be written stops nothing.
 """
+from datetime import datetime, timezone
 import hashlib
 import hmac
 
@@ -35,6 +36,16 @@ def credential_tag(salt, credential):
 
 def _key(entry, tag):
     return {**{name: entry.get(name) for name in IDENTITY}, 'credential': tag}
+
+
+def _parse_iso(text):
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return None
+    return dt.astimezone(timezone.utc)
 
 
 def _whole(item):
@@ -80,7 +91,11 @@ class Store:
             return None
         key = _key(entry, tag)
         times = [item['verified_at'] for item in entries if all(item[name] == key[name] for name in key)]
-        return max(times) if times else None
+        if not times:
+            return None
+        parsed = [(_parse_iso(t), t) for t in times]
+        valid = [(dt, t) for dt, t in parsed if dt is not None]
+        return max(valid, key=lambda pair: pair[0])[1] if valid else max(times)
 
     def record(self, entry, tag, now):
         """Write that this entry was verified with this credential at `now` (ISO 8601 UTC), replacing what the

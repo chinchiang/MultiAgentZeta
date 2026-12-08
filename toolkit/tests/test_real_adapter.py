@@ -15,6 +15,7 @@ class GeminiAdapterMappingTests(unittest.TestCase):
         adapter = adapters.GeminiAdapter(api_key='fake-key')
         req = {
             'prompt': 'Review this.',
+            'requirements': ['S2-OWNER-ONLY@documents'],
             'checklist': [],
             'slice': {'task': DOCUMENTS},
             'output_format': model_review.OUTPUT_SCHEMA, 'max_output_tokens': 127,
@@ -23,6 +24,7 @@ class GeminiAdapterMappingTests(unittest.TestCase):
         self.assertEqual(payload['generationConfig']['responseMimeType'], 'application/json')
         self.assertIn('responseJsonSchema', payload['generationConfig'])
         self.assertEqual(payload['generationConfig']['maxOutputTokens'], 127)
+        self.assertIn('S2-OWNER-ONLY@documents', payload['contents'][0]['parts'][0]['text'])
         self.assertNotIn('tools', payload)
         self.assertNotIn('toolConfig', payload)
 
@@ -69,6 +71,21 @@ class GeminiAdapterMappingTests(unittest.TestCase):
             with self.subTest(outcome=outcome):
                 adapter = adapters.GeminiAdapter(api_key='fake-key', opener=Replies(reply))
                 self.assertEqual(adapter.review(req).outcome, outcome)
+
+    def test_http_400_preserves_provider_error_body_and_service_tier_is_case_insensitive(self):
+        req = {'prompt': 'p', 'checklist': [], 'slice': {}, 'output_format': {}, 'max_output_tokens': 32}
+        err = urllib.error.HTTPError('u', 400, 'bad', {}, io.BytesIO(b'{"error":{"message":"bad schema field"}}'))
+        ans = adapters.GeminiAdapter(api_key='fake-key', opener=Replies(err)).review(req)
+        self.assertEqual(ans.outcome, 'format_error')
+        self.assertIn('bad schema field', ans.detail)
+        for tier in ('standard', 'STANDARD', 'Standard'):
+            usage = adapters.GeminiAdapter._usage({
+                'usageMetadata': {'serviceTier': tier, 'promptTokenCount': 10, 'candidatesTokenCount': 5, 'totalTokenCount': 15}
+            })
+            self.assertEqual(usage, (10, 0, 5))
+        self.assertIsNone(adapters.GeminiAdapter._usage({
+            'usageMetadata': {'serviceTier': 'PRIORITY', 'promptTokenCount': 10, 'candidatesTokenCount': 5, 'totalTokenCount': 15}
+        }))
 
     def test_a_connection_that_ends_mid_response_is_a_truncated_answer_not_an_exception(self):
         # TK-MOD-006 (#129): http.client.IncompleteRead is no OSError
