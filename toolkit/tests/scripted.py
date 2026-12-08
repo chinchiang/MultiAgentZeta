@@ -30,6 +30,7 @@ class World:
     mutates: bool = False
     observer_error: Exception | None = None  # raised by every observer query (a timeout, a missing tool)
     observer_text: str | None = None  # replaces the table query's output, e.g. text in the wrong shape
+    observer_failure: str | None = None  # every observer query exits 1 with this on standard error
     http_error: Exception | None = None  # raised by every request of the data API
     revoked: set = field(default_factory=set)  # session tokens a logout ended
     http_calls: list = field(default_factory=list)
@@ -76,6 +77,8 @@ class Transport:
             raise subprocess.TimeoutExpired(command, timeout)
         if (env or {}).get('PGPASSWORD') != OBSERVER_PASSWORD:
             return subprocess.CompletedProcess(command, 2, '', 'password authentication failed for user')
+        if w.observer_failure is not None:
+            return subprocess.CompletedProcess(command, 1, '', w.observer_failure)
         sql = command[-1]
         if 'where title =' in sql:
             title = sql.split("title = '", 1)[1].split("'", 1)[0]

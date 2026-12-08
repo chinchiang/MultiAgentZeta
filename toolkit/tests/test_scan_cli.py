@@ -517,6 +517,9 @@ class CommandLine(unittest.TestCase):
         worlds = {
             'observer-refused': scripted.World(attempt=(403, []), observer_error=OSError(13, f'psql: FATAL for {password}')),
             'observer-garbled': scripted.World(attempt=(403, []), observer_text=f'not a table {password}'),
+            # psql ran and failed, and said so with the password in it: the path #157 is about
+            'observer-query-failed': scripted.World(attempt=(403, []),
+                                                    observer_failure=f'psql: error: connection to {password} failed'),
             'api-down': scripted.World(attempt=(403, []), http_error=transport.RequestFailed('GET /rest/v1/documents: reset')),
         }
         for name, world in worlds.items():
