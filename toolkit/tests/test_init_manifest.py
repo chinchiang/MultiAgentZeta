@@ -129,6 +129,28 @@ class InitManifestTests(unittest.TestCase):
         self.assertIn('refused:', err.getvalue())
         self.assertEqual(self.contents(), before)
 
+    def test_a_project_that_is_no_directory_is_refused_and_nothing_is_written(self):
+        # its digest would be the one of no file at all: a manifest no run of that project could use
+        afile = self.root / 'a-file'
+        afile.write_text('x', encoding='utf-8')
+        for project in (self.root / 'does-not-exist', afile):
+            with self.subTest(project=project.name):
+                with self.assertRaisesRegex(init_manifest.Refused, 'is not a directory; nothing was written'):
+                    init_manifest.scaffold(project, self.ctrl)
+                self.assertFalse(self.ctrl.exists())
+
+    def test_the_salt_is_readable_by_its_owner_only_whatever_the_umask(self):
+        # 〈定義：機密掃描與遮罩〉 鹽值: the key of every fingerprint; created so, never readable by more for a while
+        import os
+        import stat
+        before = os.umask(0)
+        try:
+            paths = self.scaffold()
+        finally:
+            os.umask(before)
+        self.assertEqual(stat.S_IMODE(paths['secret_salt'].stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(paths['manifest'].stat().st_mode), 0o644)
+
     def test_a_control_directory_inside_the_project_is_refused(self):
         with self.assertRaises(control.RecordUnusable):
             init_manifest.scaffold(self.proj, self.proj / 'inside')

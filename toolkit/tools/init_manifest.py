@@ -14,6 +14,7 @@ a record a person filled in is not the tool's to replace.
 import argparse
 import hashlib
 import json
+import os
 import secrets
 import sys
 from pathlib import Path
@@ -39,8 +40,11 @@ def authorization_template(sample_id):
             'roles': {'app_owner': '', 'operator': ''}, 'issued_by': '', 'issued_at': '', 'extra_approvals': []}
 
 
-def _write_new(path, doc):
-    with open(path, 'x', encoding='utf-8', newline='\n') as f:  # exclusive: never over a file that appeared meanwhile
+def _write_new(path, doc, mode=0o644):
+    """Write doc to a file that must not exist yet (exclusive: never over a file that appeared meanwhile), created
+    with `mode` (less what the umask takes away): the file is never readable by more than that, not even briefly."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    with open(fd, 'w', encoding='utf-8', newline='\n') as f:
         f.write(json.dumps(doc, ensure_ascii=False, indent=2) + '\n')
 
 
@@ -48,6 +52,8 @@ def scaffold(project_dir, control_dir, *, manifest_id='scan-manifest-1', commit=
     """Write manifest.json, secret-salt.json and authorization.template.json into `control_dir`, outside
     `project_dir`. Raises Refused when any of them, or an issued authorization.json, is already there."""
     project = Path(project_dir)
+    if not project.is_dir():  # its digest would be the one of no file at all, and no run could use it
+        raise Refused(f'the project {project} is not a directory; nothing was written')
     out = control.outside_source(control_dir, project, 'control directory')
     existing = [name for name in (MANIFEST, SALT, TEMPLATE, AUTHORIZATION) if (out / name).exists()]
     if existing:
@@ -55,7 +61,8 @@ def scaffold(project_dir, control_dir, *, manifest_id='scan-manifest-1', commit=
                       f'once: choose a new directory, or edit the files that are there')
     out.mkdir(parents=True, exist_ok=True)
     salt_path = out / SALT
-    _write_new(salt_path, {'salt': secrets.token_hex(32)})
+    # 〈定義：機密掃描與遮罩〉 鹽值: the key of every secret's fingerprint; only its owner reads it
+    _write_new(salt_path, {'salt': secrets.token_hex(32)}, mode=0o600)
     _write_new(out / TEMPLATE, authorization_template(sample_id))
     manifest_doc = {
         'schema_version': '1',
