@@ -441,10 +441,26 @@ def _take_host():
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
+        owner = _lock_owner(fd)
         os.close(fd)
+        if owner is not None:  # 〈定義：E1 隔離〉 一台宿主機一個環境: any user who can write /tmp can take it
+            return (f'the E1 lock {LOCK_PATH} is held, and the file was created by another user ({owner}): either '
+                    f'that user runs the E1 environment, or the lock is taken from outside the toolkit')
         return f'another run on this host is using the E1 environment (it holds {LOCK_PATH})'
     _host.update(fd=fd, holders=1)
     return None
+
+
+def _lock_owner(fd):
+    """The user who created the lock file, as 'name (uid n)', or None when it is this process's user."""
+    uid = os.fstat(fd).st_uid
+    if uid == os.getuid():
+        return None
+    try:
+        import pwd
+        return f'{pwd.getpwuid(uid).pw_name} (uid {uid})'
+    except (ImportError, KeyError):
+        return f'uid {uid}'
 
 
 def _give_host():

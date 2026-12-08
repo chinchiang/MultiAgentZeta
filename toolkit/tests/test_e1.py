@@ -2024,6 +2024,18 @@ class OneEnvironmentPerHost(unittest.TestCase):
         self.assertIn('nothing was started, stopped or removed', result.reason)
         self.assertEqual(self.commands, [])  # neither docker nor supabase: what is there may be the other run's
 
+    def test_a_lock_another_user_created_is_named_with_that_user(self):
+        # 〈定義：E1 隔離〉: whoever can write the temporary directory can create and hold the lock; a run that
+        # cannot have it says who created it, instead of naming another run of its own
+        self.held_elsewhere()
+        with self.mock.patch.object(e1.os, 'getuid', return_value=os.getuid() + 1):
+            result = e1.prepare(SAMPLES / 'patched')
+        self.assertEqual((type(result), result.step), (e1.Blocked, 'source_build'))
+        self.assertIn(f'the file was created by another user (', result.reason)
+        self.assertIn(f'uid {os.getuid()})', result.reason)
+        self.assertNotIn('another run on this host', result.reason)
+        self.assertEqual(self.commands, [])
+
     def test_a_resume_that_cannot_have_the_environment_removes_nothing(self):
         self.held_elsewhere()
         with self.assertRaisesRegex(RuntimeError, 'another run on this host .* nothing was removed'):
