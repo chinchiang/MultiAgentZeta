@@ -11,14 +11,17 @@ from toolkit import acceptance
 from toolkit.tools import check_rust_toolchain as check
 
 REPO = Path(__file__).resolve().parents[2]
-PINNED = {'version': '1.93.1', 'commit': 'c' * 40, 'binary_sha256': 'd' * 64, 'source': 'somewhere'}
+COMPONENTS_STD = 'rust-std-x86_64-unknown-linux-gnu'
+PINNED = {'version': '1.93.1', 'commit': 'c' * 40, 'binary_sha256': 'd' * 64, 'toolchain_sha256': 'a' * 64,
+          'source': 'somewhere'}
 TOOLCHAIN = '[toolchain]\nchannel = "1.93.1"\n'
 VERBOSE = ('rustc 1.93.1 (cccccccc 2026-02-11)\nbinary: rustc\ncommit-hash: ' + 'c' * 40
            + '\ncommit-date: 2026-02-11\nhost: x86_64-unknown-linux-gnu\nrelease: 1.93.1\nLLVM version: 21.1.8\n')
 
 
 def found(**changes):
-    return {'version': '1.93.1', 'commit': 'c' * 40, 'binary': '/x/rustc', 'binary_sha256': 'd' * 64, **changes}
+    return {'version': '1.93.1', 'commit': 'c' * 40, 'binary': '/x/rustc', 'binary_sha256': 'd' * 64,
+            'toolchain_sha256': 'a' * 64, **changes}
 
 
 class TheToolchainInUseIsThePinnedOne(unittest.TestCase):
@@ -26,20 +29,21 @@ class TheToolchainInUseIsThePinnedOne(unittest.TestCase):
         self.assertEqual(check.problems(PINNED, found(), TOOLCHAIN), [])
 
     def test_each_thing_that_differs_is_a_problem_and_says_both_values(self):
-        for name, other in (('version', '1.97.0'), ('commit', 'e' * 40), ('binary_sha256', 'f' * 64)):
+        for name, other in (('version', '1.97.0'), ('commit', 'e' * 40), ('binary_sha256', 'f' * 64),
+                            ('toolchain_sha256', 'b' * 64)):
             with self.subTest(name=name):
                 problems = check.problems(PINNED, found(**{name: other}), TOOLCHAIN)
                 self.assertEqual(problems, [f'rustc {name} is {other}, the support matrix pins {PINNED[name]}'])
 
     def test_what_could_not_be_learned_is_not_a_match(self):
-        for name in ('version', 'commit', 'binary_sha256'):
+        for name in ('version', 'commit', 'binary_sha256', 'toolchain_sha256'):
             with self.subTest(name=name):
                 problems = check.problems(PINNED, found(**{name: None}), TOOLCHAIN)
                 self.assertEqual(problems, [f'rustc {name} is not known, the support matrix pins {PINNED[name]}'])
 
     def test_a_matrix_that_pins_nothing_or_less_is_a_problem(self):
         self.assertEqual(check.problems(None, found(), TOOLCHAIN), ['the support matrix has no tools.rustc'])
-        for name in ('version', 'commit', 'binary_sha256'):
+        for name in ('version', 'commit', 'binary_sha256', 'toolchain_sha256'):
             with self.subTest(name=name):
                 for value in (None, '', 5):
                     pinned = {**PINNED, name: value}
@@ -64,7 +68,8 @@ class TheToolchainInUseIsThePinnedOne(unittest.TestCase):
             got = check.found_toolchain(run=run, which=lambda name: self.fail('rustup answered'))
         self.assertEqual(asked, [['rustc', '--version', '--verbose'], ['rustup', 'which', 'rustc']])
         self.assertEqual(got, {'version': '1.93.1', 'commit': 'c' * 40, 'binary': str(compiler),
-                               'binary_sha256': hashlib.sha256(b'the compiler').hexdigest()})
+                               'binary_sha256': hashlib.sha256(b'the compiler').hexdigest(),
+                               'toolchain_sha256': None})  # no component manifests next to it
 
     def test_without_rustup_the_rustc_on_the_path_is_the_compiler(self):
         with tempfile.TemporaryDirectory() as d:
@@ -76,8 +81,68 @@ class TheToolchainInUseIsThePinnedOne(unittest.TestCase):
 
     def test_no_toolchain_at_all_is_nothing_learned(self):
         got = check.found_toolchain(run=lambda argv: None, which=lambda name: None)
-        self.assertEqual(got, {'version': None, 'commit': None, 'binary': None, 'binary_sha256': None})
-        self.assertEqual(len(check.problems(PINNED, got, TOOLCHAIN)), 3)
+        self.assertEqual(got, {'version': None, 'commit': None, 'binary': None, 'binary_sha256': None,
+                               'toolchain_sha256': None})
+        self.assertEqual(len(check.problems(PINNED, got, TOOLCHAIN)), 4)
+
+
+def toolchain(root, files, extra=None):
+    """A toolchain directory as rustup lays it out: files {path: bytes} of the components, each listed as a file
+    in the manifest of the component it is given to (rustc unless extra names another), and its bookkeeping."""
+    lists = {c: [] for c in check.COMPONENTS}
+    for rel, data in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(data)
+        lists[(extra or {}).get(rel, 'rustc')].append(f'file:{rel}')
+    for component, lines in lists.items():
+        (root / 'lib' / 'rustlib' / f'manifest-{component}').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    (root / 'lib' / 'rustlib' / 'components').write_text('\n'.join(check.COMPONENTS) + '\n', encoding='utf-8')
+
+
+class TheToolchainDigest(unittest.TestCase):
+    """Every file the components installed, not the launcher bin/rustc alone: the compiler is the library it loads,
+    and cargo and the standard library are files of their own."""
+    FILES = {'bin/rustc': b'launcher', 'lib/librustc_driver-1.so': b'the compiler', 'bin/cargo': b'cargo',
+             'lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd-1.rlib': b'std'}
+    OWNERS = {'bin/cargo': 'cargo', 'lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd-1.rlib': COMPONENTS_STD}
+
+    def digest(self, files=None, change=None):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            toolchain(root, files or self.FILES, self.OWNERS)
+            if change:
+                change(root)
+            return check.toolchain_digest(root)
+
+    def test_it_is_the_digest_of_the_sorted_lines_of_each_file_and_its_digest(self):
+        lines = ''.join(f'{hashlib.sha256(data).hexdigest()}  {rel}\n' for rel, data in sorted(self.FILES.items()))
+        self.assertEqual(self.digest(), hashlib.sha256(lines.encode()).hexdigest())
+
+    def test_a_change_to_any_file_of_any_component_changes_it(self):
+        before = self.digest()
+        for rel in self.FILES:
+            with self.subTest(rel=rel):
+                self.assertNotEqual(self.digest({**self.FILES, rel: b'another'}), before)
+
+    def test_what_rustup_writes_of_its_own_does_not_change_it(self):
+        def bookkeeping(root):
+            (root / 'lib' / 'rustlib' / 'multirust-channel-manifest.toml').write_text('x', encoding='utf-8')
+            with open(root / 'lib' / 'rustlib' / 'manifest-rustc', 'a', encoding='utf-8') as f:
+                f.write('file:lib/rustlib/manifest-rustc\nfile:lib/rustlib/components\n')
+        self.assertEqual(self.digest(change=bookkeeping), self.digest())
+
+    def test_a_directory_in_a_manifest_stands_for_every_file_under_it(self):
+        def as_directory(root):
+            (root / 'lib' / 'rustlib' / f'manifest-{COMPONENTS_STD}').write_text(
+                'dir:lib/rustlib/x86_64-unknown-linux-gnu\n', encoding='utf-8')
+        self.assertEqual(self.digest(change=as_directory), self.digest())
+
+    def test_a_missing_manifest_or_file_or_an_unknown_line_is_nothing_learned(self):
+        for name, change in (('no manifest of cargo', lambda r: (r / 'lib/rustlib/manifest-cargo').unlink()),
+                             ('a file gone', lambda r: (r / 'bin/cargo').unlink()),
+                             ('an unknown line', lambda r: (r / 'lib/rustlib/manifest-cargo').write_text('link:x\n'))):
+            with self.subTest(name):
+                self.assertIsNone(self.digest(change=change))
 
 
 class WhatTheRepositoryPins(unittest.TestCase):
@@ -91,6 +156,7 @@ class WhatTheRepositoryPins(unittest.TestCase):
         self.assertRegex(self.rustc['version'], r'^\d+\.\d+\.\d+$')
         self.assertRegex(self.rustc['commit'], r'^[0-9a-f]{40}$')
         self.assertRegex(self.rustc['binary_sha256'], r'^[0-9a-f]{64}$')
+        self.assertRegex(self.rustc['toolchain_sha256'], r'^[0-9a-f]{64}$')
         self.assertTrue(self.rustc['source'].strip())
 
     def test_the_toolchain_file_names_the_version_the_matrix_pins(self):
@@ -111,12 +177,13 @@ class WhatTheRepositoryPins(unittest.TestCase):
             if 'rustc' in change['components']:
                 self.assertGreaterEqual(change['date'], '2026-11-30', change)
 
-    def test_acceptance_counts_rustc_as_recorded_only_when_a_change_names_it(self):
-        components = [acceptance._component('tool', 'rustc', self.rustc['version'], self.rustc['source'],
-                                            'sha256:' + self.rustc['binary_sha256'])]
-        gaps = acceptance._supply_chain(components, self.matrix['changes'])['gaps']
-        named = any('rustc' in change['components'] for change in self.matrix['changes'])
-        self.assertEqual([g['missing'] for g in gaps], [] if named else [['change_record']])
+    def test_acceptance_pins_rustc_by_the_whole_toolchain_and_its_gaps_are_the_known_ones(self):
+        from toolkit.tests.test_acceptance import KNOWN_GAPS
+        found, changes, kinds = acceptance.repository_components()
+        rustc = [c for c in found if c['component'] == 'rustc']
+        self.assertEqual(rustc[0]['digest'], 'sha256:' + self.rustc['toolchain_sha256'])
+        gaps = acceptance._supply_chain(rustc, changes, kinds)['gaps']
+        self.assertEqual(gaps, [g for g in KNOWN_GAPS if g['component'] == 'rustc'])
 
 
 if __name__ == '__main__':

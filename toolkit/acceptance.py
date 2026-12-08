@@ -177,7 +177,8 @@ def components(matrix, lock_text, workflows, template):
     CI workflows, template the S2 policy template."""
     found = []
     for name, tool in sorted((matrix.get('tools') or {}).items()):
-        digest = tool.get('binary_sha256')
+        # a toolchain is pinned by all the files it installs, its launcher being one of them (check_rust_toolchain)
+        digest = tool.get('toolchain_sha256') or tool.get('binary_sha256')
         found.append(_component('tool', name, tool.get('version'), tool.get('source'), f'sha256:{digest}' if digest else None))
     found += [_image('service_image', name, pinned) for name, pinned in sorted((matrix.get('services') or {}).items())]
     found += [_image('build_image', name, pinned) for name, pinned in sorted((matrix.get('build_images') or {}).items())]

@@ -59,8 +59,10 @@ def groups(record):
     return {g['group']: g for g in record['groups']}
 
 
-# What the supply-chain group reports of the repository as it is, written here by hand: nothing is missing.
-KNOWN_GAPS = []
+# What the supply-chain group reports of the repository as it is, written here by hand.
+# rustc is pinned by its whole toolchain since 2026-12-08: no run has tested that pin yet (the record of 2026-12-06
+# tested the launcher's digest), until the CI run of the commit that pins it is recorded
+KNOWN_GAPS = [{'component': 'rustc', 'kind': 'tool', 'missing': ['tested_pin']}]
 # What that comes to: the group, and the exit status of the acceptance of the repository's own set
 SUPPLY_CHAIN, EXIT = ('not_passed', 1) if KNOWN_GAPS else ('passed', 0)
 
@@ -379,7 +381,7 @@ class PinnedComponents(unittest.TestCase):
         # the record of 2026-11-28 tested the rules before the review checklist existed: it does not cover it
         without = [c for c in changes if 'checklist-object-authz' not in c['components']]
         self.assertEqual(self.group(found, without, kinds)['gaps'],
-                         [{'component': 'checklist-object-authz', 'kind': 'rule', 'missing': ['change_record']}])
+                         KNOWN_GAPS + [{'component': 'checklist-object-authz', 'kind': 'rule', 'missing': ['change_record']}])
 
 
 class TheRecordAsMarkdown(unittest.TestCase):
