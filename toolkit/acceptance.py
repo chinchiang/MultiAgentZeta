@@ -161,7 +161,12 @@ def _image(kind, name, pinned):
 
 
 LOCKED = re.compile(r'^([A-Za-z0-9._-]+)==([^\s\\]+)')
-ACTION = re.compile(r'uses:\s*([\w./-]+)@([0-9a-f]{40})\s*(?:#\s*(\S+))?')
+# The key `uses` however YAML lets it be written, as docs/toolkit/tools/build.py reads it (block or flow mapping,
+# quoted, spaces before the colon), with the comment after the value, which names the version of a pinned action.
+USES = re.compile(r'(?:^[ \t]*(?:-[ \t]*)?|[{,][ \t]*)(["\']?)uses\1[ \t]*:[ \t]*'
+                  r'("[^"\n]*"|\'[^\'\n]*\'|[^\s,}#]*)[^#\n]*(?:#[ \t]*(\S+))?', re.M)
+COMMIT = re.compile(r'[0-9a-f]{40}')
+UNREADABLE_ACTION = '(a uses: whose action is not on the same line)'
 
 
 def components(matrix, lock_text, workflows, template):
@@ -186,13 +191,19 @@ def components(matrix, lock_text, workflows, template):
             digest = line.split('--hash=', 1)[1].split()[0].rstrip('\\')
             package['digest'] = f'{package["digest"]}, {digest}' if package['digest'] else digest
     actions = {}
-    for text in workflows.values():
-        for name, commit, version in ACTION.findall(text):
-            actions[(name, commit)] = _component('ci_action', name, version, f'github.com/{name}', f'git:{commit}')
-    for file, text in sorted(workflows.items()):  # an action named by a tag or a branch is not pinned
-        for name, ref in re.findall(r'uses:\s*([\w./-]+)@(\S+)', text):
-            if not re.fullmatch(r'[0-9a-f]{40}', ref):
-                actions[(name, ref)] = _component('ci_action', name, ref, f'github.com/{name}', None)
+    for file, text in sorted(workflows.items()):
+        for _, used, comment in USES.findall(text):
+            used = used.strip('\'"')
+            if used.startswith(('./', 'docker://')):
+                continue
+            if not used or used[0] in '|>':  # its action is on the lines after: not one that can be read here
+                actions[('', used)] = _component('ci_action', UNREADABLE_ACTION, None, None, None)
+                continue
+            name, _, ref = used.partition('@')
+            if COMMIT.fullmatch(ref):
+                actions[(name, ref)] = _component('ci_action', name, comment or None, f'github.com/{name}', f'git:{ref}')
+            else:  # an action named by a tag or a branch, or by nothing that can be read here, is not pinned
+                actions[(name, ref)] = _component('ci_action', name, ref or None, f'github.com/{name}', None)
     found += [actions[key] for key in sorted(actions)]
     found.append(_component('rule', template.get('policy_template_id'), str(template.get('version')),
                             'toolkit/policy-templates', policy.template_digest(template)))

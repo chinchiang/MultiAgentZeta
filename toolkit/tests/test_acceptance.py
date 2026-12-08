@@ -267,6 +267,17 @@ class PinnedComponents(unittest.TestCase):
         self.assertEqual((found[self.TEMPLATE['policy_template_id']]['kind'], found['sql-rls-v1']['kind']), ('rule', 'rule'))
         self.assertRegex(found['sql-rls-v1']['digest'], r'^sha256:[0-9a-f]{64}$')
 
+    def test_an_action_is_listed_however_yaml_writes_its_key(self):
+        pinned = '1' * 40
+        workflow = ('      - {uses: a/flow@v1}\n      - {name: x, uses: a/inline@' + pinned + '}\n'
+                    '        "uses": a/quoted@v2\n      - uses : a/spaced@' + pinned + '  # v3.0.0\n'
+                    '      - uses: >-\n          a/folded@v4\n      - uses: ./local\n')
+        found = {c['component']: c for c in acceptance.components(self.MATRIX, self.LOCK, {'w.yml': workflow}, self.TEMPLATE)
+                 if c['kind'] == 'ci_action'}
+        self.assertEqual({name: (c['version'], c['digest']) for name, c in found.items()},
+                         {'a/flow': ('v1', None), 'a/inline': (None, 'git:' + pinned), 'a/quoted': ('v2', None),
+                          'a/spaced': ('v3.0.0', 'git:' + pinned), acceptance.UNREADABLE_ACTION: (None, None)})
+
     def test_what_is_not_pinned_is_listed_as_not_pinned_not_left_out(self):
         found = self.found()
         self.assertEqual((found['engine']['source'], found['engine']['digest']), (None, None))
