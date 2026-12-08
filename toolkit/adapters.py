@@ -22,6 +22,8 @@ import os
 import urllib.error
 import urllib.request
 
+from toolkit import transport
+
 # TK-MOD-006: what a worker can come back with besides an answer. None of them is "nothing found".
 FAILURES = ('refusal', 'empty', 'truncated', 'rate_limited', 'timeout', 'unavailable', 'format_error')
 
@@ -112,11 +114,17 @@ class GeminiAdapter:
     family = 'gemini'
     repository_access = 'none'
 
-    def __init__(self, model_id='gemini-3-flash-preview', *, api_key=None, endpoint=None, timeout=60.0):
+    def __init__(self, model_id='gemini-3-flash-preview', *, api_key=None, endpoint=None, timeout=60.0, opener=None):
         self.model_id = model_id
         self._api_key = api_key if api_key is not None else os.environ.get('GEMINI_API_KEY', '')
         self.endpoint = endpoint or f'https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent'
-        self.timeout = timeout
+        self.timeout = timeout  # the whole of one request, from the connection to its last byte (〈定義：執行限制的執行〉)
+        self._opener = opener  # opener(request, timeout) -> a context manager of the response; transport.exchange
+
+    def _exchange(self, req):
+        """The response to req within self.timeout altogether. transport.exchange is looked up at each call, so
+        that a test can stand in for the network without an adapter of its own."""
+        return (self._opener or transport.exchange)(req, self.timeout)
 
     def credential_tag(self, salt):
         """What this adapter's credential is known by in the control zone's capability verification record
@@ -167,7 +175,7 @@ class GeminiAdapter:
             self.endpoint, data=json.dumps(self.PROBE_PAYLOAD).encode('utf-8'),
             headers={'Content-Type': 'application/json', 'x-goog-api-key': self._api_key}, method='POST')
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with self._exchange(req) as resp:
                 body = json.loads(resp.read().decode('utf-8'))
         except urllib.error.HTTPError as e:
             with e:
@@ -259,7 +267,7 @@ class GeminiAdapter:
             method='POST',
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with self._exchange(req) as resp:
                 body = json.loads(resp.read().decode('utf-8'))
             return replace(self.parse_provider_response(body), usage=self._usage(body))
         except urllib.error.HTTPError as e:

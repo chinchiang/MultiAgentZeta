@@ -62,28 +62,25 @@ class GeminiAdapterMappingTests(unittest.TestCase):
                 self.assertEqual(ans.outcome, expected)
 
     def test_http_errors_and_timeouts_map_to_failures(self):
-        adapter = adapters.GeminiAdapter(api_key='fake-key')
         req = {'prompt': 'p', 'checklist': [], 'slice': {}, 'output_format': {}, 'max_output_tokens': 32}
-        with mock.patch('urllib.request.urlopen', side_effect=urllib.error.HTTPError('u', 429, 'rate', {}, io.BytesIO(b''))):
-            self.assertEqual(adapter.review(req).outcome, 'rate_limited')
-        with mock.patch('urllib.request.urlopen', side_effect=urllib.error.HTTPError('u', 400, 'bad', {}, io.BytesIO(b''))):
-            self.assertEqual(adapter.review(req).outcome, 'format_error')
-        with mock.patch('urllib.request.urlopen', side_effect=TimeoutError):
-            self.assertEqual(adapter.review(req).outcome, 'timeout')
+        for reply, outcome in ((urllib.error.HTTPError('u', 429, 'rate', {}, io.BytesIO(b'')), 'rate_limited'),
+                               (urllib.error.HTTPError('u', 400, 'bad', {}, io.BytesIO(b'')), 'format_error'),
+                               (TimeoutError, 'timeout')):
+            with self.subTest(outcome=outcome):
+                adapter = adapters.GeminiAdapter(api_key='fake-key', opener=Replies(reply))
+                self.assertEqual(adapter.review(req).outcome, outcome)
 
     def test_a_connection_that_ends_mid_response_is_a_truncated_answer_not_an_exception(self):
         # TK-MOD-006 (#129): http.client.IncompleteRead is no OSError
         import http.client
-        adapter = adapters.GeminiAdapter(api_key='fake-key')
         req = {'prompt': 'p', 'checklist': [], 'slice': {}, 'output_format': {}, 'max_output_tokens': 32}
         response = mock.MagicMock()
         response.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b'{"cand')
-        with mock.patch('urllib.request.urlopen', return_value=response):
-            answer = adapter.review(req)
+        answer = adapters.GeminiAdapter(api_key='fake-key', opener=Replies(response)).review(req)
         self.assertEqual((answer.outcome, answer.dispatched, answer.usage), ('truncated', True, None))
         for error in (http.client.RemoteDisconnected('closed'), http.client.BadStatusLine('x')):
-            with mock.patch('urllib.request.urlopen', side_effect=error):
-                self.assertEqual(adapter.review(req).outcome, 'unavailable')
+            adapter = adapters.GeminiAdapter(api_key='fake-key', opener=Replies(error))
+            self.assertEqual(adapter.review(req).outcome, 'unavailable')
 
     @unittest.skipUnless(os.environ.get('MAZ_LIVE_MODEL_TESTS') == '1' and os.environ.get('GEMINI_API_KEY'),
                          'live provider integration tests require MAZ_LIVE_MODEL_TESTS=1 and GEMINI_API_KEY (#21)')
@@ -101,8 +98,23 @@ class GeminiAdapterMappingTests(unittest.TestCase):
         self.assertTrue(t['item_states'])
 
 
+class Replies:
+    """An opener for GeminiAdapter (opener=): each request gets the next reply, an exception is raised, anything
+    else given back as the response; the requests are kept in `sent`."""
+
+    def __init__(self, *replies):
+        self.replies, self.sent = list(replies), []
+
+    def __call__(self, request, timeout):
+        self.sent.append(request)
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if isinstance(reply, BaseException) or (isinstance(reply, type) and issubclass(reply, BaseException)):
+            raise reply
+        return reply
+
+
 def provider_reply(text='{"ok": true}', usage=None, finish='STOP'):
-    """A generateContent response body, as bytes behind a context manager, as urlopen gives it."""
+    """A generateContent response body, as bytes behind a context manager, as an opener gives it."""
     body = {'candidates': [{'content': {'parts': [{'text': text}]}, 'finishReason': finish}],
             'usageMetadata': usage if usage is not None else {'promptTokenCount': 20, 'candidatesTokenCount': 5,
                                                               'totalTokenCount': 25}}
@@ -113,18 +125,76 @@ def http_error(code, body=b''):
     return urllib.error.HTTPError('u', code, 'x', {}, io.BytesIO(body))
 
 
+class AProviderThatTricklesIsCutOffAtTheTimeLimit(unittest.TestCase):
+    """〈定義：執行限制的執行〉 時間: the adapter's time limit bounds the whole request, the probe and the review alike.
+    A socket's timeout bounds each read only: a provider that sends a byte at a time, each within it, kept a
+    request of 1 s going for 4.8 s, and its answer was taken."""
+
+    def trickling(self):
+        import socket
+        import threading
+        import time
+        body = json.dumps({'candidates': [{'content': {'parts': [{'text': '{"ok": true}'}]}, 'finishReason': 'STOP'}]}).encode()
+        srv = socket.socket()
+        srv.bind(('127.0.0.1', 0))
+        srv.listen(2)
+        self.addCleanup(srv.close)
+
+        def serve():
+            for _ in range(2):
+                try:
+                    conn, _ = srv.accept()
+                except OSError:
+                    return
+                with conn:
+                    conn.recv(65536)
+                    try:
+                        conn.sendall(f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n'.encode())
+                        for i in range(len(body)):
+                            time.sleep(0.3)  # each byte within the read timeout of 1 s
+                            conn.sendall(body[i:i + 1])
+                    except OSError:
+                        pass  # the adapter gave up on it
+        threading.Thread(target=serve, daemon=True).start()
+        patcher = mock.patch.dict('os.environ', {'no_proxy': '127.0.0.1', 'NO_PROXY': '127.0.0.1'})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return adapters.GeminiAdapter(api_key='fake-key', endpoint=f'http://127.0.0.1:{srv.getsockname()[1]}/v1', timeout=1)
+
+    def test_a_review_and_a_probe_end_at_the_limit_and_are_not_answers(self):
+        import time
+        adapter = self.trickling()
+        req = {'prompt': 'p', 'checklist': [], 'slice': {}, 'output_format': {}, 'max_output_tokens': 32}
+        began = time.monotonic()
+        answer = adapter.review(req)
+        self.assertEqual((answer.outcome, answer.detail), ('timeout', 'provider request timed out'))
+        self.assertLess(time.monotonic() - began, 1.5)
+        began = time.monotonic()
+        with self.assertRaisesRegex(adapters.ProbeUndetermined, 'timed out'):
+            adapter.probe()
+        self.assertLess(time.monotonic() - began, 1.5)
+
+    def test_the_adapter_opens_through_the_exchange_given_to_it(self):
+        opener = Replies(provider_reply())
+        adapter = adapters.GeminiAdapter(api_key='fake-key', timeout=7, opener=opener)
+        adapter.review({'prompt': 'p', 'checklist': [], 'slice': {}, 'output_format': {}, 'max_output_tokens': 32})
+        self.assertEqual(len(opener.sent), 1)
+        with mock.patch('toolkit.transport.exchange', return_value=provider_reply()) as exchange:
+            adapters.GeminiAdapter(api_key='fake-key', timeout=7).probe()
+        self.assertEqual(exchange.call_args[0][1], 7)  # without one, transport.exchange with the adapter's limit
+
+
 class TheCapabilityProbe(unittest.TestCase):
     """TK-MOD-011, 〈定義：模型審查的最小路徑〉 執行前能力檢查 (#129): one minimal structured-output request that
     holds nothing of the project; account, model and structured output are answered apart."""
 
     def probe(self, reply, key='fake-key'):
-        adapter = adapters.GeminiAdapter(api_key=key)
-        with mock.patch('urllib.request.urlopen', side_effect=[reply]) as sent:  # an exception is raised, else returned
-            return adapter.probe(), sent
+        opener = Replies(reply)  # an exception is raised, else given back
+        return adapters.GeminiAdapter(api_key=key, opener=opener).probe(), opener
 
     def test_the_probe_is_a_fixed_request_with_nothing_of_the_project_and_no_tool(self):
         got, sent = self.probe(provider_reply())
-        request = sent.call_args[0][0]
+        request = sent.sent[-1]
         payload = json.loads(request.data)
         self.assertEqual(payload, adapters.GeminiAdapter.PROBE_PAYLOAD)  # the same bytes whatever is under test
         self.assertEqual(set(payload), {'contents', 'generationConfig'})  # no tools, no tool config (TK-MOD-008)
@@ -173,7 +243,7 @@ class TheCapabilityProbe(unittest.TestCase):
 
     def test_without_a_key_nothing_is_sent_and_the_account_is_not_available(self):
         got, sent = self.probe(None, key='')
-        self.assertEqual((got['account_available'], got['usage'], sent.call_count), (False, (0, 0, 0), 0))
+        self.assertEqual((got['account_available'], got['usage'], len(sent.sent)), (False, (0, 0, 0), 0))
 
     def test_the_bounds_cover_the_probe_as_it_is_sent(self):
         adapter = adapters.GeminiAdapter(api_key='k')
@@ -194,14 +264,14 @@ class AReviewProbesBeforeItDispatches(unittest.TestCase):
     def review(self, replies, **options):
         inv = sample_inventory()
         inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
-        adapter = adapters.GeminiAdapter(api_key='fake-key')
+        opener = Replies(*replies) if replies else Replies(AssertionError('nothing may be sent'))
+        adapter = adapters.GeminiAdapter(api_key='fake-key', opener=opener)
         ledger = options.pop('ledger', budget.CostLedger(100))  # ledger=None: a run with no ledger at all
         options.setdefault('allowlist', {'providers': ['google-gemini']})
-        with mock.patch('urllib.request.urlopen', side_effect=replies) as sent:
-            options.setdefault('data_context', 'public_approved_sample')
-            rec = model_review.review(inv, files(), REQUIREMENTS, adapter, scanner=secrets_scan.Scanner('salt-0123456789abcdef'),
-                                      ledger=ledger, **options)
-        return rec, [json.loads(c[0][0].data) for c in sent.call_args_list], ledger
+        options.setdefault('data_context', 'public_approved_sample')
+        rec = model_review.review(inv, files(), REQUIREMENTS, adapter, scanner=secrets_scan.Scanner('salt-0123456789abcdef'),
+                                  ledger=ledger, **options)
+        return rec, [json.loads(r.data) for r in opener.sent], ledger
 
     def test_the_probe_goes_first_and_the_task_follows_it(self):
         answer = provider_reply(json.dumps(output()), usage={'promptTokenCount': 900, 'candidatesTokenCount': 50,

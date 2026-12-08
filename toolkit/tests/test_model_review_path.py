@@ -998,7 +998,7 @@ class TheInputBudgetIsWhatIsSent(unittest.TestCase):
             body = {'candidates': [{'content': {'parts': [{'text': json.dumps(output())}]}, 'finishReason': 'STOP'}],
                     'usageMetadata': {'promptTokenCount': 10, 'candidatesTokenCount': 5, 'totalTokenCount': 15}}
             return io.BytesIO(json.dumps(body).encode())
-        with mock.patch('urllib.request.urlopen', side_effect=reply):
+        with mock.patch('toolkit.transport.exchange', side_effect=reply):
             rec = model_review.review(inv, files(), REQUIREMENTS, adapter, registry_entry=entry,
                                       scanner=secrets_scan.Scanner('s' * 20), data_context='public_approved_sample',
                                       allowlist={'providers': ['google-gemini']}, ledger=budget_module.CostLedger(100))

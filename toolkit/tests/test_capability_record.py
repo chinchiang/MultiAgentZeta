@@ -281,7 +281,7 @@ class TheCommandLine(Workspace):
             sent.append('probe' if probe else 'review')
             return io.BytesIO(json.dumps(self.PROBE_REPLY if probe else self.REVIEW_REPLY).encode())
         err = io.StringIO()
-        with mock.patch.dict('os.environ', GEMINI_API_KEY=key), mock.patch('urllib.request.urlopen', side_effect=reply):
+        with mock.patch.dict('os.environ', GEMINI_API_KEY=key), mock.patch('toolkit.transport.exchange', side_effect=reply):
             code = scan.main(['--manifest', str(manifest), '--out', str(self.work / name), *more], io.StringIO(), err,
                              prepare=prepare)
         report_file = self.work / name / 'report.json'

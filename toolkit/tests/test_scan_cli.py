@@ -113,7 +113,7 @@ class CommandLine(unittest.TestCase):
                     return io.BytesIO(body)
                 with mock.patch.dict('os.environ', GEMINI_API_KEY='test-only'), \
                         mock.patch.object(model_registry, 'load_registry', return_value=registry), \
-                        mock.patch('urllib.request.urlopen', side_effect=reply) as transport:
+                        mock.patch('toolkit.transport.exchange', side_effect=reply) as transport:
                     self.assertEqual(scan.main(args, io.StringIO(), io.StringIO(), prepare=prepare), 0)
                 self.assertEqual(transport.call_count, expected_calls)
                 doc = json.loads((self.work / name / 'report.json').read_text())
