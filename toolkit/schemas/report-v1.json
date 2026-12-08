@@ -465,9 +465,12 @@
           "secrets": {
             "description": "〈定義：機密掃描與遮罩〉 (TK-SEC-001 to TK-SEC-006, TK-SEC-010, TK-SEC-011): what the secret scan found in the project's files and what it masked on the way to the model and back. No value of a secret is here: a finding has its type, place, rule version and a hash keyed with the project's salt. validity is always assumed_valid: nothing found is ever tried against a service.",
             "type": "object", "additionalProperties": false,
-            "required": ["rule_version", "validity", "input_masked", "output_masked", "not_sent", "project", "limitations", "record_masked"],
+            "required": ["rule_version", "scanner", "validity", "input_masked", "output_masked", "not_sent", "project", "limitations", "record_masked"],
             "properties": {
               "rule_version": {"type": ["string", "null"]}, "validity": {"const": "assumed_valid"},
+              "scanner": {"description": "〈定義：機密掃描與遮罩〉 報告: the scanner that masked what went to the model: built-in (toolkit/secrets_scan.py, no executable), maz-secrets (rust/maz-secrets, with the SHA-256 of the executable that ran), or the name of another scanner a caller handed over.",
+                          "type": "object", "additionalProperties": false, "required": ["name", "binary_sha256"],
+                          "properties": {"name": {"$ref": "#/$defs/text"}, "binary_sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"}}},
               "input_masked": {"type": "integer", "minimum": 0}, "output_masked": {"type": "integer", "minimum": 0},
               "record_masked": {"type": ["integer", "null"], "minimum": 0}, "record_problem": {"$ref": "#/$defs/text"},
               "not_sent": {"type": "array", "items": {"$ref": "#/$defs/text"}},

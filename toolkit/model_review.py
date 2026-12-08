@@ -644,7 +644,10 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
               + [{'task_id': c['task_id'], 'candidate_id': c['candidate_id'], 'source': 'output', 'field': 'claim',
                   'signals': c['injection_signals']} for c in candidates if c['injection_signals']])
     guard = {'rule_version': injection.RULE_VERSION, 'warnings': warned, 'limitations': list(INJECTION_LIMITS)}
-    secrets = {'rule_version': getattr(scanner, 'rule_version', None), 'validity': secrets_scan.VALIDITY,
+    # 〈定義：機密掃描與遮罩〉 報告: which scanner masked, and the digest of its executable when it runs one
+    used = {'name': str(getattr(scanner, 'scanner_name', None) or type(scanner).__name__),
+            'binary_sha256': getattr(scanner, 'binary_sha256', None)}
+    secrets = {'rule_version': getattr(scanner, 'rule_version', None), 'scanner': used, 'validity': secrets_scan.VALIDITY,
                'input_masked': sum(t['secrets']['input_masked'] for t in tasks),
                'output_masked': sum(t['secrets']['output_masked'] for t in tasks),
                'not_sent': [t['task_id'] for t in tasks if not t['secrets']['sent']],

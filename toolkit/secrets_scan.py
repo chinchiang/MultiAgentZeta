@@ -188,6 +188,8 @@ class Scanner:
     """The built-in scanner. salt is the project's: the same secret gives the same fingerprint in every run of
     the project, and the fingerprint cannot be computed without the salt."""
     rule_version = RULE_VERSION
+    # 〈定義：機密掃描與遮罩〉 報告: which scanner masked, and the digest of the executable it ran (none: this module)
+    scanner_name, binary_sha256 = 'built-in', None
 
     def __init__(self, salt):
         self._salt = salt if isinstance(salt, bytes) else str(salt).encode('utf-8')

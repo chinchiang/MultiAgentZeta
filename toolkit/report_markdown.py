@@ -214,7 +214,10 @@ def _observations_section(doc):
 def _secrets_lines(found):
     """〈定義：機密掃描與遮罩〉: what was masked on the way to the model and back, and what the project's files
     hold. Types, places and keyed hashes only; never a value."""
-    lines = ['', f'- **機密掃描與遮罩（TK-SEC-001～006）**：規則版本 {_code(found["rule_version"] or "—")}。送出前遮罩 '
+    used = found['scanner']
+    by = (f'掃描器 {_code(used["name"])}' + (f'（執行檔摘要 {_code("sha256:" + used["binary_sha256"])}）' if used['binary_sha256']
+                                            else '（內建，無執行檔）' if used['name'] == 'built-in' else ''))
+    lines = ['', f'- **機密掃描與遮罩（TK-SEC-001～006）**：{by}，規則版本 {_code(found["rule_version"] or "—")}。送出前遮罩 '
              f'{found["input_masked"]} 處；模型輸出再掃描後遮罩 {found["output_masked"]} 處；'
              + (f'寫入報告前再掃描遮罩 {found["record_masked"]} 處。' if found['record_masked'] is not None else
                 f'寫入報告前的再掃描失敗（{_inline(found.get("record_problem", ""))}），模型與供應商的自由文字不保留。')

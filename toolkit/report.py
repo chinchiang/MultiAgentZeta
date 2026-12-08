@@ -327,6 +327,20 @@ def _observation_problems(doc):
     return problems
 
 
+def _scanner_problems(reviewed):
+    """〈定義：機密掃描與遮罩〉 報告: the scanner and its rule version say the same thing. maz-secrets ran an
+    executable, whose digest is recorded; the built-in scanner ran none."""
+    secrets = reviewed.get('secrets') if isinstance(reviewed.get('secrets'), dict) else {}
+    used = secrets.get('scanner') if isinstance(secrets.get('scanner'), dict) else {}
+    rule = secrets.get('rule_version') if isinstance(secrets.get('rule_version'), str) else ''
+    name, digest = used.get('name'), used.get('binary_sha256')
+    if name == 'maz-secrets' and (not digest or not rule.startswith('maz-secrets-rules-')):
+        return ['model_review: secrets.scanner maz-secrets needs the digest of its executable and a maz-secrets rule version']
+    if name == 'built-in' and (digest is not None or not rule.startswith('secret-rules-')):
+        return ['model_review: secrets.scanner built-in runs no executable and has a secret-rules version']
+    return []
+
+
 def _model_review_problems(doc):
     """〈定義：模型審查的最小路徑〉: the stage is completed exactly when the report has a model review; the
     refusals are counted; a candidate enters the threat list exactly when the gate accepted it; a threat keeps
@@ -335,7 +349,7 @@ def _model_review_problems(doc):
     if not isinstance(doc, dict) or 'model_review' not in doc:
         return []
     reviewed = doc['model_review'] if isinstance(doc['model_review'], dict) else None
-    problems = []
+    problems = _scanner_problems(reviewed) if reviewed else []
     stage = next((s.get('status') for s in _list(doc, 'stages') if isinstance(s, dict) and s.get('stage') == 'model_review'), None)
     if stage is not None and (stage == 'completed') != (reviewed is not None):
         problems.append('stages: model_review is completed exactly when the report has a model review')
