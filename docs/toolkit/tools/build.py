@@ -86,7 +86,11 @@ VERSIONED = (SPEC, DESIGN, REVIEW)  # v0.1-scope.md takes its version from spec.
 # README 版本規則: changing any of these (a trailing '/' means everything under it) needs a new shared version.
 VERSIONED_PATHS = ('docs/toolkit/', 'GLOSSARY.md', 'docs/adr/', 'CODING_STANDARDS.md',
                    'AGENTS.md', 'docs/agents/', '.claude/agents/',
-                   '.github/workflows/', '.githooks/')  # the checks themselves: a change to them leaves a record
+                   '.github/workflows/', '.githooks/',  # the checks themselves: a change to them leaves a record
+                   # and the tools the workflows run as a check: a tool that always passes weakens CI as much as a
+                   # step removed from it (validate_workflow_tools holds the list to what the workflows run)
+                   'toolkit/tools/check_docker_engine.py', 'toolkit/tools/check_rust_toolchain.py',
+                   'toolkit/tools/fetch-supabase-cli.sh', 'toolkit/tools/pull_build_images.py')
 
 LEVELS = ('須', '不得', '宜', '可')
 # 必做 names the stage of prototype v0.1 that accepts the requirement (spec.md §0.3).
@@ -305,7 +309,13 @@ CRATE_ROOT = re.compile(r'rust/[^/]+/src/(main|lib)\.rs')
 FORBID_UNSAFE = re.compile(r'^#!\[forbid\(unsafe_code\)\]\s*$', re.M)
 # TK-SUP-002: an action is named by the commit it is, not by a tag that can be moved.
 WORKFLOW = re.compile(r'\.github/workflows/[^/]+\.ya?ml')
-USES = re.compile(r'^\s*(?:-\s*)?uses:\s*(\S+)', re.M)
+# The key `uses` however YAML lets it be written: in a block mapping (`uses:`, `- uses:`), in a flow mapping
+# (`{uses: ...}`, `{name: a, uses: ...}`), quoted (`"uses":`, `'uses':`), with spaces before the colon. Its value is
+# the rest of that line up to a space, a comma or a closing brace; a value on the lines after it (`|`, `>`) or none
+# at all cannot be checked here and counts as not pinned. Text in a quoted value that looks like the key is taken
+# for one: a false alarm, never a missed action.
+USES = re.compile(r'(?:^[ \t]*(?:-[ \t]*)?|[{,][ \t]*)(["\']?)uses\1[ \t]*:[ \t]*'
+                  r'("[^"\n]*"|\'[^\'\n]*\'|[^\s,}#]*)', re.M)
 PINNED_ACTION = re.compile(r'[^@\s]+@[0-9a-f]{40}')
 
 
@@ -320,11 +330,37 @@ def validate_workflow_actions(snapshot):
     (./path) and a container image (docker://) are not actions fetched by tag."""
     problems = []
     for path in sorted(p for p in snapshot if WORKFLOW.fullmatch(p)):
-        for used in USES.findall(snapshot[path]):
+        for _, used in USES.findall(snapshot[path]):
             used = used.strip('\'"')
-            if not used.startswith(('./', 'docker://')) and not PINNED_ACTION.fullmatch(used):
+            if not used or used[0] in '|>':
+                problems.append(Problem('action-unpinned', path, f'a uses: whose action is not on the same line '
+                                        f'({used or "empty"}) cannot be checked (TK-SUP-002)'))
+            elif not used.startswith(('./', 'docker://')) and not PINNED_ACTION.fullmatch(used):
                 problems.append(Problem('action-unpinned', path,
                                         f'{used} is not pinned to a 40-digit commit (TK-SUP-002)'))
+    return problems
+
+
+# A file of this repository a workflow or a hook runs: a script under one of these trees, named in a run: line.
+RUN_TOOL = re.compile(r'(?<![\w./-])((?:toolkit|docs|samples|rust|scripts)/[\w./-]+\.(?:py|sh))(?![\w./-])')
+CHECK_CONFIG = re.compile(r'(\.github/workflows/[^/]+\.ya?ml|\.githooks/[^/]+)')
+
+
+def versioned(path):
+    """Whether a change to path needs a bump (README 版本規則)."""
+    return any(path == g or (g.endswith('/') and path.startswith(g)) for g in VERSIONED_PATHS)
+
+
+def validate_workflow_tools(snapshot):
+    """Each script of this repository a workflow or a hook runs is under the version rule (CODING_STANDARDS rule
+    19): it decides what the check finds, as the workflow does. The tests a workflow discovers by directory are not
+    named here, and are not under the rule."""
+    problems = []
+    for path in sorted(p for p in snapshot if CHECK_CONFIG.fullmatch(p)):
+        for tool in sorted(set(RUN_TOOL.findall(snapshot[path]))):
+            if not versioned(tool):
+                problems.append(Problem('ci-tool-unversioned', path, f'{tool} is run by this check but is not under '
+                                        f'the version rule: add it to VERSIONED_PATHS and to the README sentence'))
     return problems
 
 
@@ -450,7 +486,7 @@ def check_docs(snapshot):
     problems = (validate_requirements(reqs, spec, cfg) + validate_config(reqs, cfg)
                 + validate_cross_refs(reqs, snapshot) + validate_versions(snapshot)
                 + validate_line_endings(snapshot) + validate_rust_crates(snapshot)
-                + validate_workflow_actions(snapshot))
+                + validate_workflow_actions(snapshot) + validate_workflow_tools(snapshot))
     if problems:
         return Result(problems, {}, None)
 
@@ -561,7 +597,7 @@ def check_revision(changed, base, new, parents=1):
     """
     if parents != 1 or base is None:
         return []
-    governed = sorted(p for p in changed if any(p == g or (g.endswith('/') and p.startswith(g)) for g in VERSIONED_PATHS))
+    governed = sorted(p for p in changed if versioned(p))
     if not governed:
         return []
     try:

@@ -110,7 +110,7 @@ Python 端啟動 Rust 執行檔之處：設定逾時；環境變數只給移除�
 
 # 第五部分：CI 與提交前檢查
 
-適用 `.github/workflows/` 與 `.githooks/`。這些檔案定義檢查本身，改動它們要升版並留修訂紀錄（`docs/toolkit/README.md`「版本規則」）。action 以提交雜湊固定由 `build.py --check` 檢查，不列在本部分。
+適用 `.github/workflows/`、`.githooks/` 與它們執行的檢查工具（`docs/toolkit/README.md`「版本規則」列出）。這些檔案定義檢查本身或決定檢查的結果，改動它們要升版並留修訂紀錄。action 以提交雜湊固定、CI 執行的檢查工具在版本規則中，由 `build.py --check` 檢查，不列在本部分。
 
 ## 19. 檢查不得無聲削弱
 

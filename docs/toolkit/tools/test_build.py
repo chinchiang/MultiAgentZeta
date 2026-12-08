@@ -682,6 +682,34 @@ jobs:
 COMMIT = 'a' * 40
 
 
+class ToolsTheChecksRun(unittest.TestCase):
+    """CODING_STANDARDS rule 19: a script of this repository that a workflow or a hook runs is under the version
+    rule, so that it cannot be changed to pass everything without a record."""
+    RUN = '      - run: {command}\n'
+
+    def problems(self, command, path='.github/workflows/w.yml'):
+        text = WORKFLOW.format(used=f'actions/checkout@{COMMIT}') + self.RUN.format(command=command)
+        return [(p.rule, p.file) for p in build.check_docs({**make(), path: text}).problems]
+
+    def test_a_tool_under_the_version_rule_passes(self):
+        for command in ('python3 -I toolkit/tools/check_docker_engine.py', 'toolkit/tools/fetch-supabase-cli.sh "$X"',
+                        'python3 -I docs/toolkit/tools/build.py --check', 'echo toolkit/tools/check_rust_toolchain.py'):
+            with self.subTest(command=command):
+                self.assertEqual(self.problems(command), [])
+
+    def test_a_tool_the_rule_does_not_cover_is_a_problem_and_is_named(self):
+        for command in ('python3 -I toolkit/tools/new_check.py', 'sh scripts/verify.sh', 'bash rust/check.sh'):
+            for path in ('.github/workflows/w.yml', '.githooks/pre-commit'):
+                with self.subTest(command=command, path=path):
+                    self.assertEqual(self.problems(command, path), [('ci-tool-unversioned', path)])
+
+    def test_tests_found_by_directory_and_files_that_are_no_scripts_are_not_named(self):
+        for command in ('python3 -I -m unittest discover -s toolkit/tests -t .', 'cat toolkit/support-matrix.json',
+                        'cargo test --manifest-path rust/Cargo.toml'):
+            with self.subTest(command=command):
+                self.assertEqual(self.problems(command), [])
+
+
 class WorkflowActions(unittest.TestCase):
     """TK-SUP-002: an action is named by a commit, not by a tag or branch."""
 
@@ -702,6 +730,29 @@ class WorkflowActions(unittest.TestCase):
                 problems = [p for p in build.check_docs({**make(), '.github/workflows/w.yml': WORKFLOW.format(used=used)}).problems]
                 self.assertEqual([(p.rule, p.file) for p in problems], [('action-unpinned', '.github/workflows/w.yml')] * 2)
                 self.assertIn(used, problems[0].message)
+
+    def test_every_way_yaml_writes_the_key_is_checked(self):
+        # a flow mapping, a quoted key and a space before the colon named an action no check looked at
+        for step in ('- {{uses: {used}}}', '- {{name: a, uses: {used}}}', '- name: a\n        "uses": {used}',
+                     "- 'uses': {used}", '- uses : {used}', '- {{uses: "{used}", with: {{a: 1}}}}'):
+            with self.subTest(step=step):
+                text = WORKFLOW.split('      - uses:')[0] + '      ' + step + '\n'
+                for used, wanted in (('actions/checkout@v4', [('action-unpinned', '.github/workflows/w.yml')]),
+                                     (f'actions/checkout@{COMMIT}', [])):
+                    problems = build.check_docs({**make(), '.github/workflows/w.yml': text.format(used=used)}).problems
+                    self.assertEqual([(p.rule, p.file) for p in problems], wanted, used)
+
+    def test_a_value_not_on_the_line_of_its_key_cannot_be_checked_and_is_a_problem(self):
+        for value in ('>-\n          actions/checkout@' + COMMIT, '|\n          actions/checkout@' + COMMIT, ''):
+            with self.subTest(value=value):
+                text = WORKFLOW.split('      - uses:')[0] + '      - uses: ' + value + '\n'
+                problems = build.check_docs({**make(), '.github/workflows/w.yml': text}).problems
+                self.assertEqual([p.rule for p in problems], ['action-unpinned'])
+                self.assertIn('not on the same line', problems[0].message)
+
+    def test_text_that_only_mentions_uses_is_no_key(self):
+        text = WORKFLOW.split('      - uses:')[0] + '      # uses: actions/checkout@v4\n      - name: uses the cache\n        run: true\n'
+        self.assertEqual([p for p in build.check_docs({**make(), '.github/workflows/w.yml': text}).problems], [])
 
     def test_a_file_that_is_no_workflow_is_not_looked_at(self):
         for path in ('.github/workflows/sub/w.yml', '.github/actions/a/action.yml', 'samples/a/.github/workflows/w.yml',
@@ -802,6 +853,17 @@ class RevisionMustBumpVersion(unittest.TestCase):
                 self.assertEqual([p.rule for p in build.check_revision([path], BASE, BASE)], ['revision-version'])
                 self.assertEqual(build.check_revision([path], BASE, BUMPED), [])
         for path in ('.github/ISSUE_TEMPLATE/bug.md', '.github/dependabot.yml', 'rust/maz-secrets/src/main.rs'):
+            with self.subTest(path=path):
+                self.assertEqual(build.check_revision([path], BASE, BASE), [])
+
+    def test_a_change_to_a_tool_ci_runs_as_a_check_needs_a_bump(self):
+        # a check tool that always passes weakens CI as much as a step removed (CODING_STANDARDS rule 19)
+        for path in ('toolkit/tools/check_docker_engine.py', 'toolkit/tools/check_rust_toolchain.py',
+                     'toolkit/tools/fetch-supabase-cli.sh', 'toolkit/tools/pull_build_images.py'):
+            with self.subTest(path=path):
+                self.assertEqual([p.rule for p in build.check_revision([path], BASE, BASE)], ['revision-version'])
+                self.assertEqual(build.check_revision([path], BASE, BUMPED), [])
+        for path in ('toolkit/tools/env_tests.py', 'toolkit/tests/test_scan.py', 'toolkit/scan.py'):
             with self.subTest(path=path):
                 self.assertEqual(build.check_revision([path], BASE, BASE), [])
 
