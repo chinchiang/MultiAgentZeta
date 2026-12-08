@@ -436,6 +436,15 @@ class SecretsNextToNonAsciiText(unittest.TestCase):
         self.assertEqual({h['rule_version'] for h in SCANNER.scan(NEXT_TO_CHINESE['aws_access_key'])}, {'secret-rules-v2'})
 
 
+def assert_blocked_at_preflight(test, result, adapter, reason):
+    """The run was blocked before anything was sent, for a reason that names reason; its report is valid."""
+    test.assertEqual(report.validate(result.report), [])
+    test.assertEqual(result.report['status'], 'blocked')
+    preflight = next(s for s in result.report['stages'] if s['stage'] == 'preflight')
+    test.assertIn(reason, preflight['reason'])
+    test.assertEqual(adapter.requests, [])
+
+
 def scripted_planted_run(test, policy_value, scanner=None, files=None):
     """A run on a scripted stack of the vulnerable sample with one policy comparing a header with policy_value, and
     files (path in the project -> text) added to the project."""
@@ -502,11 +511,7 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
         from toolkit import rust_bridge
         with unittest.mock.patch.object(rust_bridge, 'find_binary', return_value=None):
             result, adapter = scripted_planted_run(self, IN_SOURCE)
-        self.assertEqual(report.validate(result.report), [])
-        self.assertEqual(result.report['status'], 'blocked')
-        preflight = next(s for s in result.report['stages'] if s['stage'] == 'preflight')
-        self.assertIn('secret scanner: maz-secrets binary not built', preflight['reason'])
-        self.assertEqual(adapter.requests, [])
+        assert_blocked_at_preflight(self, result, adapter, 'secret scanner: maz-secrets binary not built')
 
     def test_an_executable_that_cannot_be_read_blocks_the_run(self):
         # 〈定義：機密掃描與遮罩〉 送出前: its digest cannot be taken, so what would mask is not known
@@ -523,11 +528,7 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
         with unittest.mock.patch.dict('os.environ', {'MAZ_MAZ_SECRETS_BIN': str(unreadable)}):
             self.assertEqual(rust_bridge.find_binary('maz-secrets'), unreadable)  # it is there: found, not readable
             result, adapter = scripted_planted_run(self, IN_SOURCE)
-        self.assertEqual(report.validate(result.report), [])
-        self.assertEqual(result.report['status'], 'blocked')
-        preflight = next(s for s in result.report['stages'] if s['stage'] == 'preflight')
-        self.assertIn('secret scanner: [Errno 13] Permission denied', preflight['reason'])
-        self.assertEqual(adapter.requests, [])
+        assert_blocked_at_preflight(self, result, adapter, 'secret scanner: [Errno 13] Permission denied')
 
     def test_a_project_file_with_a_jwt_nested_too_deep_leaves_the_whole_project_unscanned(self):
         # 〈定義：機密掃描與遮罩〉 專案檔案掃描: one file that cannot be scanned, and no file's findings are listed
@@ -559,10 +560,7 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
         with unittest.mock.patch.dict('os.environ', {'MAZ_MAZ_SECRETS_BIN': str(missing)}):
             self.assertIsNone(rust_bridge.find_binary('maz-secrets'))
             result, adapter = scripted_planted_run(self, IN_SOURCE)
-        self.assertEqual(result.report['status'], 'blocked')
-        preflight = next(s for s in result.report['stages'] if s['stage'] == 'preflight')
-        self.assertIn('secret scanner: maz-secrets binary not built', preflight['reason'])
-        self.assertEqual(adapter.requests, [])
+        assert_blocked_at_preflight(self, result, adapter, 'secret scanner: maz-secrets binary not built')
 
 
 

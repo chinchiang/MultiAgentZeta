@@ -15,14 +15,14 @@ def _jwt(role):
     return f'{enc({"alg": "HS256", "typ": "JWT"})}.{enc({"iss": "supabase", "role": role})}.{"s" * 43}'
 
 
-def _payload_jwt(payload):
-    enc = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b'=').decode()  # noqa: E731
-    return f'{enc(b"{}")}.{enc(payload)}.{"s" * 43}'
+JWT_HEADER = json.dumps({"alg": "HS256", "typ": "JWT"}).encode()
 
 
-def _service_role_jwt(payload):
+def _payload_jwt(payload, header=JWT_HEADER):
+    """A JWT with these bytes as its payload. The header must encode to `eyJ…` for the JWT rule to see the token
+    at all: with `{}` (`e30`) the rule never reaches the payload."""
     enc = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b'=').decode()  # noqa: E731
-    return f'{enc(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())}.{enc(payload)}.{"s" * 43}'
+    return f'{enc(header)}.{enc(payload)}.{"s" * 43}'
 
 
 def _nested(depth, open_=b'[', close=b']', core=b''):
@@ -144,7 +144,7 @@ class RustSecretsParityTests(unittest.TestCase):
 
     def assert_same_outcome(self, payloads):
         for payload in payloads:
-            text = f'key = {_service_role_jwt(payload)}'
+            text = f'key = {_payload_jwt(payload)}'
             py, rs = self.outcome(self.py, text), self.outcome(self.rs, text)
             if py != rs:
                 self.fail(f'the scanners differ on payload {payload[:120]!r}…{payload[-60:]!r}: {py[0]!r} / {rs[0]!r}')
@@ -153,20 +153,20 @@ class RustSecretsParityTests(unittest.TestCase):
         # 〈定義：機密掃描與遮罩〉 規則與版本: past MAX_DEPTH neither scanner judges the token, on any Python version
         deep = secrets_scan.MAX_DEPTH
         read, too_deep = _nested(deep), _nested(deep + 1)  # the payload object is one level of its own
-        self.assertEqual(self.outcome(self.py, f'key = {_service_role_jwt(read)}')[1][0][0], 'supabase_service_role_jwt')
+        self.assertEqual(self.outcome(self.py, f'key = {_payload_jwt(read)}')[1][0][0], 'supabase_service_role_jwt')
         for payload in (too_deep, _nested(deep + 1, b'{"k":', b'}'), _nested(50_000), _nested(200_000)):
             with self.subTest(size=len(payload)):
-                self.assertEqual(self.outcome(self.py, f'key = {_service_role_jwt(payload)}'),
+                self.assertEqual(self.outcome(self.py, f'key = {_payload_jwt(payload)}'),
                                  ('failed', secrets_scan.TOO_DEEP))
         self.assert_same_outcome([read, too_deep, _nested(50_000), _nested(200_000)])
         with self.assertRaisesRegex(secrets_scan.ScanFailed, 'nested deeper than the scanner reads'):
-            self.rs.mask_batch(['x = 1', f'key = {_service_role_jwt(too_deep)}'])
+            self.rs.mask_batch(['x = 1', f'key = {_payload_jwt(too_deep)}'])
         # Through the review, with either scanner: the task carrying it is not sent (TK-SEC-002)
         for scanner in (self.py, self.rs):
             with self.subTest(scanner=scanner.scanner_name):
                 inv = sample_inventory()
                 inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
-                inv['unresolved'] = [{'file': 'x.sql', 'line': 1, 'reason': f'leaked {_service_role_jwt(too_deep)}'}]
+                inv['unresolved'] = [{'file': 'x.sql', 'line': 1, 'reason': f'leaked {_payload_jwt(too_deep)}'}]
                 adapter = adapters.Replay({DOCUMENTS: blocks(output())})
                 rec = model_review.review(inv, files(), REQUIREMENTS, adapter, scanner=scanner,
                                           data_context='public_approved_sample')
