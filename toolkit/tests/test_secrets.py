@@ -436,8 +436,9 @@ class SecretsNextToNonAsciiText(unittest.TestCase):
         self.assertEqual({h['rule_version'] for h in SCANNER.scan(NEXT_TO_CHINESE['aws_access_key'])}, {'secret-rules-v2'})
 
 
-def scripted_planted_run(test, policy_value, scanner=None):
-    """A run on a scripted stack of the vulnerable sample with one policy comparing a header with policy_value."""
+def scripted_planted_run(test, policy_value, scanner=None, files=None):
+    """A run on a scripted stack of the vulnerable sample with one policy comparing a header with policy_value, and
+    files (path in the project -> text) added to the project."""
     from toolkit.tests import scripted
     root = Path(tempfile.mkdtemp())
     test.addCleanup(shutil.rmtree, root, True)
@@ -446,6 +447,9 @@ def scripted_planted_run(test, policy_value, scanner=None):
     with open(project / POLICIES, 'a', encoding='utf-8') as f:
         f.write(f'\ncreate policy "service callers read documents" on public.documents\n  for select to authenticated\n'
                 f"  using (current_setting('request.headers', true) = '{policy_value}');\n")
+    for path, text in (files or {}).items():
+        (project / path).parent.mkdir(parents=True, exist_ok=True)
+        (project / path).write_text(text, encoding='utf-8')
     m = manifest('vulnerable')
     m['target'] = {'project': str(project), 'source_digest': e1.source_digest(project)}
     adapter = adapters.Replay(recorded())
@@ -503,6 +507,48 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
         preflight = next(s for s in result.report['stages'] if s['stage'] == 'preflight')
         self.assertIn('secret scanner: maz-secrets binary not built', preflight['reason'])
         self.assertEqual(adapter.requests, [])
+
+    def test_an_executable_that_cannot_be_read_blocks_the_run(self):
+        # 〈定義：機密掃描與遮罩〉 送出前: its digest cannot be taken, so what would mask is not known
+        import os
+        from toolkit import rust_bridge
+        if os.geteuid() == 0:
+            self.skipTest('root reads a file whatever its mode')
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        unreadable = root / 'maz-secrets'
+        shutil.copy2(rust_bridge.find_binary('maz-secrets'), unreadable)
+        unreadable.chmod(0o000)
+        self.addCleanup(unreadable.chmod, 0o700)
+        with unittest.mock.patch.dict('os.environ', {'MAZ_MAZ_SECRETS_BIN': str(unreadable)}):
+            self.assertEqual(rust_bridge.find_binary('maz-secrets'), unreadable)  # it is there: found, not readable
+            result, adapter = scripted_planted_run(self, IN_SOURCE)
+        self.assertEqual(report.validate(result.report), [])
+        self.assertEqual(result.report['status'], 'blocked')
+        preflight = next(s for s in result.report['stages'] if s['stage'] == 'preflight')
+        self.assertIn('secret scanner: [Errno 13] Permission denied', preflight['reason'])
+        self.assertEqual(adapter.requests, [])
+
+    def test_a_project_file_with_a_jwt_nested_too_deep_leaves_the_whole_project_unscanned(self):
+        # 〈定義：機密掃描與遮罩〉 專案檔案掃描: one file that cannot be scanned, and no file's findings are listed
+        enc = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b'=').decode()  # noqa: E731
+        depth = secrets_scan.MAX_DEPTH + 1  # inside the payload object: one more than is read
+        payload = b'{"role":"service_role","x":' + b'[' * depth + b']' * depth + b'}'
+        deep = f'{enc(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())}.{enc(payload)}.{"s" * 43}'
+        files = {'notes/token.txt': f'key = {deep}\n', 'supabase/.env.local': f'JWT_SECRET = "{IN_CONFIG}"\n'}
+        for scanner in (None, secrets_scan.Scanner(b'deep-project-salt-0123456789')):  # maz-secrets, the built-in one
+            with self.subTest(scanner='maz-secrets' if scanner is None else 'built-in'):
+                result, adapter = scripted_planted_run(self, IN_SOURCE, scanner=scanner, files=files)
+                self.assertEqual(report.validate(result.report), [])
+                project = result.report['model_review']['secrets']['project']
+                self.assertEqual(project['scanned'], False)
+                self.assertEqual(project['problem'], secrets_scan.TOO_DEEP)
+                self.assertNotIn('findings', project)  # the config file's secret is not listed either
+                self.assertNotIn(deep, everything(result.report) + result.markdown)
+                self.assertNotIn(IN_CONFIG, everything(result.report) + result.markdown)
+                # the file is in no slice: the tasks are sent, masked
+                self.assertTrue(adapter.requests)
+                self.assertNotIn(IN_SOURCE, everything(adapter.requests))
 
     def test_an_override_naming_no_file_blocks_the_run_rather_than_use_another_build(self):
         # MAZ_MAZ_SECRETS_BIN names the executable: when it is not there, a build under rust/target does not stand in
