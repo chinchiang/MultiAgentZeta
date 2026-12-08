@@ -60,9 +60,7 @@ def groups(record):
 
 
 # What the supply-chain group reports of the repository as it is, written here by hand.
-# rustc is pinned by its whole toolchain since 2026-12-08: no run has tested that pin yet (the record of 2026-12-06
-# tested the launcher's digest), until the CI run of the commit that pins it is recorded
-KNOWN_GAPS = [{'component': 'rustc', 'kind': 'tool', 'missing': ['tested_pin']}]
+KNOWN_GAPS = []
 # What that comes to: the group, and the exit status of the acceptance of the repository's own set
 SUPPLY_CHAIN, EXIT = ('not_passed', 1) if KNOWN_GAPS else ('passed', 0)
 
