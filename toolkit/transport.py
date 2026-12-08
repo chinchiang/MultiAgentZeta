@@ -8,6 +8,7 @@ stdin, timeout), as the two functions below.
 """
 import json
 import os
+import re
 import socket
 import subprocess
 import threading
@@ -94,13 +95,24 @@ def _opener(deadline):
 # 〈定義：E1 隔離〉 子程序的環境變數 (TK-IDN-005, #112): a variable whose name says it holds a credential is not passed
 # to a child process. The stack's CLI substitutes env(NAME) in the project's own config.toml, so whatever the
 # toolkit holds could otherwise be pulled into the stack.
-CREDENTIAL_NAME_PARTS = ('KEY', 'TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL')
+# A name says nothing of what a value holds: DATABASE_URL carries a password in its URL, so a variable is also left
+# out when its value is a URL with a password in it, or holds a secret the built-in scanner finds.
+CREDENTIAL_NAME_PARTS = ('KEY', 'TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'AUTH', 'DSN')
+_URL_PASSWORD = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*://[^/?#@\s]*:[^/?#@\s]*@')
+
+
+def _holds_credential(name, value):
+    if any(part in name.upper() for part in CREDENTIAL_NAME_PARTS) or _URL_PASSWORD.search(value):
+        return True
+    from toolkit import secrets_scan  # not at the top: the scanner is not what every user of this module needs
+    return bool(secrets_scan.Scanner(b'child-env-check-salt').scan(value))
 
 
 def child_env(passed=None):
-    """The environment of a child process: this process's, without any variable whose name holds one of
-    CREDENTIAL_NAME_PARTS, plus passed (name -> value), which the caller hands over on purpose."""
-    kept = {k: v for k, v in os.environ.items() if not any(part in k.upper() for part in CREDENTIAL_NAME_PARTS)}
+    """The environment of a child process: this process's, without any variable that holds a credential, by its
+    name (CREDENTIAL_NAME_PARTS) or by its value (a URL with a password, a secret the scanner finds), plus passed
+    (name -> value), which the caller hands over on purpose."""
+    kept = {k: v for k, v in os.environ.items() if not _holds_credential(k, v)}
     return {**kept, **(passed or {})}
 
 

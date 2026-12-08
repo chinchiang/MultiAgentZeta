@@ -209,9 +209,14 @@ class AnExchangeEndsWithinItsTimeLimit(unittest.TestCase):
 
 
 CREDENTIALS = {'GEMINI_API_KEY': 'g-key', 'MAZ_REVIEW_GITHUB_TOKEN': 'gh-token', 'PGPASSWORD': 'pg-pass',
-               'AWS_SECRET_ACCESS_KEY': 'aws', 'SOME_CLIENT_CREDENTIALS': 'c', 'db_passwd': 'p'}
+               'AWS_SECRET_ACCESS_KEY': 'aws', 'SOME_CLIENT_CREDENTIALS': 'c', 'db_passwd': 'p',
+               # a name that says nothing of a credential, a value that holds one
+               'DATABASE_URL': 'postgres://app:hunter2@db.internal/app', 'REDIS_URL': 'redis://:s3cret@cache:6379',
+               'SUPABASE_DB_URL': 'postgresql://postgres:pw@127.0.0.1:54322/postgres', 'AUTH_HEADER': 'Bearer abc',
+               'SENTRY_DSN': 'https://k@o1.ingest.example/1', 'LEAKED': 'sb_secret_0123456789abcdefghij'}
 NEEDED = {'PATH': '/usr/bin:/bin', 'HOME': '/home/u', 'DOCKER_HOST': 'unix:///var/run/docker.sock',
-          'MAZ_SUPABASE_BIN': '/opt/supabase', 'LANG': 'C.UTF-8'}
+          'MAZ_SUPABASE_BIN': '/opt/supabase', 'LANG': 'C.UTF-8', 'HOME_URL': 'https://example.com/x',
+          'HTTP_PROXY_HOST': 'http://proxy@gw:8080'}
 
 
 class ChildProcessesGetNoCredential(unittest.TestCase):
