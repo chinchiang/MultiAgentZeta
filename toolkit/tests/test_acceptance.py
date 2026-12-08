@@ -560,23 +560,32 @@ class AcceptanceEnv(unittest.TestCase):
                 assert [t['test_id'] for t in m['tests']] == wanted or sorted(t['test_id'] for t in m['tests']) == sorted(wanted)
                 reports[name] = scan.run(m).report
         found, changes, kinds = acceptance.repository_components()
+        cls.reports = reports
         cls.record = acceptance.evaluate(truth_doc, reports, found, changes, kinds=kinds)
         print('\n' + report.render_acceptance_markdown(cls.record), file=sys.stderr)  # the record, in the CI log
 
+    def why_unmet(self, unmet):
+        """The reasons the runs of the unmet cases give, for the CI log (test_scan.why_not_judged)."""
+        from toolkit.tests.test_scan import why_not_judged
+        return '\n'.join(f'{run}: {why_not_judged(self.reports[run])}'
+                         for run in sorted({u['run'] for u in unmet}) if run in self.reports)
+
     def test_every_control_case_comes_to_its_expected_result(self):
         group = groups(self.record)['AG-01']
-        self.assertEqual(group['unmet'], [])
+        self.assertEqual(group['unmet'], [], self.why_unmet(group['unmet']))
         self.assertEqual((group['result'], group['cases'], group['met']), ('passed', 65, 65))
 
     def test_no_undeterminable_case_gets_a_verdict(self):
         group = groups(self.record)['AG-02']
-        self.assertEqual(group['unmet'], [])
+        self.assertEqual(group['unmet'], [], self.why_unmet(group['unmet']))
         self.assertEqual((group['result'], group['cases'], group['met']), ('passed', 6, 6))
 
     def test_the_supply_chain_group_has_the_known_gaps_only_and_the_whole_set_follows_it(self):
         group = groups(self.record)['AG-17']
         self.assertEqual(group['gaps'], KNOWN_GAPS)
-        self.assertEqual((group['result'], self.record['result']), (SUPPLY_CHAIN, SUPPLY_CHAIN))
+        others = [f"{g['group']} {g['result']}" for g in self.record['groups'] if g['result'] != 'passed']
+        self.assertEqual((group['result'], self.record['result']), (SUPPLY_CHAIN, SUPPLY_CHAIN),
+                         f'groups not passed: {others}')
 
     def test_the_set_is_seven_runs_of_the_sample(self):
         self.assertEqual((len(self.record['set']['runs']), self.record['set']['cases']), (7, 71))

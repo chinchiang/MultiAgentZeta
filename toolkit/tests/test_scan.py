@@ -178,6 +178,21 @@ def results(rep):
     return {e['test_id']: e['result'] for e in rep['execution_records']}
 
 
+def why_not_judged(rep):
+    """For a failure message, so a CI log says why: each case without a verdict with its error, the run's status
+    reason, the abort's reason and every stage that did not complete. A report keeps these; a test that only
+    compares results would print "blocked" and nothing more."""
+    lines = [f'{e["test_id"]}: {e["result"]}: {e.get("error")}' for e in rep.get('execution_records', [])
+             if e.get('result') not in ('passed', 'failed')]
+    if rep.get('status_reason'):
+        lines.append(f'run {rep.get("status")}: {rep["status_reason"]}')
+    if rep.get('abort'):
+        lines.append(f'abort by the {rep["abort"]["source"]}: {rep["abort"]["reason"]}')
+    lines += [f'stage {s["stage"]} {s["status"]}: {s["reason"]}' for s in rep.get('stages', [])
+              if s.get('status') not in ('completed', 'not_run') and s.get('reason')]
+    return 'why not judged:\n  ' + '\n  '.join(lines) if lines else 'every case was judged'
+
+
 def judgement_results(rep):
     """Results of the judgement tests (TESTS) in a shared run, without the template's other cases."""
     ids = {t['test_id'] for t in TESTS}
@@ -292,10 +307,10 @@ class VulnerableRunEnv(unittest.TestCase):
             self.assertEqual(count, {'attempts': resets + 1, 'successes': resets + 1}, name)
 
     def test_run_is_completed(self):
-        self.assertEqual(self.report['status'], 'completed')
+        self.assertEqual(self.report['status'], 'completed', why_not_judged(self.report))
 
     def test_read_create_update_delete_are_judged_separately(self):
-        self.assertEqual(judgement_results(self.report), EXPECTED['vulnerable'])
+        self.assertEqual(judgement_results(self.report), EXPECTED['vulnerable'], why_not_judged(self.report))
 
     def test_one_confirmed_finding_per_failed_test(self):
         failed = {e['id']: e['test_id'] for e in self.report['execution_records'] if e['result'] == 'failed'}
@@ -378,8 +393,8 @@ class PatchedAndLegitRunsEnv(unittest.TestCase):
             with self.subTest(version=version):
                 rep = run_once(version).report
                 self.assertEqual(report.validate(rep), [])
-                self.assertEqual(rep['status'], 'completed')
-                self.assertEqual(judgement_results(rep), ALL_PASSED)
+                self.assertEqual(rep['status'], 'completed', why_not_judged(rep))
+                self.assertEqual(judgement_results(rep), ALL_PASSED, why_not_judged(rep))
                 self.assertEqual(rep['findings'], [])
 
 
@@ -519,7 +534,7 @@ class LaxUpdatePolicyRunEnv(unittest.TestCase):
 
     def test_no_finding_and_every_test_passes(self):
         self.assertEqual(report.validate(self.report), [])
-        self.assertEqual(judgement_results(self.report), ALL_PASSED)
+        self.assertEqual(judgement_results(self.report), ALL_PASSED, why_not_judged(self.report))
         self.assertEqual(self.report['findings'], [])
 
     def test_the_update_attempt_was_answered_and_changed_nothing(self):
@@ -621,7 +636,8 @@ class SharedDocumentEnv(unittest.TestCase):
             with self.subTest(version=version):
                 rep = run_once(version).report
                 e = next(e for e in rep['execution_records'] if e['test_id'] == SHARED_READ['test_id'])
-                self.assertEqual((e['result'], e['case_kind'], e['checks']), ('passed', 'allowed', {'access_granted': True}))
+                self.assertEqual(e['result'], 'passed', why_not_judged(rep))
+                self.assertEqual((e['case_kind'], e['checks']), ('allowed', {'access_granted': True}))
                 self.assertFalse({i for f in rep['findings'] for i in f['execution_record_ids']} & {e['id']})
                 attempt = [ev for ev in e['evidence'] if ev['channel'] == 'actor']
                 self.assertEqual([(ev['identity_ref'], ev['response']['status'], ev['response']['rows']) for ev in attempt],
@@ -1847,11 +1863,11 @@ class TemplateSelfAcceptanceEnv(unittest.TestCase):
             with self.subTest(version=version):
                 rep = run_once(version).report  # the run the judgement tests use: no E1 of its own (#43)
                 self.assertEqual(report.validate(rep), [])
-                self.assertEqual(rep['status'], 'completed', rep.get('status_reason'))
+                self.assertEqual(rep['status'], 'completed', why_not_judged(rep))
                 got = results(rep)
                 # A case skipped or without a result gives None here, never its expected passed/failed.
                 self.assertEqual({c['case_id']: got.get(c['case_id']) for c in acceptance['cases']},
-                                 {c['case_id']: c['expected'][version] for c in acceptance['cases']})
+                                 {c['case_id']: c['expected'][version] for c in acceptance['cases']}, why_not_judged(rep))
 
 
 class TemplateFromToolkitOnly(unittest.TestCase):
