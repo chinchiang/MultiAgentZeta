@@ -5,9 +5,11 @@ pick a template and a resource, never SQL. The observer connects to the db
 address on the toolkit network, where the image checks the role's password.
 """
 import hashlib
+import json
 import re
 import secrets
 import subprocess
+import urllib.parse
 
 from toolkit import transport as real_transport
 
@@ -40,9 +42,11 @@ def inject(env, fault):
     if fault == 'observer-unavailable':
         saved = obs['password']
         obs['password'] = 'wrong-' + secrets.token_hex(8)
+        obs.setdefault('earlier_passwords', []).append(saved)  # still redacted while the wrong one is in use
 
         def restore():
             obs['password'] = saved
+            obs['earlier_passwords'].remove(saved)
         return restore
     if fault == 'observer-timeout':  # a query time limit no read can meet (TK-IDN-009)
         obs['timeout_seconds'] = 0.000001
@@ -56,12 +60,29 @@ def inject(env, fault):
 REDACTED = '[observer password]'
 
 
+def _password_forms(obs):
+    """Every way the observer's password may be written in what a container says, longest first: the password in
+    use and the one a fault put aside (〈定義：故障注入〉), each as it is, URL-encoded and JSON-escaped."""
+    forms = set()
+    for password in [obs.get('password'), *obs.get('earlier_passwords', [])]:
+        if not password:
+            continue
+        escaped = json.dumps(password)[1:-1]
+        forms |= {password, urllib.parse.quote(password, safe=''), urllib.parse.quote(password),
+                  urllib.parse.quote_plus(password), escaped, escaped.replace('/', '\\/'),
+                  json.dumps(password, ensure_ascii=False)[1:-1]}
+    return sorted(forms, key=len, reverse=True)
+
+
 def _without_password(text, obs):
     """text without the observer's password (TK-IDN-005). What a query answers, and what went wrong with it, comes
     from a container of the application under test, which was handed the password: nothing it says is recorded
-    or reported with the password in it."""
-    password = obs.get('password')
-    return text.replace(password, REDACTED) if password and isinstance(text, str) else text
+    or reported with the password in it, in any of the forms _password_forms gives."""
+    if not isinstance(text, str):
+        return text
+    for form in _password_forms(obs):
+        text = text.replace(form, REDACTED)
+    return text
 
 
 def _query(env, sql, transport):

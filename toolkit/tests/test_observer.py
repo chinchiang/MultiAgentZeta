@@ -58,6 +58,37 @@ class UnreadableObservation(unittest.TestCase):
             self.observe_with_tool_output("echo 'not-a-count'")
 
 
+class ThePasswordIsRedactedInEveryForm(unittest.TestCase):
+    """TK-IDN-005: what a container of the application under test says is reported without the observer's
+    password, whatever form it is written in, and during a fault that put another password in its place."""
+    PASSWORD = 'p@ss w0rd/real'
+
+    def env(self):
+        return type('Env', (), {'observer': {'password': self.PASSWORD, 'host': 'h', 'role': 'r'}})()
+
+    def test_the_password_as_it_is_url_encoded_and_json_escaped(self):
+        import json
+        import urllib.parse
+        env = self.env()
+        for written in (self.PASSWORD, urllib.parse.quote(self.PASSWORD, safe=''), urllib.parse.quote(self.PASSWORD),
+                        urllib.parse.quote_plus(self.PASSWORD), json.dumps(self.PASSWORD)[1:-1],
+                        json.dumps(self.PASSWORD)[1:-1].replace('/', '\\/')):
+            with self.subTest(written=written):
+                said = observer._without_password(f'connect to r:{written}@h failed', env.observer)
+                self.assertEqual(said, f'connect to r:{observer.REDACTED}@h failed')
+
+    def test_the_real_password_is_redacted_while_a_fault_has_put_a_wrong_one_in_its_place(self):
+        env = self.env()
+        restore = observer.inject(env, 'observer-unavailable')
+        wrong = env.observer['password']
+        self.assertNotEqual(wrong, self.PASSWORD)
+        for password in (self.PASSWORD, wrong):
+            with self.subTest(password=password):
+                self.assertNotIn(password, observer._without_password(f'rejected {password}', env.observer))
+        restore()
+        self.assertEqual((env.observer['password'], env.observer['earlier_passwords']), (self.PASSWORD, []))
+
+
 class HowTheObserverAsks(unittest.TestCase):
     """#111: how the template's reads are issued. Whether they see what they must is checked on a real database by
     test_e1.ObserverDigestEnv (CODING_STANDARDS.md rule 12)."""
