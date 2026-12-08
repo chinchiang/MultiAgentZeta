@@ -519,8 +519,18 @@ FAULT_REQUESTS = {'session-revoked': 1}  # the logout that revokes the session
 CONCURRENCY = 1  # cases run one after another
 
 
+CASE_OBSERVER_READS = {item_rule.DENIAL: 2, item_rule.ALLOWED: 0}  # of CASE_REQUESTS: the reads before and after
+
+
 def _case_requests(test):
     return CASE_REQUESTS[_case_kind(test)] + FAULT_REQUESTS.get(test.get('fault'), 0)
+
+
+def _case_seconds(test):
+    """The most a case may take (〈定義：執行限制的執行〉 時間): each actor request up to the test's time limit, which
+    bounds the whole exchange (transport.http), and each observer read up to the observer's query limit."""
+    reads = CASE_OBSERVER_READS[_case_kind(test)]
+    return (_case_requests(test) - reads) * _timeout(test) + reads * observer.QUERY_TIMEOUT_SECONDS
 
 
 def _limit_reached(state, test):
@@ -531,7 +541,7 @@ def _limit_reached(state, test):
     if used + need > limits['max_requests']:
         return (f'request limit: the case needs up to {need} requests and {used} of max_requests '
                 f'{limits["max_requests"]} are used')
-    elapsed, requests_seconds, reset = state.elapsed(), need * _timeout(test), _reset_allowance(state, test)
+    elapsed, requests_seconds, reset = state.elapsed(), _case_seconds(test), _reset_allowance(state, test)
     seconds = requests_seconds + reset
     if elapsed >= limits['max_duration_seconds']:
         return _TimeUsedUp(f'time limit: max_duration_seconds {limits["max_duration_seconds"]} has passed')

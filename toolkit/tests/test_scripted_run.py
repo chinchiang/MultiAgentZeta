@@ -250,14 +250,16 @@ class TheRunsLimitsHoldBeforeDispatch(unittest.TestCase):
     def test_a_case_the_time_limit_cannot_cover_is_not_dispatched(self):
         ticks = iter(range(0, 10_000, 30))  # every look at the clock is 30 s later
         prepare, _ = scripted.prepare_with(scripted.World(attempt=self.DENIED))
-        rep = scan.run(self.plan(6, max_duration_seconds=200), prepare=prepare, clock=lambda: next(ticks)).report
+        rep = scan.run(self.plan(6, max_duration_seconds=300), prepare=prepare, clock=lambda: next(ticks)).report
         self.assertEqual(report.validate(rep), [])
         results = [e['result'] for e in rep['execution_records']]
-        # A denial case may take 5 requests x 15 s; at 30, 60, 90 and 120 s that fits in 200 s, at 150 s it does not.
+        # A denial case may take 3 actor requests x 15 s and 2 observer reads x 60 s, 165 s; at 30, 60, 90 and
+        # 120 s that fits in 300 s, at 150 s it does not.
         self.assertEqual(results, ['passed'] * 4 + ['untested'] * 2)
         self.assertIn('time limit', rep['execution_records'][4]['error'])
+        self.assertIn('the case may take 165 s', rep['execution_records'][4]['error'])
         self.assertEqual(rep['status'], 'partial')
-        self.assertEqual(rep['limits']['max_duration_seconds'], 200)
+        self.assertEqual(rep['limits']['max_duration_seconds'], 300)
         self.assertGreater(rep['limits']['elapsed_seconds'], 150)
 
     # --- the reset after a case that writes is part of its time (#120) --------------------------------------------
@@ -283,13 +285,13 @@ class TheRunsLimitsHoldBeforeDispatch(unittest.TestCase):
         return rep, {e['test_id']: e for e in rep['execution_records']}, lifecycle
 
     def test_a_write_case_the_time_left_covers_only_without_its_reset_is_not_dispatched(self):
-        # 5 requests x 15 s = 75 s fit in 500 s; with the reset's bound of 900 s they do not
+        # 3 x 15 s and 2 observer reads x 60 s = 165 s fit in 500 s; with the reset's bound of 900 s they do not
         m = self.writes(1, max_duration_seconds=500)
         world = scripted.World(attempt=(403, None))
         rep, by_id, lifecycle = run(m, world)
         case = by_id['WRITE-1']
         self.assertEqual(case['result'], 'untested')
-        self.assertIn('75 s for its requests and 900 s for the reset after it', case['error'])
+        self.assertIn('165 s for its requests and 900 s for the reset after it', case['error'])
         self.assertEqual((world.http_calls, lifecycle.calls), ([], ['destroy']))  # nothing sent, nothing reset
         self.assertEqual(rep['status'], 'partial')
 
@@ -299,33 +301,34 @@ class TheRunsLimitsHoldBeforeDispatch(unittest.TestCase):
         self.assertEqual(lifecycle.calls, ['destroy'])  # a read case is not followed by a reset
 
     def test_a_write_case_runs_when_the_time_covers_its_requests_and_the_reset(self):
-        rep, by_id, lifecycle = self.run_with_resets(self.writes(1, max_duration_seconds=75 + 900), [0])
+        rep, by_id, lifecycle = self.run_with_resets(self.writes(1, max_duration_seconds=165 + 900), [0])
         self.assertEqual(by_id['WRITE-1']['result'], 'passed')
         self.assertEqual(lifecycle.calls, ['reset', 'destroy'])
 
     def test_after_a_reset_has_been_seen_the_longest_one_is_the_allowance_and_not_the_bound(self):
-        # 75 + 900 fit in 1000 s for the first case. It resets in 40 s; the second needs 40 + 75 + 40, not 40 + 75 + 900.
-        rep, by_id, lifecycle = self.run_with_resets(self.writes(3, max_duration_seconds=1000), [40, 40, 40])
+        # 165 + 900 fit in 1100 s for the first case. It resets in 40 s; the second needs 40 + 165 + 40, not
+        # 40 + 165 + 900.
+        rep, by_id, lifecycle = self.run_with_resets(self.writes(3, max_duration_seconds=1100), [40, 40, 40])
         self.assertEqual([by_id[f'WRITE-{i}']['result'] for i in (1, 2, 3)], ['passed'] * 3)
         self.assertEqual(lifecycle.calls, ['reset', 'reset', 'reset', 'destroy'])
 
     def test_a_long_reset_leaves_no_room_for_the_next_write_case(self):
-        # The first reset takes 500 s: 500 + 75 + 500 is over 1000 s
-        rep, by_id, lifecycle = self.run_with_resets(self.writes(2, max_duration_seconds=1000), [500])
+        # The first reset takes 500 s: 500 + 165 + 500 is over 1100 s
+        rep, by_id, lifecycle = self.run_with_resets(self.writes(2, max_duration_seconds=1100), [500])
         self.assertEqual([by_id[f'WRITE-{i}']['result'] for i in (1, 2)], ['passed', 'untested'])
-        self.assertIn('75 s for its requests and 500 s for the reset after it', by_id['WRITE-2']['error'])
+        self.assertIn('165 s for its requests and 500 s for the reset after it', by_id['WRITE-2']['error'])
         self.assertEqual(lifecycle.calls, ['reset', 'destroy'])
 
     def test_the_longest_reset_counts_not_the_latest(self):
         # The first reset takes 300 s, the others 100 s each. The allowance stays 300: the case that starts at 700 s
-        # needs 700 + 75 + 300 > 1000, which it would not with the latest reset's 100 s.
-        rep, by_id, _ = self.run_with_resets(self.writes(6, max_duration_seconds=1000), [300, 100, 100, 100, 100])
+        # needs 700 + 165 + 300 > 1100, which it would not with the latest reset's 100 s.
+        rep, by_id, _ = self.run_with_resets(self.writes(6, max_duration_seconds=1100), [300, 100, 100, 100, 100])
         self.assertEqual([by_id[f'WRITE-{i}']['result'] for i in range(1, 7)], ['passed'] * 5 + ['untested'])
 
     def test_the_case_time_follows_the_tests_own_timeout(self):
         ticks = iter(range(0, 10_000, 30))
         m = self.plan(1, max_duration_seconds=200)
-        m['tests'][0]['limits'] = {'timeout_seconds': 60}  # 5 x 60 s does not fit
+        m['tests'][0]['limits'] = {'timeout_seconds': 60}  # 3 x 60 s and 2 observer reads x 60 s do not fit
         prepare, _ = scripted.prepare_with(scripted.World(attempt=self.DENIED))
         rep = scan.run(m, prepare=prepare, clock=lambda: next(ticks)).report
         self.assertEqual(rep['execution_records'][0]['result'], 'untested')
@@ -887,7 +890,7 @@ class AnAbortedRun(unittest.TestCase):
         ticks = iter(range(0, 100_000, 90))
         prepare, _ = scripted.prepare_with(scripted.World(attempt=self.DENIED))
         m = self.plan(4)
-        m['limits']['max_duration_seconds'] = 200
+        m['limits']['max_duration_seconds'] = 300  # the first case, which may take 165 s, still fits at 90 s
         rep = scan.run(m, prepare=prepare, clock=lambda: next(ticks)).report
         self.assertEqual(report.validate(rep), [])
         results = [e['result'] for e in rep['execution_records']]

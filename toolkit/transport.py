@@ -10,10 +10,12 @@ import json
 import os
 import socket
 import subprocess
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from http.client import HTTPException
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 
 
 class RequestTimeout(Exception):
@@ -40,9 +42,54 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-# No proxy, whatever http_proxy says (〈定義：E1 隔離〉 控制區送往堆疊的連線, #112): a proxy would receive the API key,
-# the identities' tokens and the login passwords, and its answer would be judged as the stack's.
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+class _Deadline:
+    """The time one exchange may take altogether (〈定義：執行限制的執行〉 時間). A socket's timeout bounds each read,
+    not the exchange: a server that sends a byte at a time, each within it, kept a request of 1 s going for 32 s.
+    When the time is up the socket is shut down, and the read waiting on it ends at once."""
+
+    def __init__(self, seconds):
+        self.at, self.expired, self._timer = time.monotonic() + seconds, False, None
+
+    def arm(self, sock):
+        self._timer = threading.Timer(max(0.0, self.at - time.monotonic()), self._expire, args=(sock,))
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _expire(self, sock):
+        self.expired = True
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def cancel(self):
+        if self._timer is not None:
+            self._timer.cancel()
+
+
+def _bounded(base, connection, deadline):
+    """A handler of `base` whose connections arm the deadline as soon as they are open."""
+    class Connection(connection):
+        def connect(self):
+            super().connect()
+            deadline.arm(self.sock)
+
+    class Handler(base):
+        def http_open(self, req):
+            return self.do_open(Connection, req)
+
+        def https_open(self, req):
+            return self.do_open(Connection, req, context=self._context)
+    return Handler()
+
+
+def _opener(deadline):
+    """No proxy, whatever http_proxy says (〈定義：E1 隔離〉 控制區送往堆疊的連線, #112): a proxy would receive the API
+    key, the identities' tokens and the login passwords, and its answer would be judged as the stack's. No
+    redirect is followed, and the exchange ends when its deadline does."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect,
+                                       _bounded(urllib.request.HTTPHandler, HTTPConnection, deadline),
+                                       _bounded(urllib.request.HTTPSHandler, HTTPSConnection, deadline))
 
 # 〈定義：E1 隔離〉 子程序的環境變數 (TK-IDN-005, #112): a variable whose name says it holds a credential is not passed
 # to a child process. The stack's CLI substitutes env(NAME) in the project's own config.toml, so whatever the
@@ -70,17 +117,19 @@ class Reply(bytes):
 
 def http(method, url, headers=None, body=None, timeout=15):
     """(status, Reply) of one HTTP exchange; body is a JSON value or None. An error status is an answer,
-    not an exception, and so is a redirect, which is never followed. Raises RequestTimeout, or RequestFailed
-    when there is no reply that can be read."""
+    not an exception, and so is a redirect, which is never followed. The whole exchange, from the connection to
+    the last byte of the reply, takes at most `timeout` seconds. Raises RequestTimeout, or RequestFailed when
+    there is no reply that can be read."""
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers=dict(headers or {}))
     if data is not None:
         req.add_header('Content-Type', 'application/json')
     where = f'{method} {_path(url)}'
+    deadline = _Deadline(timeout)
     try:
         # Reading an error reply's body can fail too, so it sits inside the same handling.
         try:
-            with _OPENER.open(req, timeout=timeout) as r:
+            with _opener(deadline).open(req, timeout=timeout) as r:
                 return r.status, Reply(r.read(), r.headers.get('Location'))
         except urllib.error.HTTPError as e:
             with e:
@@ -88,11 +137,15 @@ def http(method, url, headers=None, body=None, timeout=15):
     except (TimeoutError, socket.timeout) as e:
         raise RequestTimeout(f'{where} exceeded {timeout} s') from e
     except urllib.error.URLError as e:
-        if isinstance(e.reason, (TimeoutError, socket.timeout)):
+        if deadline.expired or isinstance(e.reason, (TimeoutError, socket.timeout)):
             raise RequestTimeout(f'{where} exceeded {timeout} s') from e
         raise RequestFailed(f'{where}: {e.reason}') from e
     except (OSError, HTTPException) as e:  # e.g. the connection was reset mid-reply
+        if deadline.expired:  # the deadline shut the socket: the reply did not come in time
+            raise RequestTimeout(f'{where} exceeded {timeout} s') from e
         raise RequestFailed(f'{where}: {e!r}') from e
+    finally:
+        deadline.cancel()
 
 
 def docker_exec(container, command, env=None, stdin=None, timeout=60):

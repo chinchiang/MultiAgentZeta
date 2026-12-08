@@ -2,6 +2,7 @@
 
 The HTTP tests answer from a server on the loopback interface; the docker_exec tests replace subprocess.run.
 """
+import socket
 import subprocess
 import threading
 import unittest
@@ -145,7 +146,66 @@ class TheStackIsReachedWithoutAProxy(unittest.TestCase):
 
     def test_the_opener_holds_no_proxy(self):
         # A ProxyHandler without proxies handles no scheme, so the opener holds none that would use one
-        self.assertEqual([h for h in transport._OPENER.handlers if getattr(h, 'proxies', None)], [])
+        opener = transport._opener(transport._Deadline(1))
+        self.assertEqual([h for h in opener.handlers if getattr(h, 'proxies', None)], [])
+
+
+class AnExchangeEndsWithinItsTimeLimit(unittest.TestCase):
+    """〈定義：執行限制的執行〉 時間: the time limit of a request bounds the whole exchange, not each read. A server
+    that sends a byte at a time, each within the limit, kept a request of 1 s going for 32 s."""
+
+    def slow_server(self, slow_headers):
+        import threading
+        import time
+        srv = socket.socket()
+        srv.bind(('127.0.0.1', 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+        head = b'HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\n'
+
+        def serve():
+            conn, _ = srv.accept()
+            with conn:
+                conn.recv(65536)
+                data = head + b'12345678'
+                start = 0 if slow_headers else len(head)
+                try:
+                    conn.sendall(data[:start])
+                    for i in range(start, len(data)):
+                        time.sleep(0.3)  # each byte within the read timeout of 1 s
+                        conn.sendall(data[i:i + 1])
+                except OSError:
+                    pass  # the toolkit gave up on it
+        threading.Thread(target=serve, daemon=True).start()
+        return srv.getsockname()[1]
+
+    def test_a_reply_that_trickles_in_is_a_timeout_at_the_limit(self):
+        import time
+        for slow_headers in (False, True):
+            with self.subTest(slow_headers=slow_headers):
+                port = self.slow_server(slow_headers)
+                began = time.monotonic()
+                with self.assertRaisesRegex(transport.RequestTimeout, r'GET /x exceeded 1 s'):
+                    transport.http('GET', f'http://127.0.0.1:{port}/x', timeout=1)
+                self.assertLess(time.monotonic() - began, 1.5)
+
+    def test_a_reply_within_the_limit_is_read_whole(self):
+        import http.server
+        import threading
+
+        class Quick(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header('Content-Length', '2')
+                self.end_headers()
+                self.wfile.write(b'[]')
+
+            def log_message(self, *args):
+                pass
+        server = http.server.HTTPServer(('127.0.0.1', 0), Quick)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        self.assertEqual(transport.http('GET', f'http://127.0.0.1:{server.server_port}/x', timeout=1), (200, b'[]'))
 
 
 CREDENTIALS = {'GEMINI_API_KEY': 'g-key', 'MAZ_REVIEW_GITHUB_TOKEN': 'gh-token', 'PGPASSWORD': 'pg-pass',
