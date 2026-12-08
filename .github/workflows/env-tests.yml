@@ -32,6 +32,8 @@ jobs:
     # self-acceptance, #39); 46786411036 2026-12-02 47m07s, 46947192264 2026-12-02 52m00s,
     # 47073763421 2026-12-03 53m27s (model review, secret scanning and protection cases; #13, #15, #19, #97).
     # Limit = longest x 2 (53m27s x 2 = 106m54s, rounded up to whole minutes); re-measure when it grows.
+    # The Rust build before the tests (v1.4.129) is not in these measurements yet: re-measure from the runs
+    # that include it.
     timeout-minutes: 107
     steps:
       # Actions are pinned by commit, as the toolkit's own tools are pinned by digest (TK-SUP-002).
