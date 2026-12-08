@@ -166,6 +166,14 @@ class TheReviewKeepsWhatItsProbeFound(Workspace):
                                   now=now, verifications=self.store() if store is ... else store)
         return rec['governance']['registry_check'], adapter, rec
 
+    def test_a_time_given_in_another_zone_is_written_as_the_utc_time_it_is(self):
+        from datetime import datetime, timedelta, timezone
+        taipei = datetime(2026, 12, 8, 10, 0, tzinfo=timezone(timedelta(hours=8)))
+        check, _, _ = self.review(now=taipei)
+        self.assertEqual(check['verification_record'], 'written')
+        written = json.loads(self.path.read_text(encoding='utf-8'))['verifications'][0]['verified_at']
+        self.assertEqual(written, '2026-12-08T02:00:00Z')  # not 10:00 with a Z after it
+
     def test_a_probe_that_succeeds_is_written_and_the_next_run_within_the_period_does_not_probe(self):
         check, adapter, rec = self.review()
         self.assertEqual((adapter.probes, check['probed'], check['verification']), (1, True, 'missing'))

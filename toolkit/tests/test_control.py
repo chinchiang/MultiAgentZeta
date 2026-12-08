@@ -79,6 +79,16 @@ class ReadWrite(unittest.TestCase):
 class UtcTime(unittest.TestCase):
     """The times of control-zone records: ISO 8601 UTC, such as 2027-05-01T00:00:00Z."""
 
+    def test_a_time_is_written_as_utc_whatever_zone_it_is_given_in(self):
+        from datetime import timedelta
+        for moment in (datetime(2026, 12, 8, 2, 0, tzinfo=timezone.utc),
+                       datetime(2026, 12, 8, 10, 0, tzinfo=timezone(timedelta(hours=8))),
+                       datetime(2026, 12, 7, 21, 0, tzinfo=timezone(timedelta(hours=-5))),
+                       datetime(2026, 12, 8, 2, 0)):  # naive: taken as UTC
+            with self.subTest(moment=moment):
+                self.assertEqual(control.utc_text(moment), '2026-12-08T02:00:00Z')
+                self.assertEqual(control.utc_time(control.utc_text(moment)), datetime(2026, 12, 8, 2, tzinfo=timezone.utc))
+
     def test_utc_times_are_read_and_anything_else_is_none(self):
         self.assertEqual(control.utc_time('2027-05-01T00:00:00Z'), datetime(2027, 5, 1, tzinfo=timezone.utc))
         self.assertEqual(control.utc_time('2027-05-01T00:00:00.5Z'),

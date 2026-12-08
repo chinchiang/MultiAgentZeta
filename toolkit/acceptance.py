@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import toolkit
-from toolkit import e1, extract, model_review, policy, protection, report, scan
+from toolkit import control, e1, extract, model_review, policy, protection, report, scan
 
 EXPECTED = ('passed', 'failed', 'undetermined')
 SOURCE_FIELDS = ('method', 'evidence', 'labelled_by', 'labelled_at')
@@ -352,7 +352,7 @@ def evaluate(ground_truth, reports, found, changes, now=None, checks=None, kinds
     reviewed = _texts(source.get('reviewed_by'))
     open_items = [] if reviewed else ['ground_truth_not_reviewed']
     evaluated = [g for g in groups if g['result'] != 'not_evaluated']
-    return {'acceptance_version': '1', 'created_at': now or datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+    return {'acceptance_version': '1', 'created_at': now or control.utc_text(datetime.now(timezone.utc)),
             'toolkit_version': toolkit.__version__,
             'result': 'passed' if evaluated and all(g['result'] == 'passed' for g in evaluated) else 'not_passed',
             'set': {'sample': ground_truth.get('sample'), 'runs': runs, 'cases': len(cases),

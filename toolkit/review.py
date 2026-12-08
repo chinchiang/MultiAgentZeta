@@ -280,7 +280,7 @@ def approval(record, r, now):
     proposals = [d for d in item['decisions'] if d['option'] == 'propose']
     decided = [d for d in item['decisions'] if d['option'] != 'propose']
     shown = {'state': {'approve': 'approved', 'reject': 'rejected'}[decided[-1]['option']] if decided else 'single_approval',
-             'issue': item['issue'], 'opened_at': item['opened_at'], 'review_due': due.strftime('%Y-%m-%dT%H:%M:%SZ'),
+             'issue': item['issue'], 'opened_at': item['opened_at'], 'review_due': control.utc_text(due),
              'overdue': not decided and control.utc_time(now) > due,
              'proposed_by': [d['by'] for d in proposals]}
     if decided:
@@ -453,7 +453,7 @@ def main(argv, environ, platform_factory, out, err=None):
     if not token:
         print(f'{TOKEN_VARIABLE} is not set: nothing was {args.action}ed and nothing was written', file=err)
         return 2
-    now = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    now = control.utc_text(datetime.now(timezone.utc))
     try:
         if not (args.action == 'publish' and args.new):
             kept = _current(args.record, args.project)

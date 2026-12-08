@@ -15,7 +15,7 @@ from pathlib import Path
 
 import jsonschema
 
-from toolkit import (adapters, budget, extract, injection, inventory as inventory_module, model_registry, report,
+from toolkit import (adapters, budget, control, extract, injection, inventory as inventory_module, model_registry, report,
                      routing, secrets_scan)
 
 BUNDLE_DIR = Path(__file__).with_name('review-bundle')
@@ -451,7 +451,7 @@ def _keep_verification(verifications, entry, tag, ok, check, checked_at):
         return 'no credential'
     unreadable = verifications.problem
     if ok and check['probed']:
-        moment = checked_at if isinstance(checked_at, str) else checked_at.strftime('%Y-%m-%dT%H:%M:%SZ')
+        moment = checked_at if isinstance(checked_at, str) else control.utc_text(checked_at)
         problem = verifications.record(entry, tag, moment)
         return f'not written: {problem}' if problem else 'written'
     if unreadable:

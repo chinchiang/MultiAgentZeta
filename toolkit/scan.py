@@ -1137,7 +1137,7 @@ def _relaxations(items, recipe, record, now):
     for e in ((recipe or {}).get('test_data') or {}).get('domain_exceptions', []):
         found.append(review.relaxation('domain_exception', e['account'], None,
                                        {'account': e['account'], 'reason': e['reason']}))
-    at = now.strftime('%Y-%m-%dT%H:%M:%SZ')
+    at = control.utc_text(now)
     return [{**r, 'approval': review.approval(record, r, at)} for r in found]
 
 
@@ -1273,7 +1273,7 @@ def _preflight(state, now):
     if problem:
         return f'nothing was started: {problem}'
     # A record is stored only once it is read: one that could not be read stays empty in the blocked report.
-    state.granted = _Granted(granted.doc, granted.ref, now.strftime('%Y-%m-%dT%H:%M:%SZ'))
+    state.granted = _Granted(granted.doc, granted.ref, control.utc_text(now))
     prepared_list, problem = _load_confirmation_list(manifest, now)
     if problem:
         return f'nothing was started: {problem}'

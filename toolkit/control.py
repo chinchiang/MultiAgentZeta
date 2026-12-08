@@ -78,6 +78,14 @@ def current(path, source_root, what='record'):
 UTC_TIME = re.compile(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$')
 
 
+def utc_text(moment):
+    """moment as the ISO 8601 UTC text records use (YYYY-MM-DDTHH:MM:SSZ): an aware datetime is converted to UTC
+    first, so a time in another zone is not written with its own hour and a Z; a naive one is taken as UTC."""
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(timezone.utc)
+    return moment.strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
 def utc_time(value):
     """value as an aware datetime, or None when it is not an ISO 8601 UTC time or no such time."""
     if not isinstance(value, str) or not UTC_TIME.match(value):
