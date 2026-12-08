@@ -271,8 +271,8 @@ class ChildProcessesGetNoCredential(unittest.TestCase):
     def test_a_value_that_cannot_be_scanned_is_not_passed(self):
         # 〈定義：E1 隔離〉 子程序的環境變數: a JWT nested too deep to judge, under a name that says nothing
         from toolkit import secrets_scan
-        from toolkit.tests.test_rust_components import _nested, _payload_jwt
-        deep = _payload_jwt(_nested(secrets_scan.MAX_DEPTH + 1))
+        from toolkit.tests import jwts
+        deep = jwts.with_payload(jwts.nested(secrets_scan.MAX_DEPTH + 1))
         with self.assertRaises(secrets_scan.ScanFailed):
             secrets_scan.Scanner(b'x' * 16).scan(deep)
         with mock.patch.dict('os.environ', {'PLAIN_SETTING': deep}):

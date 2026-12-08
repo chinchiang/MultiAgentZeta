@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from toolkit import adapters, model_review, rust_bridge, secrets_scan
+from toolkit.tests import jwts
 from toolkit.tests.test_model_review_path import DOCUMENTS, REQUIREMENTS, blocks, files, output, sample_inventory
 
 SAMPLES = Path(__file__).resolve().parents[2] / 'samples' / 'object-authz'
@@ -15,30 +16,15 @@ def _jwt(role):
     return f'{enc({"alg": "HS256", "typ": "JWT"})}.{enc({"iss": "supabase", "role": role})}.{"s" * 43}'
 
 
-JWT_HEADER = json.dumps({"alg": "HS256", "typ": "JWT"}).encode()
-
-
-def _payload_jwt(payload):
-    """A JWT with these bytes as its payload. Its header encodes to `eyJ…`, as the JWT rule needs to see the token
-    at all: with `{}` (`e30`) the rule never reaches the payload."""
-    enc = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b'=').decode()  # noqa: E731
-    return f'{enc(JWT_HEADER)}.{enc(payload)}.{"s" * 43}'
-
-
-def _nested(depth, open_=b'[', close=b']', core=b''):
-    """A service-role payload with depth containers nested in it, under the payload object."""
-    return b'{"role":"service_role","x":' + open_ * depth + (core or (b'1' if open_ != b'[' else b'')) + close * depth + b'}'
-
-
 # A JWT is typed by json.loads of its payload (_jwt_type): what Python's json takes, refuses, and how it reads keys
-JWT_EDGE_CASES = [_payload_jwt(p) for p in (
+JWT_EDGE_CASES = [jwts.with_payload(p) for p in (
     b'{"role":"service_role"}', b'{"role":"anon","role":"service_role"}', b'{"role":"service_role","role":"anon"}',
     b'{"r\\u006fle":"service\\u005frole"}', b'{"role":"service_role"} x', b'{"role":"service_role",}',
     b'{"a":NaN,"role":"service_role"}', b'{"a":-Infinity,"role":"service_role"}', b'{"a":01,"role":"service_role"}',
     b'{"a":' + b'9' * 4301 + b',"role":"service_role"}', b'{"a":' + b'9' * 4300 + b',"role":"service_role"}',
     b'{"a":"\x01","role":"service_role"}', b'{"a":"\\ud83d","role":"service_role"}', b'{"a":"\xed\xa0\x80","role":"service_role"}',
     b'{"a":"\xc0\x80","role":"service_role"}', b'{"role":"service_role"}\x0b', b'{"a":1e,"role":"service_role"}',
-    b'{"role":"service_role", "a": {"role": "anon"}}')] + [_payload_jwt(b'{"role":"service_role"}') + 'x']
+    b'{"role":"service_role", "a": {"role": "anon"}}')] + [jwts.with_payload(b'{"role":"service_role"}') + 'x']
 
 
 class JwtEdgeCasesReachThePayload(unittest.TestCase):
@@ -51,9 +37,9 @@ class JwtEdgeCasesReachThePayload(unittest.TestCase):
                   if [h['type'] for h in scanner.scan(case)] == ['supabase_service_role_jwt']]
         # judged: the last of two role keys (1, not 2), escapes in key and value (3), NaN and -Infinity (6, 7), an
         # integer of 4300 digits (10, not 4301 in 9), a lone surrogate as an escape and as raw bytes (12, 13), a
-        # nested role that is not the payload's (17), and the token before a trailing x (18). Not: a trailing x or
-        # comma inside the payload (4, 5), 01 (8), a raw control character (11), an overlong UTF-8 form (14),
-        # \x0b after the object, not JSON space (15), and 1e (16).
+        # nested role that is not the payload's (17), and a token with a trailing x, which its signature part takes
+        # in (18). Not: a trailing x or comma inside the payload (4, 5), 01 (8), a raw control character (11), an
+        # overlong UTF-8 form (14), \x0b after the object, not JSON space (15), and 1e (16).
         self.assertEqual(judged, [0, 1, 3, 6, 7, 10, 12, 13, 17, 18])
 
 
@@ -160,7 +146,7 @@ class RustSecretsParityTests(unittest.TestCase):
 
     def assert_same_outcome(self, payloads):
         for payload in payloads:
-            text = f'key = {_payload_jwt(payload)}'
+            text = f'key = {jwts.with_payload(payload)}'
             py, rs = self.outcome(self.py, text), self.outcome(self.rs, text)
             if py != rs:
                 self.fail(f'the scanners differ on payload {payload[:120]!r}…{payload[-60:]!r}: {py[0]!r} / {rs[0]!r}')
@@ -168,21 +154,22 @@ class RustSecretsParityTests(unittest.TestCase):
     def test_a_jwt_nested_deeper_than_the_scanners_read_fails_both(self):
         # 〈定義：機密掃描與遮罩〉 規則與版本: past MAX_DEPTH neither scanner judges the token, on any Python version
         deep = secrets_scan.MAX_DEPTH
-        read, too_deep = _nested(deep), _nested(deep + 1)  # the payload object is one level of its own
-        self.assertEqual(self.outcome(self.py, f'key = {_payload_jwt(read)}')[1][0][0], 'supabase_service_role_jwt')
-        for payload in (too_deep, _nested(deep + 1, b'{"k":', b'}'), _nested(50_000), _nested(200_000)):
+        read, too_deep = jwts.nested(deep), jwts.nested(deep + 1)  # the payload object is one level of its own
+        self.assertEqual(self.outcome(self.py, f'key = {jwts.with_payload(read)}')[1][0][0],
+                         'supabase_service_role_jwt')
+        for payload in (too_deep, jwts.nested(deep + 1, b'{"k":', b'}'), jwts.nested(50_000), jwts.nested(200_000)):
             with self.subTest(size=len(payload)):
-                self.assertEqual(self.outcome(self.py, f'key = {_payload_jwt(payload)}'),
+                self.assertEqual(self.outcome(self.py, f'key = {jwts.with_payload(payload)}'),
                                  ('failed', secrets_scan.TOO_DEEP))
-        self.assert_same_outcome([read, too_deep, _nested(50_000), _nested(200_000)])
+        self.assert_same_outcome([read, too_deep, jwts.nested(50_000), jwts.nested(200_000)])
         with self.assertRaisesRegex(secrets_scan.ScanFailed, 'nested deeper than the scanner reads'):
-            self.rs.mask_batch(['x = 1', f'key = {_payload_jwt(too_deep)}'])
+            self.rs.mask_batch(['x = 1', f'key = {jwts.with_payload(too_deep)}'])
         # Through the review, with either scanner: the task carrying it is not sent (TK-SEC-002)
         for scanner in (self.py, self.rs):
             with self.subTest(scanner=scanner.scanner_name):
                 inv = sample_inventory()
                 inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
-                inv['unresolved'] = [{'file': 'x.sql', 'line': 1, 'reason': f'leaked {_payload_jwt(too_deep)}'}]
+                inv['unresolved'] = [{'file': 'x.sql', 'line': 1, 'reason': f'leaked {jwts.with_payload(too_deep)}'}]
                 adapter = adapters.Replay({DOCUMENTS: blocks(output())})
                 rec = model_review.review(inv, files(), REQUIREMENTS, adapter, scanner=scanner,
                                           data_context='public_approved_sample')
@@ -195,10 +182,12 @@ class RustSecretsParityTests(unittest.TestCase):
         # every shape at the edge, objects and arrays, broken JSON, brackets inside strings, refused integers
         deep = secrets_scan.MAX_DEPTH
         fixed = [
-            _nested(deep - 1), _nested(deep), _nested(deep + 1), _nested(deep, b'{"k":', b'}'),
-            _nested(deep + 1, b'{"k":', b'}'), _nested(deep, b'[', b']', core=b'[]'), _nested(deep, b'[', b']', core=b'[1]'),
-            _nested(deep, b'[', b']', core=b'[,]'), _nested(deep, b'[', b']', core=b'[ ]'),
-            _nested(deep + 1, b'[', b']', core=b'x'), _nested(deep + 1, b'[', b']')[:-5],  # broken past the depth
+            jwts.nested(deep - 1), jwts.nested(deep), jwts.nested(deep + 1), jwts.nested(deep, b'{"k":', b'}'),
+            jwts.nested(deep + 1, b'{"k":', b'}'), jwts.nested(deep, b'[', b']', core=b'[]'),
+            jwts.nested(deep, b'[', b']', core=b'[1]'),
+            jwts.nested(deep, b'[', b']', core=b'[,]'), jwts.nested(deep, b'[', b']', core=b'[ ]'),
+            jwts.nested(deep + 1, b'[', b']', core=b'x'),
+            jwts.nested(deep + 1, b'[', b']')[:-5],  # broken past the depth
             b'{"role":"service_role","x":' + b'[' * (deep + 5),  # never closed
             b'{"role":"service_role","x":' + b'[' * deep + b'1,' + b'2',
             b'{"role":"service_role","x":"' + b'[' * (deep + 5) + b'"}',  # brackets inside a string
@@ -206,7 +195,7 @@ class RustSecretsParityTests(unittest.TestCase):
             b'{"role":"service_role","a":' + b'9' * 4301 + b',"x":' + b'[' * (deep + 1) + b']' * (deep + 1) + b'}',
             b'{"role":"service_role","a":' + b'9' * 4300 + b',"x":' + b'[' * (deep + 1) + b']' * (deep + 1) + b'}',
             b'{"role":"service_role","x":' + b'[' * (deep + 1) + b']' * (deep + 1) + b'} x',
-            b'x' + _nested(deep + 1), b'{"role":"service_role",' + b'"k":{' * (deep + 1),
+            b'x' + jwts.nested(deep + 1), b'{"role":"service_role",' + b'"k":{' * (deep + 1),
         ]
         self.assert_same_outcome(fixed)
 
