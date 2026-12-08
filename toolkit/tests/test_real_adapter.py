@@ -195,7 +195,7 @@ class AReviewProbesBeforeItDispatches(unittest.TestCase):
         inv = sample_inventory()
         inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
         adapter = adapters.GeminiAdapter(api_key='fake-key')
-        ledger = options.pop('ledger', budget.CostLedger(100))
+        ledger = options.pop('ledger', budget.CostLedger(100))  # ledger=None: a run with no ledger at all
         options.setdefault('allowlist', {'providers': ['google-gemini']})
         with mock.patch('urllib.request.urlopen', side_effect=replies) as sent:
             options.setdefault('data_context', 'public_approved_sample')
@@ -236,11 +236,15 @@ class AReviewProbesBeforeItDispatches(unittest.TestCase):
     def test_no_probe_goes_to_a_provider_the_run_may_not_send_to_or_cannot_pay(self):
         for name, options, said in (('not on the allowlist', {'allowlist': {'providers': []}}, 'route blocked'),
                                     ('no allowlist', {'allowlist': None}, 'route blocked'),
-                                    ('no budget for the probe', {'ledger': budget.CostLedger(0)}, 'cannot reserve probe budget')):
+                                    ('no budget for the probe', {'ledger': budget.CostLedger(0)}, 'cannot reserve probe budget'),
+                                    # a paid model and no ledger to reserve its cost on: nothing is sent, the probe neither
+                                    ('a paid model without a ledger', {'ledger': None},
+                                     'cost budget blocked: no ledger for a paid model')):
             with self.subTest(name):
                 rec, sent, _ = self.review([], **options)
                 self.assertEqual(sent, [])
                 self.assertIn(said, rec['tasks'][0]['detail'])
+                self.assertFalse(rec['governance']['registry_check']['probed'])
 
     def test_an_entry_that_cannot_be_used_is_reported_before_a_route_that_does_not_allow_it(self):
         # 〈定義：模型審查的最小路徑〉 執行前能力檢查: step 1 (the registry entry) comes before step 2 (route, ledger)
