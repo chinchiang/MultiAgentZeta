@@ -100,6 +100,31 @@ class RustSecretsParityTests(unittest.TestCase):
                           '-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END nothing\n-----BEGIN RSA PRIVATE KEY-----',
                           'PASSWORD = \'abcdefghijklmnop\u3000', 'API_KEY=\u2028"abcdefghijklmnop"', *JWT_EDGE_CASES])
 
+    def test_the_review_records_the_scanner_and_the_digest_of_the_binary_that_ran(self):
+        # 〈定義：機密掃描與遮罩〉 報告: the condition for maz-secrets on the runtime path that the report can show
+        import hashlib
+        digest = hashlib.sha256(self.rs.binary.read_bytes()).hexdigest()
+        self.assertEqual(self.rs.binary_sha256, digest)
+        inv = sample_inventory()
+        inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
+        adapter = adapters.Replay({DOCUMENTS: blocks(output())})
+        rec = model_review.review(inv, files(), REQUIREMENTS, adapter, scanner=self.rs, data_context='public_approved_sample')
+        self.assertEqual(rec['secrets']['scanner'], {'name': 'maz-secrets', 'binary_sha256': digest})
+        self.assertEqual(rec['secrets']['rule_version'], rust_bridge.RustScanner.rule_version)
+
+    def test_a_binary_replaced_after_its_digest_was_taken_does_not_scan(self):
+        import shutil
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            copy = Path(d) / 'maz-secrets'
+            shutil.copy2(self.rs.binary, copy)
+            scanner = rust_bridge.RustScanner(self.salt, binary=copy)
+            self.assertEqual(scanner.scan('x = 1'), [])
+            with open(copy, 'ab') as f:
+                f.write(b'\0')  # another executable now than the one the report would name
+            with self.assertRaisesRegex(secrets_scan.ScanFailed, 'no longer the one with digest sha256:'):
+                scanner.scan('x = 1')
+
     def test_rust_scanner_plugs_into_model_review(self):
         inv = sample_inventory()
         inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']

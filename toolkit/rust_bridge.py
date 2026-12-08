@@ -3,6 +3,7 @@
 Keeps subprocess execution outside `secrets_scan.py` (so `secrets_scan.py` stays free of subprocess/network
 imports per TK-SEC-006) while providing OS-enforced hard timeouts for the Rust binaries under `rust/`.
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -27,6 +28,10 @@ def find_binary(name):
     return None
 
 
+def _file_sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
 class RustScanner:
     """Secret scanner backed by `rust/maz-secrets` (zero unsafe, hard OS timeout).
 
@@ -36,6 +41,7 @@ class RustScanner:
     to scan.run() or model_review.review() explicitly, and it reports its own rule version, never the Python one,
     so a report says which scanner masked it."""
     rule_version = 'maz-secrets-rules-v2'
+    scanner_name = 'maz-secrets'
 
     def __init__(self, salt, *, binary=None, timeout=None):
         self._salt = salt if isinstance(salt, bytes) else str(salt).encode('utf-8')
@@ -43,8 +49,18 @@ class RustScanner:
         if self.binary is None or not self.binary.is_file():
             raise FileNotFoundError('maz-secrets binary not built; run `cargo build --manifest-path rust/Cargo.toml`')
         self.timeout = timeout
+        # 〈定義：機密掃描與遮罩〉 報告: the digest of the executable that masks, as the report records it. It is
+        # checked again before each run, so what was run is what the report names.
+        self.binary_sha256 = _file_sha256(self.binary)
 
     def _call_payload(self, payload_obj):
+        try:
+            now = _file_sha256(self.binary)
+        except OSError:
+            now = None
+        if now != self.binary_sha256:  # replaced since: its masking is not the one the report would name
+            raise secrets_scan.ScanFailed(f'the maz-secrets binary is no longer the one with digest '
+                                          f'sha256:{self.binary_sha256}')
         limit = self.timeout if self.timeout is not None else secrets_scan.TIME_LIMIT
         if limit <= 0:
             raise secrets_scan.ScanFailed(f'the secret scan took longer than {limit:g} seconds')
