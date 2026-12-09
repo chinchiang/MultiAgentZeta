@@ -124,20 +124,24 @@ class TheGroundTruth(unittest.TestCase):
         self.assertEqual([r['run'] for r in doc['runs']],
                          ['vulnerable', 'patched', 'legit', 'lax-update-policy', 'leaky-denial', 'side-effect-on-denial',
                           'undeterminable'])
-        self.assertEqual(sum(len(r['cases']) for r in doc['runs']), 71)
+        self.assertEqual(sum(len(r['cases']) for r in doc['runs']), 95)
 
     def test_the_ground_truth_agrees_with_the_expectations_the_tests_and_the_template_were_written_with(self):
         from toolkit.tests import test_scan
         doc = json.loads(GROUND_TRUTH.read_text(encoding='utf-8'))
         by_run = {r['run']: {c['test_id']: c['expected'] for c in r['cases']} for r in doc['runs']}
-        self.assertEqual(by_run['vulnerable'], test_scan.EXPECTED['vulnerable'])
-        for version in ('patched', 'legit', 'lax-update-policy'):
-            self.assertEqual(by_run[version], test_scan.ALL_PASSED, version)
         template = policy.load_template()['self_acceptance']
-        for case in template['cases']:
-            for version, expected in case['expected'].items():
-                if case['case_id'] in by_run[version]:
-                    self.assertEqual(by_run[version][case['case_id']], expected, (case['case_id'], version))
+        written = {'vulnerable': test_scan.EXPECTED['vulnerable'],
+                   **{version: test_scan.ALL_PASSED for version in ('patched', 'legit', 'lax-update-policy')}}
+        for version, of_the_tests in written.items():
+            # a run of the full plan: the judgement tests and every self-acceptance case of the template (#161),
+            # each as it was written by hand; no case of the plan is left without an expected result
+            of_the_template = {case['case_id']: case['expected'][version] for case in template['cases']}
+            shared = set(of_the_tests) & set(of_the_template)
+            self.assertEqual({t: of_the_tests[t] for t in shared}, {t: of_the_template[t] for t in shared}, version)
+            self.assertEqual(by_run[version], {**of_the_tests, **of_the_template}, version)
+            planned = {t['test_id'] for t in test_scan.shared_manifest(version)['tests']}
+            self.assertEqual(set(by_run[version]), planned, version)
         # the cases that fail are exactly the three the vulnerable policies let through and the two single-check samples
         failing = sorted((r, t) for r, found in by_run.items() for t, e in found.items() if e == 'failed')
         self.assertEqual(failing, [('leaky-denial', 'READ-same-tenant'), ('side-effect-on-denial', 'UPDATE-same-tenant'),
@@ -563,7 +567,7 @@ class AcceptanceEnv(unittest.TestCase):
     def test_every_control_case_comes_to_its_expected_result(self):
         group = groups(self.record)['AG-01']
         self.assertEqual(group['unmet'], [], self.why_unmet(group['unmet']))
-        self.assertEqual((group['result'], group['cases'], group['met']), ('passed', 65, 65))
+        self.assertEqual((group['result'], group['cases'], group['met']), ('passed', 89, 89))
 
     def test_no_undeterminable_case_gets_a_verdict(self):
         group = groups(self.record)['AG-02']
@@ -578,7 +582,7 @@ class AcceptanceEnv(unittest.TestCase):
                          f'groups not passed: {others}')
 
     def test_the_set_is_seven_runs_of_the_sample(self):
-        self.assertEqual((len(self.record['set']['runs']), self.record['set']['cases']), (7, 71))
+        self.assertEqual((len(self.record['set']['runs']), self.record['set']['cases']), (7, 95))
         self.assertEqual([r['problem'] for r in self.record['set']['runs']], [None] * 7)
 
 

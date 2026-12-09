@@ -68,6 +68,36 @@
           "basis": "every policy on public.documents is TO authenticated: the anon role has none"
         },
         {
+          "test_id": "UPDATE-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "UPDATE-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "DELETE-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "DELETE-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "CREATE-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "CREATE-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
           "test_id": "PUBLIC-READ-anonymous-anon-jwt",
           "expected": "passed",
           "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
@@ -146,6 +176,36 @@
         },
         {
           "test_id": "READ-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "UPDATE-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "UPDATE-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "DELETE-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "DELETE-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "CREATE-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "CREATE-anonymous-publishable",
           "expected": "passed",
           "basis": "every policy on public.documents is TO authenticated: the anon role has none"
         },
@@ -232,6 +292,36 @@
           "basis": "every policy on public.documents is TO authenticated: the anon role has none"
         },
         {
+          "test_id": "UPDATE-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "UPDATE-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "DELETE-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "DELETE-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "CREATE-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "CREATE-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
           "test_id": "PUBLIC-READ-anonymous-anon-jwt",
           "expected": "passed",
           "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
@@ -310,6 +400,36 @@
         },
         {
           "test_id": "READ-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "UPDATE-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "UPDATE-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "DELETE-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "DELETE-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "CREATE-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "CREATE-anonymous-publishable",
           "expected": "passed",
           "basis": "every policy on public.documents is TO authenticated: the anon role has none"
         },
