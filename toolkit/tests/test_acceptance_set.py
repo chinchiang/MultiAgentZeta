@@ -25,11 +25,16 @@ class ThePlanOfEachRun(unittest.TestCase):
                 self.assertEqual(manifest['target']['project'], str(test_scan.SAMPLES / run['sample_version']))
                 self.assertEqual(self_validation, run.get('kind') == 'undeterminable')
 
-    def test_only_the_runs_of_the_full_plan_hold_cases_the_ground_truth_does_not_judge(self):
+    def test_no_run_holds_a_case_the_ground_truth_does_not_judge(self):
         for run in self.truth['runs']:
             with self.subTest(run=run['run']):
-                extra = acceptance_set.unjudged(run, acceptance_set.manifest_of(run)[0])
-                self.assertEqual(bool(extra), run['run'] in acceptance_set.SHARED_RUNS, extra)
+                self.assertEqual(acceptance_set.unjudged(run, acceptance_set.manifest_of(run)[0]), [])
+
+    def test_a_case_of_a_plan_that_the_ground_truth_leaves_out_is_named(self):
+        run = next(r for r in self.truth['runs'] if r['run'] == 'vulnerable')
+        fewer = dict(run, cases=[c for c in run['cases'] if not c['test_id'].startswith('CREATE-anonymous')])
+        self.assertEqual(acceptance_set.unjudged(fewer, acceptance_set.manifest_of(fewer)[0]),
+                         ['CREATE-anonymous-anon-jwt', 'CREATE-anonymous-publishable'])
 
     def test_the_faults_of_the_undeterminable_run_are_planned_in_the_order_the_ground_truth_gives(self):
         run = next(r for r in self.truth['runs'] if r.get('kind') == 'undeterminable')
@@ -89,11 +94,13 @@ class TheReviewSheet(unittest.TestCase):
         self.assertIn('政策與上方樣本版本 `patched` 相同', self.sheet)  # the undeterminable run is of that version
 
     def test_it_says_which_cases_of_a_run_no_group_compares_and_what_the_reviewer_fills_in(self):
-        run = self.truth['runs'][0]
-        extra = acceptance_set.unjudged(run, acceptance_set.manifest_of(run)[0])
-        self.assertIn(f'另有 {len(extra)} 個案例不在基準答案中', self.sheet)
-        for name in extra:
-            self.assertIn(f'`{name}`', self.sheet)
+        self.assertNotIn('不在基準答案中', self.sheet)  # every plan is covered (#161)
+        truth = json.loads(json.dumps(self.truth))
+        truth['runs'][0]['cases'] = [c for c in truth['runs'][0]['cases'] if not c['test_id'].startswith('CREATE-anonymous')]
+        fewer = acceptance_set.sheet(truth)
+        self.assertIn('另有 2 個案例不在基準答案中', fewer)
+        for name in ('`CREATE-anonymous-anon-jwt`', '`CREATE-anonymous-publishable`'):
+            self.assertIn(name, fewer.split('不在基準答案中', 1)[1].split('\n', 1)[0])
         for word in ('`reviewed_by`', '`reviewed_at`', '不得與標記者相同', '尚未覆核'):
             self.assertIn(word, self.sheet)
 
