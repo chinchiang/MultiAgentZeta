@@ -100,6 +100,33 @@ export MAZ_SUPABASE_BIN="$(toolkit/tools/fetch-supabase-cli.sh)"
 
 `REPORT_DIR` 須在受測專案以外，而且裡面沒有先前的報告；執行後會有 `report.json` 與 `report.md`。結束碼 0 表示寫出了報告，不論執行是完整完成、部分完成或受阻，狀態請看輸出的狀態行；2 表示輸入被拒絕、什麼都沒有開始；3 表示工具本身失敗。
 
+受測專案還沒有建置配方時，可以先產生範本。工具把看檔案就知道的部分填好（來源摘要、遷移檔清單、種子檔位置），其餘留白；範本寫在控制區、不動受測專案，留白的範本會被執行拒絕。由人填好測試資料與它是合成資料的聲明、測試身分、健康檢查與重置檢查後，存成專案裡的 `build-recipe.json`：
+
+```sh
+.venv/bin/python -I toolkit/tools/init_manifest.py --recipe-template \
+  --project PROJECT_DIR --sample-id SAMPLE_ID --control-dir scratch/control-example
+```
+
+## 內附樣本的驗收
+
+倉庫自己的樣本（`samples/object-authz`）有一組基準答案與七次執行。下面兩個指令是樣本維護者用的，放在 `toolkit/tests/` 而不是工具目錄：它會以樣本負責人的身分確認清單項目並簽發測試授權，這是工具包自己不做的事。
+
+- **一次跑完七次掃描並評估**（需要 Docker 與 Supabase CLI，要跑七個堆疊的時間）：
+
+  ```sh
+  export MAZ_SUPABASE_BIN="$(toolkit/tools/fetch-supabase-cli.sh)"
+  .venv/bin/python -I toolkit/tests/acceptance_set.py run --out scratch/acceptance-set
+  ```
+
+  每次執行的封存報告在 `scratch/acceptance-set/<執行名稱>/`，各次執行的控制區紀錄在 `control/`，驗收紀錄在 `acceptance/`。結束碼與 `acceptance_run.py` 相同；任何一次掃描沒有寫出報告時為 3，不做評估。
+- **產生基準答案的覆核表**（不執行任何測試，不需要 Docker）：
+
+  ```sh
+  .venv/bin/python -I toolkit/tests/acceptance_set.py sheet --out scratch/ground-truth-review.md
+  ```
+
+  覆核表逐案例列出測試做什麼、預期結果與依據，並附上該樣本版本的政策原文，供標記者以外的第二人核對。核對完由覆核者在 `ground-truth.json` 填入 `reviewed_by` 與 `reviewed_at`；工具不代填。
+
 ## 修改文件
 
 改 `docs/toolkit/`、`GLOSSARY.md` 或 `docs/adr/` 前先讀 [`docs/toolkit/README.md`](docs/toolkit/README.md)。提交前執行：

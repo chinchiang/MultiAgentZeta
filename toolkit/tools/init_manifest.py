@@ -2,11 +2,13 @@
 
     python3 -I toolkit/tools/init_manifest.py --project SAMPLE_DIR --control-dir CONTROL_DIR
     python3 -I toolkit/tools/init_manifest.py --reference-authorization --control-dir CONTROL_DIR
+    python3 -I toolkit/tools/init_manifest.py --recipe-template --project SAMPLE_DIR --control-dir CONTROL_DIR
 
 The tool never issues a test authorization (〈定義：測試授權紀錄〉, TK-ENV-002): it writes a template without an
 issuer, roles, period or operations, under another name than the record's, and a ScanManifest that references no
 authorization digest, so no run starts before the application owner has issued the record. The second form puts
-the digest of the record the owner issued into the ScanManifest.
+the digest of the record the owner issued into the ScanManifest. The third writes a BuildRecipe template for the
+project: what its files show is filled in, what a person must state is blank, and a run refuses it as it is.
 
 Nothing that exists is overwritten: a second salt would change the fingerprint of every secret (TK-SEC-003), and
 a record a person filled in is not the tool's to replace.
@@ -95,6 +97,53 @@ def scaffold(project_dir, control_dir, *, manifest_id='scan-manifest-1', commit=
     return {'manifest': manifest_path, 'authorization_template': out / TEMPLATE, 'secret_salt': salt_path}
 
 
+RECIPE_TEMPLATE = 'build-recipe.template.json'
+
+
+def recipe_template(project_dir, sample_id='sample/app'):
+    """A BuildRecipe for the project with what its files show filled in and everything a person must state left
+    blank (〈定義：建置配方最低內容〉). Read from the files: the source digest, the migrations in order and the
+    seed file when it is at the usual place. Left blank: the test data and the statement that it is synthetic
+    (TK-SBX-011: a person's statement, never inferred), the identities and how they log in, the health and
+    reset checks. The Supabase stack of this version is given as the tool and the services. As written the
+    template is refused by a run: the blanks are not defaults."""
+    project = Path(project_dir)
+    if not project.is_dir():
+        raise Refused(f'the project {project} is not a directory; nothing was written')
+    migrations = sorted(p.name for p in project.glob('supabase/migrations/*.sql'))
+    seed = 'supabase/seed.sql' if (project / 'supabase' / 'seed.sql').is_file() else ''
+    return {
+        'recipe_version': '1',
+        'sample': sample_id,
+        'source_build': {'source_digest': e1.source_digest(project), 'lockfiles': [], 'tools': ['supabase-cli'],
+                         'build_commands': [], 'resources': {}, 'download_policy': ''},
+        'deployment': {'environment_variables': [], 'test_substitutes': []},
+        'service_init': {'services': ['db', 'auth', 'rest', 'kong'], 'migrations': migrations, 'extensions': []},
+        'test_data': {'seed': seed, 'tenants': [], 'accounts': [], 'roles': [], 'sharing_exceptions': [],
+                      'related_resources': [], 'markers': [],
+                      'synthetic_statement': {'method': '', 'confirmed_by': '', 'confirmed_at': ''}},
+        'auth': {'identities': [{'name': 'anonymous'}], 'token_transport': '', 'token_refresh': '',
+                 'expiry_revocation_check': ''},
+        'health': {'services_up': ['rest', 'auth'], 'legit_operations': []},
+        'snapshot_reset': {'seed_version': '', 'reset_scope': '', 'reset_check': '', 'cleanup': ''},
+        'observer': {'select_on': []},
+    }
+
+
+def write_recipe_template(project_dir, control_dir, sample_id='sample/app'):
+    """Write build-recipe.template.json into `control_dir`, outside the project: under that name no run reads
+    it, and the project's source digest is not touched. Raises Refused when it is already there. Returns its path."""
+    doc = recipe_template(project_dir, sample_id)
+    out = control.outside_source(control_dir, project_dir, 'control directory')
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / RECIPE_TEMPLATE
+    try:
+        _write_new(path, doc)
+    except FileExistsError:
+        raise Refused(f'{path} is already there; nothing was written') from None
+    return path
+
+
 def reference_authorization(control_dir):
     """Put the digest of authorization.json, as the application owner issued it, into manifest.json. Raises
     Refused, changing nothing, when either file is missing or unreadable or the record is not a valid test
@@ -133,8 +182,19 @@ def main(argv=None):
     parser.add_argument('--sample-id', default='sample/app', help='BuildRecipe sample identifier')
     parser.add_argument('--reference-authorization', action='store_true',
                         help='put the digest of the issued authorization.json into manifest.json')
+    parser.add_argument('--recipe-template', action='store_true',
+                        help=f'write {RECIPE_TEMPLATE} for the project into the control directory and nothing else')
     args = parser.parse_args(argv)
     try:
+        if args.recipe_template:
+            if not args.project:
+                parser.error('--project is required for a BuildRecipe template')
+            path = write_recipe_template(args.project, args.control_dir, sample_id=args.sample_id)
+            print(f'build_recipe_template: {path}')
+            print(f'next: a person fills in the blanks (the test data and the statement that it is synthetic, the '
+                  f'identities, the health and reset checks) and saves it as {e1.RECIPE_FILE} in the project; '
+                  f'a run refuses the template as it is', file=sys.stderr)
+            return 0
         if args.reference_authorization:
             digest = reference_authorization(args.control_dir)
             print(f'authorization: {Path(args.control_dir) / AUTHORIZATION} ({digest})')
