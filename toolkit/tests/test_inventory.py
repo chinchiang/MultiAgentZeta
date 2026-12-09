@@ -91,7 +91,7 @@ class TheModuleDeclaresWhatTK_SCP_006Asks(unittest.TestCase):
 
     def test_the_seven_declarations(self):
         d = self.DECLARATION
-        self.assertEqual(d['versions'], ['sql-rls-v2'])
+        self.assertEqual(d['versions'], ['sql-rls-v3'])
         self.assertEqual(d['structures'], ['supabase/migrations/*.sql'])
         self.assertEqual(d['evidence'], ['migration file text'])
         self.assertEqual(d['templates'], ['nextjs-supabase-object-authz'])
@@ -109,7 +109,7 @@ class TheModuleDeclaresWhatTK_SCP_006Asks(unittest.TestCase):
     def test_the_specification_declares_the_same(self):
         spec = (REPO / 'docs' / 'toolkit' / 'spec.md').read_text(encoding='utf-8')
         section = spec.split('### 定義：框架模組', 1)[1].split('\n### ', 1)[0].split('\n#### ', 1)[0]
-        for declared in ('supabase-rls', 'sql-rls-v2', 'supabase/migrations/*.sql', 'nextjs-supabase-object-authz',
+        for declared in ('supabase-rls', 'sql-rls-v3', 'supabase/migrations/*.sql', 'nextjs-supabase-object-authz',
                          'samples/object-authz'):
             self.assertIn(declared, section)
 

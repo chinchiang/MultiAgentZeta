@@ -6,7 +6,9 @@ result, sorted by file and line. `files` maps a project-relative path to the fil
 import re
 from pathlib import Path
 
-RULE = 'sql-rls-v2'  # the extraction rule and its version (〈定義：擷取結果〉); v2: PostgreSQL's character classes
+RULE = 'sql-rls-v3'  # the extraction rule and its version (〈定義：擷取結果〉); v2: PostgreSQL's character classes;
+# v3: a create table or create schema it cannot read, and a statement naming standard_conforming_strings, are
+# unresolved instead of passed over (#169)
 SUPPORTED_VERSION = 'postgresql-17'  # the PostgreSQL major version the rule is written for; the support matrix's database image
 MIGRATIONS = re.compile(r'(?:^|/)supabase/migrations/[^/]+\.sql$')
 
@@ -240,6 +242,18 @@ _DROPS_OR_ALTERS = _re(rf'(?:drop\s+(?:table|policy|schema){_END}|alter\s+(?:pol
 _DO = _re(rf'do{_END}', re.I)
 _POLICY_START = _re(rf'create\s+policy{_END}', re.I)
 _ALTER_START = _re(rf'alter\s+table{_END}', re.I)
+# #169: statements that start like ones the rule reads, or that change how the rest is read, and that it cannot
+# read: each is listed as unresolved, never passed over as if it changed nothing (TK-ARC-004)
+_TABLE_START = _re(rf'create\s+(?:unlogged\s+)?table{_END}', re.I)
+_SCHEMA_START = _re(rf'create\s+schema{_END}', re.I)
+# a schema and nothing else: its name, if not exists and its owner; anything after them is a statement inside it
+_PLAIN_SCHEMA = _re(rf'create\s+schema\s+(?:if\s+not\s+exists\s+)?'
+                    rf'(?:{_IDENT}(?:\s+authorization\s+{_IDENT})?|authorization\s+{_IDENT})\s*', re.I)
+_STRING_SETTING = _re(rf'{_START}standard_conforming_strings{_END}', re.I)
+_TABLE_NOT_READ = 'table statement not understood'
+_SCHEMA_ELEMENTS = 'create schema with statements inside it is not read'
+_STRINGS_CHANGED = ('standard_conforming_strings is set: with it off a backslash escapes a quote, and where the '
+                    'strings of this file and the next ones end is not known')
 
 
 def _alter_table(m):
@@ -269,6 +283,8 @@ def _alter_table(m):
 def _read(statement):
     """(facts, reason) for one statement; ([], None) for a statement that does not touch tables, row level
     security or policies."""
+    if _STRING_SETTING.search(statement):  # first: it changes the reading of what follows, whatever else it does
+        return [], _STRINGS_CHANGED
     if _DO.match(statement):
         return [], 'do block runs SQL that is not read'
     if _FUNCTION.match(statement):  # the body is not read; it matters only if it may change tables or policies
@@ -280,6 +296,10 @@ def _read(statement):
     if m:
         table = _qualified(m.group(1))
         return ([{'kind': 'table', 'name': table}], None) if table else ([], _NO_SCHEMA)
+    if _TABLE_START.match(statement):  # e.g. create table"public"."t"(...): no space before the name
+        return [], _TABLE_NOT_READ
+    if _SCHEMA_START.match(statement) and not _PLAIN_SCHEMA.fullmatch(statement):
+        return [], _SCHEMA_ELEMENTS
     if _POLICY_START.match(statement):
         m = _CREATE_POLICY.match(statement)
         if not m:

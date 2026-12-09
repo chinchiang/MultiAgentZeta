@@ -414,5 +414,67 @@ class ABodyNestedTooDeeplyToRead(unittest.TestCase):
         self.assertEqual((found['account_available'], found['model_exists'], found['structured_output']), (True, True, False))
 
 
+class AnErrorBodyIsReadWithinTheLimit(unittest.TestCase):
+    """#168: an error reply's body was read after the time limit was let go, so a provider that sent it slowly held
+    a request of 1 s for as long as it liked. Through the real exchange, without an opener of the test's own."""
+
+    def adapter(self, gap):
+        import socket
+        import threading
+        import time
+        srv = socket.socket()
+        srv.bind(('127.0.0.1', 0))
+        srv.listen(2)
+        self.addCleanup(srv.close)
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = srv.accept()
+                except OSError:
+                    return
+                with conn:
+                    # the whole request first: closing on part of it unread resets the connection, and the reply
+                    # with it, which a loaded machine did once in the full suite
+                    request = b''
+                    while b'\r\n\r\n' not in request:
+                        request += conn.recv(65536)
+                    head, _, body = request.partition(b'\r\n\r\n')
+                    length = int(next((line.split(b':', 1)[1] for line in head.split(b'\r\n')
+                                       if line.lower().startswith(b'content-length:')), b'0'))
+                    while len(body) < length:
+                        body += conn.recv(65536)
+                    conn.sendall(b'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
+                    try:
+                        for byte in b'{"error": {"message": "API_KEY_INVALID"}}':
+                            time.sleep(gap)
+                            conn.sendall(bytes([byte]))
+                    except OSError:
+                        pass
+        threading.Thread(target=serve, daemon=True).start()
+        return adapters.GeminiAdapter(api_key='fake-key', timeout=1,
+                                      endpoint=f'http://127.0.0.1:{srv.getsockname()[1]}/v1beta/models/m:generateContent')
+
+    def test_a_review_whose_error_body_trickles_is_a_timeout_at_the_limit(self):
+        import time
+        req = {'prompt': 'p', 'checklist': [], 'slice': {}, 'output_format': {}, 'max_output_tokens': 32}
+        began = time.monotonic()
+        answer = self.adapter(gap=0.5).review(req)
+        self.assertEqual(answer.outcome, 'timeout')
+        self.assertLess(time.monotonic() - began, 1.5)
+
+    def test_a_probe_whose_error_body_trickles_learned_nothing_and_ends_at_the_limit(self):
+        import time
+        began = time.monotonic()
+        with self.assertRaisesRegex(adapters.ProbeUndetermined, 'timed out'):
+            self.adapter(gap=0.5).probe()  # cut short, "API_KEY_INVALID" might never have been read
+        self.assertLess(time.monotonic() - began, 1.5)
+
+    def test_an_error_body_within_the_limit_still_says_what_was_wrong(self):
+        # sent a byte at a time, well within the limit
+        self.assertEqual(self.adapter(gap=0.01).probe(), {'account_available': False, 'model_exists': None,
+                                                         'structured_output': None, 'usage': None})
+
+
 if __name__ == '__main__':
     unittest.main()
