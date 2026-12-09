@@ -19,6 +19,10 @@ from toolkit import control, report
 SCHEMAS = Path(__file__).parent / 'schemas'
 SCHEMA = json.loads((SCHEMAS / 'review-record-v1.json').read_text(encoding='utf-8'))
 ROLES_SCHEMA = json.loads((SCHEMAS / 'review-roles-v1.json').read_text(encoding='utf-8'))
+_VALIDATORS = {
+    id(SCHEMA): jsonschema.Draft202012Validator(SCHEMA),
+    id(ROLES_SCHEMA): jsonschema.Draft202012Validator(ROLES_SCHEMA),
+}
 
 # 〈定義：覆核紀錄〉 選項: the predefined platform label of each option of 候選問題覆核.
 OPTION_OF_LABEL = {'review:approve': 'approve', 'review:reject': 'reject',
@@ -39,8 +43,9 @@ PERIODIC_REVIEW = timedelta(days=30)
 
 
 def _schema_problems(schema, doc):
+    validator = _VALIDATORS.get(id(schema)) or jsonschema.Draft202012Validator(schema)
     return [f'{"/".join(map(str, e.absolute_path)) or "(record)"}: {e.message}'
-            for e in jsonschema.Draft202012Validator(schema).iter_errors(doc)]
+            for e in validator.iter_errors(doc)]
 
 
 def _roles(path, digest, source_root):
@@ -255,7 +260,7 @@ def _item_for(record, finding):
 def relaxation(kind, subject, version, content):
     """A relaxation as the report and the review record name it (〈定義：第二人核准〉): what it is about and the
     digest of what it says. A change of the content is another relaxation, which nobody has approved."""
-    digest = 'sha256:' + hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    digest = control.json_digest(content)
     return {'kind': kind, 'subject': subject, 'version': version, 'content_digest': digest}
 
 

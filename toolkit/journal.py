@@ -18,12 +18,14 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
+from toolkit import control
+
 FILE = 'journal.jsonl'
 START = 'sha256:' + '0' * 64  # what the first entry names as the entry before it
 
 
 def _digest(text):
-    return 'sha256:' + hashlib.sha256(text.encode('utf-8')).hexdigest()
+    return control.text_digest(text)
 
 
 class Journal:
@@ -56,7 +58,7 @@ def read_with_digest(directory):
         text = raw.decode('utf-8')
     except (OSError, UnicodeDecodeError) as e:
         return None, None, f'{path} cannot be read: {type(e).__name__}'
-    digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
+    digest = control.bytes_digest(raw)
     lines = text.split('\n')
     lines.pop()  # after the last newline: empty, or a line the process did not finish writing
     entries, previous = [], START

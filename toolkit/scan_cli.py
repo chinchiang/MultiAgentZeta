@@ -34,7 +34,7 @@ def _seal(directory, created):
     a later change of bytes be noticed; who may write to the directory is for the control area to settle, and
     the directory is never inside the source under test (TK-SBX-005)."""
     names = [REPORT_JSON, REPORT_MARKDOWN] + [n for n in (run_journal.FILE,) if (directory / n).exists()]
-    digests = {name: 'sha256:' + hashlib.sha256((directory / name).read_bytes()).hexdigest() for name in names}
+    digests = {name: control.file_digest(directory / name) for name in names}
     _write_new(directory, SEAL, json.dumps({'sealed_at': scan_common._now(),
                                             'files': digests}, indent=2) + '\n', created)
     for name in (*names, SEAL):
@@ -80,7 +80,7 @@ def seal_problems(directory):
             problems.append(f'{SEAL} gives {name} no digest of the form sha256 and 64 hexadecimal digits')
             continue
         try:
-            actual = 'sha256:' + hashlib.sha256((directory / name).read_bytes()).hexdigest()
+            actual = control.file_digest(directory / name)
         except (OSError, ValueError):
             problems.append(f'{name} is missing')
             continue

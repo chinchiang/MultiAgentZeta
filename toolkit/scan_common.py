@@ -7,7 +7,7 @@ from pathlib import Path
 import secrets
 import time
 
-from toolkit import report
+from toolkit import control, report
 
 SOURCE_ID = 'toolkit.scan'
 FINGERPRINT_VERSION = 'fp-authz-v1'
@@ -29,7 +29,7 @@ def _captured(evidence):
 
 
 def _digest(obj):
-    return 'sha256:' + hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    return control.json_digest(obj)
 
 
 class _Records:
@@ -231,7 +231,7 @@ def _is_positive_int(v):
     return isinstance(v, int) and not isinstance(v, bool) and v > 0
 
 def _nonempty_str(v):
-    return isinstance(v, str) and bool(v.strip())
+    return control.nonempty_str(v)
 
 
 def _planned_tests(manifest):
@@ -247,6 +247,6 @@ def _item_version(listed, test):
 
 def _file_digest(path):
     try:
-        return 'sha256:' + hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        return control.file_digest(path)
     except OSError:
         return None

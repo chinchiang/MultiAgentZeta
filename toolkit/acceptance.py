@@ -147,7 +147,7 @@ def _protection(ground_truth, checks):
 # --- supply chain (TK-SUP-002) -----------------------------------------------------------------------------------
 
 def _file_digest(path):
-    return 'sha256:' + hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    return control.file_digest(path)
 
 
 def _component(kind, name, version, source, digest):
@@ -228,7 +228,7 @@ def kind_pins(found, lock_text):
 
 
 def _sha256(text):
-    return 'sha256:' + hashlib.sha256(text.encode('utf-8')).hexdigest()
+    return control.text_digest(text)
 
 
 def pinned_now(component):

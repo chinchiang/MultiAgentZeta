@@ -15,11 +15,11 @@ import jsonschema
 from toolkit import authorization, control, item_rule, policy
 
 SCHEMA = json.loads((Path(__file__).parent / 'schemas' / 'report-v1.json').read_text(encoding='utf-8'))
+_VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
 
 
 def _schema_problems(doc):
-    validator = jsonschema.Draft202012Validator(SCHEMA)
-    return [f'{"/".join(map(str, e.absolute_path)) or "(report)"}: {e.message}' for e in validator.iter_errors(doc)]
+    return [f'{"/".join(map(str, e.absolute_path)) or "(report)"}: {e.message}' for e in _VALIDATOR.iter_errors(doc)]
 
 
 def _list(doc, key):
@@ -88,7 +88,7 @@ def evidence_digest(evidence):
     """The content digest of one piece of evidence (TK-DAT-009): over everything but its id and the digest
     itself. It helps to notice that bytes changed; it proves nothing about where the evidence came from."""
     content = {k: v for k, v in evidence.items() if k not in ('id', 'digest')}
-    return 'sha256:' + hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    return control.json_digest(content)
 
 
 def evidence_reference(evidence, captured_at):

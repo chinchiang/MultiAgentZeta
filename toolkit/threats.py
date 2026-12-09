@@ -15,8 +15,7 @@ for not having been tested: it is scheduled, untested or unsupported (TK-THR-005
 import hashlib
 import json
 
-from toolkit import inventory as inventory_module
-from toolkit import policy
+from toolkit import control, inventory as inventory_module, policy
 
 RULE = 'threat-authz-v1'  # the version of both the generation and the conversion rules
 # The operations a threat is about, with the SQL command each exercises.
@@ -36,7 +35,7 @@ STATES = ('scheduled', 'untested', 'unsupported')
 
 
 def _digest(obj):
-    return 'sha256:' + hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    return control.json_digest(obj)
 
 
 def threat_id(requirement_id, resource, operation):

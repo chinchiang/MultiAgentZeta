@@ -26,8 +26,24 @@ def outside_source(path, source_root, what):
     return path
 
 
+def bytes_digest(data):
+    return 'sha256:' + hashlib.sha256(data).hexdigest()
+
+
+def text_digest(text):
+    return bytes_digest(text.encode('utf-8'))
+
+
+def json_digest(obj):
+    return text_digest(json.dumps(obj, sort_keys=True, ensure_ascii=False))
+
+
 def file_digest(path):
-    return 'sha256:' + hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    return bytes_digest(Path(path).read_bytes())
+
+
+def nonempty_str(value):
+    return isinstance(value, str) and bool(value.strip())
 
 
 def write(path, doc, source_root, what='record'):
@@ -52,7 +68,7 @@ def read(path, digest, source_root, what='record'):
         # One read (#113): the bytes whose digest is checked are the bytes that are parsed. Reading the file a second
         # time would let it be replaced in between, and the run would use content the digest never covered.
         data = path.read_bytes()
-        actual = 'sha256:' + hashlib.sha256(data).hexdigest()
+        actual = bytes_digest(data)
         doc = json.loads(data.decode('utf-8'))
     except (OSError, ValueError) as e:
         raise RecordUnusable(f'{path} cannot be read: {e}') from e

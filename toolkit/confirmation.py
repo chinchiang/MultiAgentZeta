@@ -144,6 +144,7 @@ def _expired(item):
 SCHEMA_FILE = Path(__file__).with_name('schemas') / 'confirmation-list-v1.json'
 with open(SCHEMA_FILE, encoding='utf-8') as _f:
     SCHEMA = json.load(_f)
+_VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
 # 〈定義：確認清單〉: the fields each review state needs, besides who and when.
 REQUIRED_REVIEW = {item_rule.PENDING: (), item_rule.ACCEPTED: ('by', 'at'),
                    item_rule.MODIFIED: ('by', 'at', 'reason', 'basis', 'modified_rule'),
@@ -159,8 +160,7 @@ def s2_item_id(clause_id, resource):
 def validate(doc):
     """Structural problems of a confirmation list: the schema, and an S2 item id that is not its own
     clause_id@resource, which the schema cannot express. An empty list means it can be read."""
-    validator = jsonschema.Draft202012Validator(SCHEMA)
-    problems = [f'{"/".join(map(str, e.absolute_path)) or "(list)"}: {e.message}' for e in validator.iter_errors(doc)]
+    problems = [f'{"/".join(map(str, e.absolute_path)) or "(list)"}: {e.message}' for e in _VALIDATOR.iter_errors(doc)]
     if problems:
         return problems
     versions = [(f'items/{n}', i) for n, i in enumerate(doc['items'])]

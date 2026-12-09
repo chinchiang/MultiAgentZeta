@@ -44,6 +44,9 @@ def _time_problems(doc):
     return problems
 
 
+_VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
+
+
 def _repeated(values):
     return [v for v, k in Counter(values).items() if k > 1]
 
@@ -52,8 +55,7 @@ def validate(doc):
     """Problems of an authorization record (〈定義：測試授權紀錄〉 格式): the schema, then the times (ISO 8601 UTC, valid_from before
     valid_until, no approval outliving the record), a resource listed twice in one operations list and
     an approval_id used twice. An empty list means the record can be used."""
-    validator = jsonschema.Draft202012Validator(SCHEMA)
-    problems = [f'{"/".join(map(str, e.absolute_path)) or "(record)"}: {e.message}' for e in validator.iter_errors(doc)]
+    problems = [f'{"/".join(map(str, e.absolute_path)) or "(record)"}: {e.message}' for e in _VALIDATOR.iter_errors(doc)]
     if problems:
         return problems
     problems = _time_problems(doc)

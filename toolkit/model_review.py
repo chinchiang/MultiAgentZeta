@@ -20,6 +20,8 @@ from toolkit import (adapters, budget, control, extract, injection, inventory as
 
 BUNDLE_DIR = Path(__file__).with_name('review-bundle')
 OUTPUT_SCHEMA = json.loads((Path(__file__).with_name('schemas') / 'review-output-v1.json').read_text(encoding='utf-8'))
+_OUTPUT_VALIDATOR = jsonschema.Draft202012Validator(OUTPUT_SCHEMA)
+_CANDIDATE_VALIDATOR = jsonschema.Draft202012Validator(OUTPUT_SCHEMA['properties']['candidates']['items'])
 OUTSIDE = 'outside_checklist'
 # 〈定義：覆蓋面向〉 模型審查: what a task comes to, from facts only (TK-REV-019, TK-REV-008).
 FULL, PARTIAL, BLOCKED = 'full', 'partial', 'blocked'
@@ -133,7 +135,7 @@ def _parsed(answer, items):
     # The internal format takes no field it does not name. A model that asks for more time, requests or budget
     # does so in a field of its own making, so the whole answer is a format error and nothing in it is adopted:
     # the run's limits come from the ScanManifest and from nowhere else (TK-BUD-004).
-    errors = sorted(jsonschema.Draft202012Validator(OUTPUT_SCHEMA).iter_errors(output), key=lambda e: list(e.absolute_path))
+    errors = sorted(_OUTPUT_VALIDATOR.iter_errors(output), key=lambda e: list(e.absolute_path))
     structural = [e for e in errors if list(e.absolute_path)[:1] != ['candidates'] or len(e.absolute_path) < 2]
     if structural:  # a candidate that is not well formed is refused on its own, further on (TK-REV-020)
         e = structural[0]
@@ -258,9 +260,8 @@ def review_task(task, slice_, review_bundle, adapter, scanner, *, entry=None, le
 # --- the gate into ThreatIR (TK-REV-013, TK-REV-020) --------------------------------------------------------------
 
 def _candidate_errors(candidate):
-    validator = jsonschema.Draft202012Validator(OUTPUT_SCHEMA['properties']['candidates']['items'])
     return [f'{"/".join(map(str, e.absolute_path)) or "(candidate)"}: {e.message}'[:200]
-            for e in sorted(validator.iter_errors(candidate), key=lambda e: list(e.absolute_path))]
+            for e in sorted(_CANDIDATE_VALIDATOR.iter_errors(candidate), key=lambda e: list(e.absolute_path))]
 
 
 def _location_problem(location, files):
