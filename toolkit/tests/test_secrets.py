@@ -513,7 +513,11 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, True)
         marker, fake = root / 'called', root / 'maz-secrets'
-        fake.write_text(f'#!/bin/sh\ntouch {marker}\nexit 9\n')  # not TOO_DEEP: a failure of any kind
+        # It answers the check of its rules at preflight (an empty text), then fails on everything else with a
+        # status that is not TOO_DEEP: a failure of any kind, in the middle of a run
+        fake.write_text('#!/bin/sh\nrequest=$(cat)\ncase "$request" in\n'
+                        '  *\'"text": ""\'*) echo \'{"rule_version": "maz-secrets-rules-v3", "hits": []}\';;\n'
+                        f'  *) touch {marker}; exit 9;;\nesac\n')
         fake.chmod(0o755)
         with unittest.mock.patch.dict('os.environ', {'MAZ_MAZ_SECRETS_BIN': str(fake)}):
             result, adapter = scripted_planted_run(self, IN_SOURCE)
@@ -522,6 +526,59 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
         self.assertEqual(reviewed['secrets']['scanner']['binary_sha256'], rust_bridge.file_sha256(fake))
         self.assertFalse(any(t['secrets']['sent'] for t in reviewed['tasks']))
         self.assertEqual(adapter.requests, [])
+
+    def stale(self, rules='maz-secrets-rules-v2'):
+        """An executable that speaks the protocol and says it applies other rules; it leaves every text as it is."""
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        fake = root / 'maz-secrets'
+        fake.write_text('#!/bin/sh\ncat > /dev/null\n'
+                        f'echo \'{{"rule_version": "{rules}", "hits": [], "masked": "{IN_SOURCE}", "results": []}}\'\n')
+        fake.chmod(0o755)
+        return fake
+
+    def test_an_executable_with_other_rules_blocks_the_run_before_anything_is_sent(self):
+        # #165: built from an earlier source it speaks the same protocol and masks less; the report would say v3
+        with unittest.mock.patch.dict('os.environ', {'MAZ_MAZ_SECRETS_BIN': str(self.stale())}):
+            result, adapter = scripted_planted_run(self, IN_SOURCE)
+        assert_blocked_at_preflight(self, result, adapter, "applies the rules 'maz-secrets-rules-v2'")
+        self.assertIn('maz-secrets-rules-v3', next(s for s in result.report['stages'] if s['stage'] == 'preflight')['reason'])
+
+    def test_the_bridge_takes_no_answer_from_an_executable_with_other_rules(self):
+        from toolkit import rust_bridge
+        for rules in ('maz-secrets-rules-v2', 'maz-secrets-rules-v4', ''):
+            scanner = rust_bridge.RustScanner(b'x' * 32, binary=self.stale(rules))
+            for call in (lambda: scanner.scan('t'), lambda: scanner.mask('t'), lambda: scanner.mask_batch(['t']), scanner.check):
+                with self.subTest(rules=rules), self.assertRaisesRegex(secrets_scan.ScanFailed, 'applies the rules'):
+                    call()
+        for body in ('[]', 'null', '{"hits": []}'):  # no rule version at all
+            root = Path(tempfile.mkdtemp())
+            self.addCleanup(shutil.rmtree, root, True)
+            fake = root / 'maz-secrets'
+            fake.write_text(f"#!/bin/sh\ncat > /dev/null\necho '{body}'\n")
+            fake.chmod(0o755)
+            with self.subTest(body=body), self.assertRaisesRegex(secrets_scan.ScanFailed, 'applies the rules None'):
+                rust_bridge.RustScanner(b'x' * 32, binary=fake).scan('t')
+
+    def test_the_built_executable_applies_the_rules_the_bridge_names(self):
+        from toolkit import rust_bridge
+        rust_bridge.RustScanner(b'x' * 32).check()  # raises when the build under rust/target is of another source
+
+    def test_the_debug_build_is_found_before_a_release_build(self):
+        # #165: the README, CI and the message of a missing binary say to build debug; a release build left from
+        # an earlier checkout must not be the one that runs
+        from toolkit import rust_bridge
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        for profile in ('debug', 'release'):
+            (root / 'rust' / 'target' / profile).mkdir(parents=True)
+            (root / 'rust' / 'target' / profile / 'maz-secrets').write_text(profile)
+        with unittest.mock.patch.object(rust_bridge, 'REPO', root), unittest.mock.patch.dict('os.environ'):
+            import os
+            os.environ.pop('MAZ_MAZ_SECRETS_BIN', None)
+            self.assertEqual(rust_bridge.find_binary('maz-secrets').read_text(), 'debug')
+            (root / 'rust' / 'target' / 'debug' / 'maz-secrets').unlink()
+            self.assertEqual(rust_bridge.find_binary('maz-secrets').read_text(), 'release')
 
     def test_without_the_executable_the_run_is_blocked(self):
         from toolkit import rust_bridge

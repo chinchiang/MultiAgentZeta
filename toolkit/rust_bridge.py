@@ -16,14 +16,17 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def find_binary(name):
-    """Locate a compiled Rust binary (env override, release build, or debug build), or None. An override names
+    """Locate a compiled Rust binary (env override, debug build, or release build), or None. An override names
     the binary: when it is not a file there is none, and no build under rust/target is used in its place, so
-    which executable runs does not depend on what else happens to be built (〈定義：機密掃描與遮罩〉 送出前)."""
+    which executable runs does not depend on what else happens to be built (〈定義：機密掃描與遮罩〉 送出前).
+    The debug build comes first (#165): it is the one the README, CI and the message of a missing binary say to
+    build, so building it again is what replaces the executable that runs; a release build left from an earlier
+    checkout does not take its place."""
     env_key = f'MAZ_{name.upper().replace("-", "_")}_BIN'
     if os.environ.get(env_key):
         p = Path(os.environ[env_key])
         return p if p.is_file() else None
-    for profile in ('release', 'debug'):
+    for profile in ('debug', 'release'):
         cand = REPO / 'rust' / 'target' / profile / name
         if cand.is_file():
             return cand
@@ -59,6 +62,11 @@ class RustScanner:
         # checked again before each run, so what was run is what the report names.
         self.binary_sha256 = file_sha256(self.binary)
 
+    def check(self):
+        """Ask the executable which rules it applies, on an empty text. Raises ScanFailed when it does not answer
+        or applies other rules than this toolkit's: a run learns that before anything is masked or sent."""
+        self._call_payload({'op': 'scan', 'salt_hex': self._salt.hex(), 'text': ''})
+
     def _call_payload(self, payload_obj):
         try:
             now = file_sha256(self.binary)
@@ -91,9 +99,16 @@ class RustScanner:
         if proc.returncode != 0:
             raise secrets_scan.ScanFailed(f'maz-secrets exited with {proc.returncode}')
         try:
-            return json.loads(proc.stdout)
+            answer = json.loads(proc.stdout)
         except ValueError as e:
             raise secrets_scan.ScanFailed(f'maz-secrets returned invalid JSON: {e}') from None
+        # 〈定義：機密掃描與遮罩〉 送出前 (#165): the rules are the executable's, not this class's word for them. One
+        # built from an earlier source speaks the same protocol and leaves unmasked what the newer rules mask.
+        applied = answer.get('rule_version') if isinstance(answer, dict) else None
+        if applied != self.rule_version:
+            raise secrets_scan.ScanFailed(f'{self.binary} applies the rules {applied!r}, this toolkit masks with '
+                                          f'{self.rule_version}; build it again from this source')
+        return answer
 
     def scan(self, text):
         return self._call_payload({'op': 'scan', 'salt_hex': self._salt.hex(), 'text': text})['hits']

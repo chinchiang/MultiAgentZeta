@@ -54,6 +54,9 @@ def _target_project(manifest, manifest_path):
     project = target.get('project') if isinstance(target, dict) else None
     if not control.nonempty_str(project):
         raise Refused(f'{manifest_path} has no target.project')
+    # The ScanManifest is rewritten with the list's digest: like the list, it is a record of the control zone and
+    # may not be inside the source under test, where the code under test could write it (#166, TK-SBX-005).
+    control.outside_source(manifest_path, project, 'ScanManifest')
     return Path(project)
 
 

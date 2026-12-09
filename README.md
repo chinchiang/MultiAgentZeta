@@ -42,6 +42,7 @@ SQL 盤點與 E1 回送連線統一由 Python（`toolkit/extract.py`、`toolkit/
 python3 -m venv .venv
 .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r toolkit/requirements.lock
 .venv/bin/python -m pip install --no-build-isolation --no-deps -e .
+# 只支援從簽出的倉庫做可編輯安裝（-e）：工具包還會讀取套件以外的內容（CI 設定、樣本、rust/target 下的 maz-secrets）
 
 # 建置 Rust 元件（Cargo.lock 照原樣使用）
 cargo build --locked --manifest-path rust/Cargo.toml

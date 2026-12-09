@@ -285,7 +285,8 @@ class ChildProcessesGetNoCredential(unittest.TestCase):
 
         def fake_run(argv, **options):
             seen.update(argv=argv, **options)
-            return subprocess.CompletedProcess(argv, 0, '{"rule_version": "x", "hits": [], "masked": ""}', '')
+            return subprocess.CompletedProcess(
+                argv, 0, '{"rule_version": "maz-secrets-rules-v3", "hits": [], "masked": ""}', '')
         with mock.patch('subprocess.run', side_effect=fake_run):
             call()
         return seen
@@ -354,6 +355,58 @@ class TerminalSignalsDoNotReachCommands(unittest.TestCase):
         out = subprocess.run([sys.executable, '-I', '-c', probe, str(Path(__file__).resolve().parents[2])],
                              capture_output=True, text=True, timeout=60, start_new_session=True)
         self.assertEqual(out.stdout.strip(), '0 done', out.stderr)  # the command ran to its end
+
+
+class HttpsGoesThroughItsOwnHandler(unittest.TestCase):
+    """#163: with the real opener, a request to an https address gets as far as its connection. The handler of
+    plain HTTP also answered for HTTPS, was asked first and had no TLS context: every such request raised
+    AttributeError before it connected, and no test went through the real opener over https."""
+
+    def closed_port(self):
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 0))
+            return s.getsockname()[1]
+
+    def test_a_request_to_an_https_address_that_refuses_the_connection_is_a_failed_request(self):
+        for scheme in ('https', 'http'):
+            with self.subTest(scheme=scheme), self.assertRaises(transport.RequestFailed) as raised:
+                transport.http('GET', f'{scheme}://127.0.0.1:{self.closed_port()}/rest/v1/documents', timeout=5)
+            self.assertIn('GET /rest/v1/documents', str(raised.exception))
+
+    def test_an_https_request_speaks_tls_and_ends_at_its_time_limit_when_the_server_says_nothing(self):
+        server = socket.socket()
+        server.bind(('127.0.0.1', 0))
+        server.listen(1)
+        self.addCleanup(server.close)
+        seen = []
+
+        def accept():
+            conn, _ = server.accept()
+            seen.append(conn.recv(8))
+            threading.Event().wait(3)  # never answers the handshake
+            conn.close()
+        threading.Thread(target=accept, daemon=True).start()
+        with self.assertRaises(transport.RequestTimeout):
+            transport.http('GET', f'https://127.0.0.1:{server.getsockname()[1]}/x', timeout=1)
+        self.assertEqual(seen[0][:1], b'\x16')  # a TLS handshake record: the request did not go out in the clear
+
+    def test_the_exchange_of_a_provider_reaches_its_connection_over_https_too(self):
+        import urllib.error
+        import urllib.request
+        request = urllib.request.Request(f'https://127.0.0.1:{self.closed_port()}/v1/models/x:generateContent',
+                                         data=b'{}', method='POST')
+        with self.assertRaises(urllib.error.URLError) as raised:
+            with transport.exchange(request, 5, urllib.request.ProxyHandler({})):
+                pass
+        self.assertIsInstance(raised.exception.reason, ConnectionRefusedError)
+
+    def test_each_bounded_handler_opens_its_own_scheme_only(self):
+        import urllib.request
+        plain, secure = transport._bounded_handlers(transport._Deadline(5))
+        self.assertIsInstance(plain, urllib.request.HTTPHandler)
+        self.assertIsInstance(secure, urllib.request.HTTPSHandler)
+        self.assertFalse(hasattr(plain, 'https_open'))
+        self.assertNotIsInstance(plain, urllib.request.HTTPSHandler)
 
 
 if __name__ == '__main__':

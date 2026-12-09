@@ -193,14 +193,15 @@ class GeminiAdapter:
                 raise ProbeUndetermined(f'HTTP {e.code} from provider') from None
         except TimeoutError:
             raise ProbeUndetermined('provider request timed out') from None
-        except (urllib.error.URLError, http.client.HTTPException, ValueError, OSError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, ValueError, OSError, RecursionError) as e:
+            # RecursionError: a body nested too deeply to read is no ValueError (#163); nothing was learned from it
             raise ProbeUndetermined(f'provider error: {type(e).__name__}') from None
         answer = self.parse_provider_response(body)
         if answer.outcome != 'answered':
             raise ProbeUndetermined(f'the probe got no final content: {answer.outcome}')
         try:
             structured = isinstance(json.loads(answer.content), dict)
-        except ValueError:
+        except (ValueError, RecursionError):
             structured = False
         return {'account_available': True, 'model_exists': True, 'structured_output': structured,
                 'usage': self._usage(body)}
@@ -290,5 +291,7 @@ class GeminiAdapter:
             return Answer('timeout', detail='provider request timed out')
         except http.client.IncompleteRead:  # TK-MOD-006: the connection ended before the whole response arrived
             return Answer('truncated', detail='stream interrupted before the response was complete')
+        except RecursionError:  # TK-MOD-006: a body nested too deeply to read is an answer in no usable format
+            return Answer('format_error', detail='provider body is nested too deeply to read')
         except (urllib.error.URLError, http.client.HTTPException, ValueError, OSError) as e:
             return Answer('unavailable', detail=f'provider error: {type(e).__name__}')

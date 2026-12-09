@@ -69,26 +69,31 @@ class _Deadline:
             self._timer.cancel()
 
 
-def _bounded(base, connection, deadline):
-    """A handler of `base` whose connections arm the deadline as soon as they are open."""
+def _armed(connection, deadline):
+    """`connection`, arming the deadline as soon as it is open."""
     class Connection(connection):
         def connect(self):
             super().connect()
             deadline.arm(self.sock)
+    return Connection
 
-    class Handler(base):
+
+def _bounded_handlers(deadline):
+    """The handlers of the two schemes, whose connections end when the deadline does. Each opens its own scheme
+    only (#163): a handler of plain HTTP that also answered for HTTPS was asked first, and has no TLS context."""
+    class Plain(urllib.request.HTTPHandler):
         def http_open(self, req):
-            return self.do_open(Connection, req)
+            return self.do_open(_armed(HTTPConnection, deadline), req)
 
+    class Secure(urllib.request.HTTPSHandler):
         def https_open(self, req):
-            return self.do_open(Connection, req, context=self._context)
-    return Handler()
+            return self.do_open(_armed(HTTPSConnection, deadline), req, context=self._context)
+    return Plain(), Secure()
 
 
 def _opener_until(deadline, *handlers):
     """An opener with these handlers whose connections end when the deadline does."""
-    return urllib.request.build_opener(*handlers, _bounded(urllib.request.HTTPHandler, HTTPConnection, deadline),
-                                       _bounded(urllib.request.HTTPSHandler, HTTPSConnection, deadline))
+    return urllib.request.build_opener(*handlers, *_bounded_handlers(deadline))
 
 
 def _opener(deadline):
