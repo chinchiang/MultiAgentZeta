@@ -7,6 +7,7 @@ Interface of an adapter: http(method, url, headers, body, timeout) and docker_ex
 stdin, timeout), as the two functions below.
 """
 import contextlib
+import io
 import json
 import os
 import re
@@ -69,6 +70,10 @@ class _Deadline:
             self._timer.cancel()
 
 
+# What an exchange reads of an error reply's body while its time limit holds: what the model adapters read of it
+ERROR_BODY_LIMIT = 4096
+
+
 def _armed(connection, deadline):
     """`connection`, arming the deadline as soon as it is open."""
     class Connection(connection):
@@ -107,18 +112,40 @@ def _opener(deadline):
 def exchange(request, timeout, *handlers):
     """The response to a urllib request, open for reading, within `timeout` seconds altogether (〈定義：執行限制的執行〉
     時間): from the connection to the last byte read inside the with block. When the time is up the connection is
-    shut down and TimeoutError raised, whatever the read it broke was doing; an HTTPError or another failure
-    before that is raised as it is. handlers are those of urllib's opener besides its defaults (the model
-    providers' connections keep the proxy of the environment, 〈定義：資料情境與預設路由〉)."""
+    shut down and TimeoutError raised, whatever the read it broke was doing, and also when the read came to an end
+    because of it: what had arrived by then is not the reply (#168). An HTTPError is raised with the first
+    ERROR_BODY_LIMIT bytes of its body already read, within the same time; another failure is raised as it is.
+    handlers are those of urllib's opener besides its defaults (the model providers' connections keep the proxy of
+    the environment, 〈定義：資料情境與預設路由〉)."""
     deadline = _Deadline(timeout)
     try:
         try:
             with _opener_until(deadline, *handlers).open(request, timeout=timeout) as response:
                 yield response
+        except urllib.error.HTTPError as e:
+            # Read here, while the time limit holds: read by the caller it was not bounded, and a body cut short
+            # by the limit would be taken for what the provider said (#168)
+            try:
+                body = e.read(ERROR_BODY_LIMIT)
+            except (OSError, HTTPException) as unread:
+                if deadline.expired:
+                    raise TimeoutError(f'the exchange exceeded {timeout:g} s') from unread
+                body = b''
+            finally:
+                e.close()
+            if deadline.expired:
+                raise TimeoutError(f'the exchange exceeded {timeout:g} s') from e
+            # the same error, holding the body that was read: the original's file is closed, and it caches its read
+            raise urllib.error.HTTPError(e.url, e.code, e.msg, e.hdrs, io.BytesIO(body)) from None
         except (OSError, HTTPException) as e:
             if deadline.expired:
                 raise TimeoutError(f'the exchange exceeded {timeout:g} s') from e
             raise
+        # A reply without a length ends where its connection does, and the limit ends the connection: a read cut
+        # short that way looks complete. Whatever arrived before the limit is not the reply (#168). A reply read in
+        # full at the instant the limit fell is taken as cut short too: a timeout is an error, never a verdict.
+        if deadline.expired:
+            raise TimeoutError(f'the exchange exceeded {timeout:g} s')
     finally:
         deadline.cancel()
 
@@ -173,12 +200,18 @@ def http(method, url, headers=None, body=None, timeout=15):
     deadline = _Deadline(timeout)
     try:
         # Reading an error reply's body can fail too, so it sits inside the same handling.
+        # A reply without a length ends where its connection does, and the limit ends the connection: a read it cut
+        # short looks complete. What arrived before the limit is not the reply, so it is a timeout (#168), also for
+        # a reply read in full at the instant the limit fell: a timeout is an error, never a verdict.
         try:
             with _opener(deadline).open(req, timeout=timeout) as r:
-                return r.status, Reply(r.read(), r.headers.get('Location'))
+                status, reply = r.status, Reply(r.read(), r.headers.get('Location'))
         except urllib.error.HTTPError as e:
             with e:
-                return e.code, Reply(e.read(), e.headers.get('Location') if e.headers else None)
+                status, reply = e.code, Reply(e.read(), e.headers.get('Location') if e.headers else None)
+        if deadline.expired:
+            raise RequestTimeout(f'{where} exceeded {timeout} s')
+        return status, reply
     except (TimeoutError, socket.timeout) as e:
         raise RequestTimeout(f'{where} exceeded {timeout} s') from e
     except urllib.error.URLError as e:

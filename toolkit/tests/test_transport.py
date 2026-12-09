@@ -238,6 +238,83 @@ class AnExchangeEndsWithinItsTimeLimit(unittest.TestCase):
         self.assertEqual(transport.http('GET', f'http://127.0.0.1:{server.server_port}/x', timeout=1), (200, b'[]'))
 
 
+class AReplyCutShortByTheLimitIsNoReply(unittest.TestCase):
+    """#168: the time limit ends the connection, and a reply without a length ends where its connection does, so a
+    read the limit cut short looked complete. What arrived before the limit is not the reply: a timeout, never
+    half a body to be judged as a refusal or as nothing found."""
+
+    def server(self, status=200, slow_headers=False, chunks=8, gap=0.3):
+        """A server that answers with no Content-Length: the headers, then a byte every `gap` seconds."""
+        import threading
+        import time
+        srv = socket.socket()
+        srv.bind(('127.0.0.1', 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+        head = f'HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n'.encode()
+
+        def serve():
+            conn, _ = srv.accept()
+            with conn:
+                conn.recv(65536)
+                data = head + b'{"rows": [' + b'1,' * chunks
+                start = 0 if slow_headers else len(head) + 10
+                try:
+                    conn.sendall(data[:start])
+                    for i in range(start, len(data)):
+                        time.sleep(gap)
+                        conn.sendall(data[i:i + 1])
+                except OSError:
+                    pass  # the toolkit gave up on it
+        threading.Thread(target=serve, daemon=True).start()
+        return f'http://127.0.0.1:{srv.getsockname()[1]}/rest/v1/documents'
+
+    def test_a_reply_without_a_length_that_trickles_past_the_limit_is_a_timeout(self):
+        import time
+        for status in (200, 403):
+            for slow_headers in (False, True):
+                with self.subTest(status=status, slow_headers=slow_headers):
+                    url = self.server(status, slow_headers)
+                    began = time.monotonic()
+                    with self.assertRaisesRegex(transport.RequestTimeout, r'GET /rest/v1/documents exceeded 1 s'):
+                        transport.http('GET', url, timeout=1)
+                    self.assertLess(time.monotonic() - began, 1.5)
+
+    def test_the_same_reply_within_the_limit_is_read_whole(self):
+        url = self.server(chunks=3, gap=0.01)
+        self.assertEqual(transport.http('GET', url, timeout=5), (200, b'{"rows": [1,1,1,'))
+
+    def test_inside_an_exchange_a_read_cut_short_by_the_limit_is_a_timeout(self):
+        import time
+        import urllib.request
+        url = self.server()
+        began = time.monotonic()
+        with self.assertRaisesRegex(TimeoutError, 'the exchange exceeded 1 s'):
+            with transport.exchange(urllib.request.Request(url), 1, urllib.request.ProxyHandler({})) as response:
+                response.read()  # comes back with what arrived, as if that were all
+        self.assertLess(time.monotonic() - began, 1.5)
+
+    def test_an_error_body_that_trickles_is_read_within_the_limit_and_is_a_timeout(self):
+        import time
+        import urllib.request
+        url = self.server(status=400, gap=1.0)  # each byte within a read timeout of 15 s: unbounded before #168
+        began = time.monotonic()
+        with self.assertRaisesRegex(TimeoutError, 'the exchange exceeded 1 s'):
+            with transport.exchange(urllib.request.Request(url), 1, urllib.request.ProxyHandler({})):
+                pass
+        self.assertLess(time.monotonic() - began, 1.5)
+
+    def test_an_error_body_within_the_limit_is_given_with_the_error(self):
+        import urllib.error
+        import urllib.request
+        url = self.server(status=400, chunks=3, gap=0.01)
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            with transport.exchange(urllib.request.Request(url), 5, urllib.request.ProxyHandler({})):
+                pass
+        with raised.exception:
+            self.assertEqual((raised.exception.code, raised.exception.read(4096)), (400, b'{"rows": [1,1,1,'))
+
+
 CREDENTIALS = {'GEMINI_API_KEY': 'g-key', 'MAZ_REVIEW_GITHUB_TOKEN': 'gh-token', 'PGPASSWORD': 'pg-pass',
                'AWS_SECRET_ACCESS_KEY': 'aws', 'SOME_CLIENT_CREDENTIALS': 'c', 'db_passwd': 'p',
                # a name that says nothing of a credential, a value that holds one

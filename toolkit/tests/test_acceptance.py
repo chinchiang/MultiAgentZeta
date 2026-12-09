@@ -59,8 +59,9 @@ def groups(record):
     return {g['group']: g for g in record['groups']}
 
 
-# What the supply-chain group reports of the repository as it is, written here by hand.
-KNOWN_GAPS = []
+# What the supply-chain group reports of the repository as it is, written here by hand. sql-rls-v3: the rule
+# changed (#169), and no change record names it until a CI run on that rule can be cited.
+KNOWN_GAPS = [{'component': 'sql-rls-v3', 'kind': 'rule', 'missing': ['change_record']}]
 # What that comes to: the group, and the exit status of the acceptance of the repository's own set
 SUPPLY_CHAIN, EXIT = ('not_passed', 1) if KNOWN_GAPS else ('passed', 0)
 
@@ -268,8 +269,8 @@ class PinnedComponents(unittest.TestCase):
         self.assertEqual(found['rpds-py']['digest'], 'sha256:bbb, sha256:ccc')
         self.assertEqual(found['actions/checkout'], {'component': 'actions/checkout', 'kind': 'ci_action', 'version': 'v4.4.0',
                                                      'source': 'github.com/actions/checkout', 'digest': 'git:' + '1' * 40})
-        self.assertEqual((found[self.TEMPLATE['policy_template_id']]['kind'], found['sql-rls-v2']['kind']), ('rule', 'rule'))
-        self.assertRegex(found['sql-rls-v2']['digest'], r'^sha256:[0-9a-f]{64}$')
+        self.assertEqual((found[self.TEMPLATE['policy_template_id']]['kind'], found['sql-rls-v3']['kind']), ('rule', 'rule'))
+        self.assertRegex(found['sql-rls-v3']['digest'], r'^sha256:[0-9a-f]{64}$')
 
     def test_an_action_is_listed_however_yaml_writes_its_key(self):
         pinned = '1' * 40

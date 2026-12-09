@@ -1,5 +1,5 @@
 """Deterministic extraction of tables, row level security and policies from SQL migrations (〈定義：擷取結果〉,
-TK-ARC-004, rule sql-rls-v2), tested through toolkit.extract.extract_facts(files).
+TK-ARC-004, rule sql-rls-v3), tested through toolkit.extract.extract_facts(files).
 
 Fast tests only. Expected values are written from the samples and the definition, not derived from the code.
 `files` maps a project-relative path to its text, as a snapshot does for the docs checks.
@@ -243,6 +243,50 @@ class UnresolvedContentIsListedNotDropped(unittest.TestCase):
         self.assertEqual(facts_of('alter table docs add column c int, enable row level security;')['unresolved'],
                          [{'file': M, 'line': 1, 'reason': 'table name has no schema'}])
 
+    def test_statements_that_start_like_ones_the_rule_reads_and_cannot_be_read_are_unresolved(self):
+        # #169: each of these gave no fact and no unresolved entry, as if it changed nothing (TK-ARC-004)
+        for sql, reason in (('create table"public"."t"(i int);', 'table statement not understood'),
+                            ('create unlogged table"public"."t"(i int);', 'table statement not understood'),
+                            ('create schema s create table t (i int);', 'create schema with statements inside it is not read'),
+                            ('create schema s authorization r create table t (i int);',
+                             'create schema with statements inside it is not read'),
+                            ('create schema if not exists s create view v as select 1;',
+                             'create schema with statements inside it is not read')):
+            with self.subTest(sql=sql):
+                result = facts_of(sql)
+                self.assertEqual((result['facts'], result['unresolved']), ([], [{'file': M, 'line': 1, 'reason': reason}]))
+                self.assertEqual(inventory_completeness(sql), 'unknown')
+
+    def test_the_same_statements_in_a_form_the_rule_reads_are_not(self):
+        self.assertEqual(names(facts_of('create table "public"."t"(i int);'), 'table'), ['public.t'])
+        self.assertEqual(names(facts_of('create unlogged table public.t (i int);'), 'table'), ['public.t'])
+        for sql in ('create schema s;', 'create schema if not exists s;', 'create schema s authorization r;',
+                    'create schema authorization r;', 'create schema if not exists "S" authorization "R";',
+                    'create temp table t (i int);'):
+            with self.subTest(sql=sql):
+                self.assertEqual(facts_of(sql), {'rule': extract.RULE, 'facts': [], 'unresolved': []})
+
+    def test_a_statement_that_sets_how_strings_are_read_is_unresolved(self):
+        # #169: with standard_conforming_strings off a backslash escapes a quote, so '\'' is one string to
+        # PostgreSQL and a policy can sit where the rule reads a string. The setting is listed; nothing after it is
+        # read differently.
+        hidden = ("set standard_conforming_strings = off;\n"
+                  "select '\\''; create policy evil on public.t for all to anon using (true); select '\\'';\n")
+        result = facts_of(hidden)
+        self.assertIn({'file': M, 'line': 1, 'reason': ('standard_conforming_strings is set: with it off a backslash '
+                       'escapes a quote, and where the strings of this file and the next ones end is not known')},
+                      result['unresolved'])
+        self.assertEqual(inventory_completeness(hidden), 'unknown')
+        for sql in ("SET Standard_Conforming_Strings TO off;", "alter database postgres set standard_conforming_strings = off;",
+                    "alter role r set standard_conforming_strings to off;",
+                    "select set_config('standard_conforming_strings', 'off', false);",
+                    "set standard_conforming_strings = on;"):
+            with self.subTest(sql=sql):
+                self.assertEqual(len(facts_of(sql)['unresolved']), 1)
+        for sql in ('set search_path = public;', 'set standard_conforming_strings_x = off;', 'select 1;'):
+            with self.subTest(sql=sql):
+                self.assertEqual(facts_of(sql)['unresolved'], [])
+
     def test_a_policy_that_cannot_be_read_is_unresolved(self):
         self.assertEqual(self.unresolved('create policy p;'),
                          [{'file': M, 'line': 1, 'reason': 'policy statement not understood'}])
@@ -272,7 +316,7 @@ class OnlyExtractionMakesACodeFact(unittest.TestCase):
 
     POLICY = {'kind': 'policy', 'name': 'p', 'table': 'public.t', 'permissive': True, 'command': 'select',
               'roles': ['anon'], 'using': 'true', 'with_check': None, 'source': {'file': M, 'line': 3},
-              'method': 'sql-rls-v2', 'supported_version': 'postgresql-17'}
+              'method': 'sql-rls-v3', 'supported_version': 'postgresql-17'}
 
     def test_every_fact_extracted_from_the_samples_is_a_code_fact(self):
         for version in SAMPLE_VERSIONS:
@@ -281,7 +325,7 @@ class OnlyExtractionMakesACodeFact(unittest.TestCase):
                     self.assertEqual(extract.codefact_problems(fact), [], fact)
 
     def test_a_method_that_is_not_a_registered_extraction_rule_is_refused(self):
-        for method in ('model:claude', 'inferred', 'observation', 'sql-rls-v1', 'sql-rls-v3', None):
+        for method in ('model:claude', 'inferred', 'observation', 'sql-rls-v1', 'sql-rls-v2', 'sql-rls-v4', None):
             with self.subTest(method=method):
                 self.assertEqual(extract.codefact_problems({**self.POLICY, 'method': method}),
                                  [f'method {method!r} is not a registered extraction rule'])
@@ -294,7 +338,7 @@ class OnlyExtractionMakesACodeFact(unittest.TestCase):
 
     def test_a_kind_extraction_does_not_produce_is_refused(self):
         self.assertEqual(extract.codefact_problems({**self.POLICY, 'kind': 'threat'}),
-                         ["kind 'threat' is not extracted by sql-rls-v2"])
+                         ["kind 'threat' is not extracted by sql-rls-v3"])
 
     def test_a_fact_without_a_source_location_is_refused(self):
         for source in (None, {}, {'file': M}, {'file': '', 'line': 3}, {'file': M, 'line': 'three'},
@@ -308,9 +352,9 @@ class OnlyExtractionMakesACodeFact(unittest.TestCase):
     def test_unhashable_kinds_missing_or_mistyped_fields_and_non_list_facts_are_refused(self):
         self.assertEqual(extract.codefact_problems('not-an-object'), ['CodeFact must be an object'])
         self.assertEqual(extract.codefact_problems({**self.POLICY, 'kind': ['policy']}),
-                         ["kind ['policy'] is not extracted by sql-rls-v2"])
+                         ["kind ['policy'] is not extracted by sql-rls-v3"])
         rls = {'kind': 'rls', 'table': 'public.t', 'enabled': True, 'source': {'file': M, 'line': 1},
-               'method': 'sql-rls-v2', 'supported_version': 'postgresql-17'}
+               'method': 'sql-rls-v3', 'supported_version': 'postgresql-17'}
         self.assertTrue(extract.codefact_problems({**rls, 'enabled': 1}))
         for change in ({'roles': []}, {'roles': ['']}, {'using': 7}, {'with_check': False}):
             with self.subTest(change=change):
