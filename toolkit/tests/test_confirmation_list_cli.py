@@ -115,5 +115,71 @@ class PyprojectPackagingTests(unittest.TestCase):
                 self.assertTrue(callable(getattr(mod, attr, None)), f'{target} is not callable')
 
 
+class TheControlZoneIsOutsideTheProject(unittest.TestCase):
+    """#166 (TK-SBX-005): the tool rewrites manifest.json with the list's digest. A ScanManifest inside the source
+    under test could be written by the code under test, so no subcommand acts on one or writes beside it."""
+
+    def setUp(self):
+        import shutil
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.project = Path(self.dir.name) / 'project'
+        shutil.copytree(SAMPLE, self.project)
+        self.ctrl = self.project / 'control'  # inside the project
+        self.ctrl.mkdir()
+        outside = Path(self.dir.name) / 'outside'
+        init_manifest.scaffold(self.project, outside, sample_id='object-authz/vulnerable')
+        manifest = json.loads((outside / 'manifest.json').read_text(encoding='utf-8'))
+        manifest['confirmation_list'] = {'path': str(outside / 'confirmation-list.json')}  # the list itself is outside
+        self.manifest = self.ctrl / 'manifest.json'
+        self.manifest.write_text(json.dumps(manifest), encoding='utf-8')
+        self.outside = outside
+
+    def files(self):
+        return {str(p.relative_to(self.dir.name)): p.read_bytes() for p in Path(self.dir.name).rglob('*') if p.is_file()}
+
+    def test_every_subcommand_refuses_and_changes_nothing(self):
+        for command in ('generate', 'update', 'reference', 'status'):
+            with self.subTest(command=command):
+                before = self.files()
+                out, err = io.StringIO(), io.StringIO()
+                code = confirmation_list.main([command, '--control-dir', str(self.ctrl)], out=out, err=err)
+                self.assertEqual(code, 2, err.getvalue())
+                self.assertIn('inside the sample source', err.getvalue())
+                self.assertIn('ScanManifest', err.getvalue())
+                self.assertEqual(self.files(), before)
+
+    def test_a_manifest_named_by_option_inside_the_project_is_refused_too(self):
+        before = self.files()
+        out, err = io.StringIO(), io.StringIO()
+        code = confirmation_list.main(['generate', '--control-dir', str(self.outside), '--manifest', str(self.manifest)],
+                                      out=out, err=err)
+        self.assertEqual(code, 2, err.getvalue())
+        self.assertEqual(self.files(), before)
+
+
+class ThePackageDataCoversWhatTheToolkitLoads(unittest.TestCase):
+    """#166: every file under toolkit/ that is not Python, tests apart, is named by the package data, so the
+    package holds what toolkit/ itself reads at run time (requirements.lock was left out, and the acceptance
+    reads it)."""
+
+    def test_every_tracked_non_python_file_of_the_toolkit_is_package_data(self):
+        import fnmatch
+        import subprocess
+        patterns = tomllib.loads((REPO / 'pyproject.toml').read_text(encoding='utf-8'))['tool']['setuptools']['package-data']['toolkit']
+        listed = subprocess.run(['git', 'ls-files', 'toolkit'], cwd=REPO, capture_output=True, text=True, check=True).stdout.split()
+        files = [f.removeprefix('toolkit/') for f in listed if not f.endswith('.py') and not f.startswith('toolkit/tests/')]
+        self.assertIn('requirements.lock', files)
+        self.assertGreater(len(files), 10)
+        for name in files:
+            with self.subTest(name=name):
+                # a pattern names files of one directory: '*' does not cross a '/'
+                self.assertTrue(any(fnmatch.fnmatchcase(name, p) and name.count('/') == p.count('/') for p in patterns), name)
+
+    def test_the_only_supported_install_is_said_to_be_the_editable_one(self):
+        text = (REPO / 'pyproject.toml').read_text(encoding='utf-8')
+        self.assertIn('Only an editable install from a checkout of the repository is supported', text)
+
+
 if __name__ == '__main__':
     unittest.main()

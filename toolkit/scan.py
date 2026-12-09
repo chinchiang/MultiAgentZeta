@@ -757,7 +757,9 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
                 doc['status'] = 'cancelled'
                 doc['status_reason'] = (f'aborted by the {state.abort.source}: {state.abort.reason}'
                                         + _handover_note(listed))
-        elif blocked and doc['status'] == 'completed':  # TK-MOD-006: a task without an answer is not a clean run
+        # Not an elif (#164): once an abort was requested, a task that got no answer for another reason still
+        # makes the run partial; left as completed, the report was refused and the run ended without one.
+        if blocked and doc['status'] == 'completed':  # TK-MOD-006: a task without an answer is not a clean run
             doc['status'] = 'partial'
             doc['status_reason'] = (f'{len(blocked)} of {len(doc["model_review"]["tasks"])} review tasks got no usable '
                                     f'answer from the model ({", ".join(blocked)}); that is not "nothing found"')

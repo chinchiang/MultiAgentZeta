@@ -360,5 +360,59 @@ class AReviewProbesBeforeItDispatches(unittest.TestCase):
         self.assertGreater(ledger.snapshot()['uncertain_usd'], 0)  # sent, and what it cost is not known
 
 
+class TheRealOpenerOverHttps(unittest.TestCase):
+    """#163: the adapter's default endpoint is https, and every test here handed it an opener of its own. Without
+    one, a request must get as far as its connection and come back as an outcome, not as an exception."""
+
+    def adapter(self):
+        import socket
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 0))
+            port = s.getsockname()[1]
+        return adapters.GeminiAdapter(api_key='fake-key', timeout=5,
+                                      endpoint=f'https://127.0.0.1:{port}/v1beta/models/m:generateContent')
+
+    def test_the_default_endpoint_is_https(self):
+        self.assertTrue(adapters.GeminiAdapter(api_key='fake-key').endpoint.startswith('https://'))
+
+    def test_a_review_that_cannot_connect_is_an_unavailable_endpoint(self):
+        req = {'prompt': 'p', 'checklist': [], 'slice': {}, 'output_format': {}, 'max_output_tokens': 32}
+        answer = self.adapter().review(req)
+        self.assertEqual((answer.outcome, answer.detail), ('unavailable', 'provider error: URLError'))
+
+    def test_a_probe_that_cannot_connect_learned_nothing(self):
+        with self.assertRaisesRegex(adapters.ProbeUndetermined, 'provider error: URLError'):
+            self.adapter().probe()
+
+
+class ABodyNestedTooDeeplyToRead(unittest.TestCase):
+    """TK-MOD-006 (#163): json.loads raises RecursionError, which is no ValueError, on a body nested deeply enough.
+    It is an answer in no usable format, not the end of the run."""
+    DEEP = b'[' * 200000
+
+    def reply(self, body):
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = body
+        return response
+
+    def test_the_body_itself_is_deep_enough_to_raise(self):
+        with self.assertRaises(RecursionError):
+            json.loads(self.DEEP)
+
+    def test_a_review_answers_it_as_a_format_error(self):
+        req = {'prompt': 'p', 'checklist': [], 'slice': {}, 'output_format': {}, 'max_output_tokens': 32}
+        answer = adapters.GeminiAdapter(api_key='fake-key', opener=Replies(self.reply(self.DEEP))).review(req)
+        self.assertEqual((answer.outcome, answer.detail), ('format_error', 'provider body is nested too deeply to read'))
+
+    def test_a_probe_learned_nothing_from_it(self):
+        with self.assertRaisesRegex(adapters.ProbeUndetermined, 'RecursionError'):
+            adapters.GeminiAdapter(api_key='fake-key', opener=Replies(self.reply(self.DEEP))).probe()
+
+    def test_a_probe_whose_answer_text_is_that_deep_is_not_structured_output(self):
+        body = json.dumps({'candidates': [{'content': {'parts': [{'text': self.DEEP.decode()}]}, 'finishReason': 'STOP'}]})
+        found = adapters.GeminiAdapter(api_key='fake-key', opener=Replies(self.reply(body.encode()))).probe()
+        self.assertEqual((found['account_available'], found['model_exists'], found['structured_output']), (True, True, False))
+
+
 if __name__ == '__main__':
     unittest.main()

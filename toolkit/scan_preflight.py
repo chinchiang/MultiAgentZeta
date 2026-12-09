@@ -597,8 +597,10 @@ def _preflight(state, now):
         # run is blocked, never masked by the built-in scanner instead: which scanner masks does not depend on
         # what happens to be built on the machine (#109).
         try:
-            state.scanner = rust_bridge.RustScanner(salt)
-        except OSError as e:
+            scanner = rust_bridge.RustScanner(salt)
+            scanner.check()  # an executable with other rules blocks the run here, before anything is sent (#165)
+            state.scanner = scanner
+        except (OSError, secrets_scan.ScanFailed) as e:
             return f'nothing was started: secret scanner: {e}'
     recipe, _ = e1.load_recipe(project)  # without one, e1.prepare blocks the run at the BuildRecipe step
     if recipe is not None:

@@ -1114,5 +1114,45 @@ class TheReportIsCheckedAgainstItsModelReview(unittest.TestCase):
         self.refused(lambda d: d['model_review']['tasks'][0].update(bundle_version='rb-000000000000'), 'another bundle version')
 
 
+class AnAbortAndATaskWithoutAnAnswer(unittest.TestCase):
+    """TK-MOD-006, TK-RUN-005 (#164): the abort was requested, no task was held back for it, and one task got no
+    usable answer for another reason. The run is partial and has its report; it used to stay completed, which the
+    report check refuses, so the run ended as a tool error without a report."""
+
+    class AbortsOnItsLastTask(adapters.Replay):
+        def __init__(self, responses, abort, last):
+            super().__init__(responses)
+            self.abort, self.last = abort, last
+
+        def review(self, request):
+            answer = super().review(request)
+            if request['task']['id'] == self.last:
+                self.abort.request('stopped by the operator')  # while the last request was out
+            return answer
+
+    def run_scan(self, abort_during_last):
+        last = f'database:public.{TABLES[-1]}'
+        responses = {task: answer for task, answer in recorded().items() if task != last}  # the last: unavailable
+        abort = scan.Abort()
+        adapter = self.AbortsOnItsLastTask(responses, abort, last if abort_during_last else None)
+        prepare, _ = scripted.prepare_with(scripted.World(attempt=(403, [])))
+        rep = scan.run(cases(('READ-other-tenant', 'R1', {})), prepare=prepare, model=adapter, abort=abort).report
+        return rep, adapter
+
+    def test_the_run_is_partial_and_its_report_is_valid(self):
+        rep, adapter = self.run_scan(abort_during_last=True)
+        self.assertEqual(report.validate(rep), [])
+        self.assertEqual(len(adapter.requests), len(TABLES))  # every task was sent: none was held back for the abort
+        self.assertEqual(rep['status'], 'partial')
+        self.assertIn('1 of 5 review tasks got no usable answer', rep['status_reason'])
+        self.assertEqual(rep['abort']['reason'], 'stopped by the operator')
+
+    def test_without_the_abort_the_same_run_is_partial_in_the_same_way(self):
+        rep, _ = self.run_scan(abort_during_last=False)
+        self.assertEqual(report.validate(rep), [])
+        self.assertEqual(rep['status'], 'partial')
+        self.assertNotIn('abort', rep)
+
+
 if __name__ == '__main__':
     unittest.main()

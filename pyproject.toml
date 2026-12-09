@@ -12,6 +12,9 @@ requires-python = ">=3.12"
 #   pip install --require-hashes --only-binary=:all: -r toolkit/requirements.lock
 # then install this package without re-resolving dependencies:
 #   pip install --no-build-isolation --no-deps -e .
+# Only an editable install from a checkout of the repository is supported: the toolkit also reads what is not part
+# of the package (the CI workflows and samples for the acceptance, the maz-secrets executable under rust/target for
+# a run with a model review). The package data below covers every file toolkit/ itself loads at run time.
 dependencies = [
     "jsonschema==4.26.0",
 ]
@@ -30,7 +33,9 @@ exclude = ["toolkit.tests*"]
 [tool.setuptools.package-data]
 toolkit = [
     "*.json",
+    "requirements.lock",
     "schemas/*.json",
     "policy-templates/*.json",
     "review-bundle/*",
+    "tools/*.sh",
 ]
