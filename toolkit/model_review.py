@@ -63,8 +63,12 @@ def slice_of(task, inventory):
                    'rls_enabled': inventory_module.rls_state(inventory).get(table, False), 'policies': policies,
                    'unresolved': unresolved}
     content |= {'rule': inventory['rule'], 'supported_version': extract.SUPPORTED_VERSION}
+    return {**content, 'digest': _slice_digest(content)}
+
+
+def _slice_digest(content):
     canonical = json.dumps(content, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
-    return {**content, 'digest': 'sha256:' + hashlib.sha256(canonical.encode('utf-8')).hexdigest()}
+    return 'sha256:' + hashlib.sha256(canonical.encode('utf-8')).hexdigest()
 
 
 # --- review bundle (TK-REV-012, TK-REV-014) ---------------------------------------------------------------------
@@ -582,7 +586,9 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                 sub_slices = []
                 for part in assembled['slices']:
                     kept = {x['symbol'] for x in part['schema_and_policies']}
-                    sub_slices.append({**sl, 'policies': [p for idx, p in enumerate(policies) if idx in kept]})
+                    body = {k: v for k, v in sl.items() if k != 'digest'}
+                    body['policies'] = [p for idx, p in enumerate(policies) if idx in kept]
+                    sub_slices.append({**body, 'digest': _slice_digest(body)})
 
         parts = []
         raw = []
@@ -622,6 +628,7 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
         if omitted_symbols and record['coverage'] == FULL:
             record['coverage'] = PARTIAL
             record['omitted_symbols'] = omitted_symbols
+        record['slice_digest'] = sl['digest']
         tasks.append(record)
         for n, (part_idx, candidate) in enumerate(raw, 1):
             decision, reason = gate(candidate, task, files, inventory, requirements, review_bundle['checklist'])

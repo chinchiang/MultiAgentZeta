@@ -164,7 +164,7 @@ def load_resume(directory):
     journal, a journal whose entries do not follow one another, a report that no longer matches its seal, or a
     run that may still be going."""
     directory = Path(directory)
-    entries, problem = run_journal.read(directory)
+    entries, journal_digest, problem = run_journal.read_with_digest(directory)
     if problem:
         raise _Refused(f'cannot resume: {problem}')
     sealed = [name for name in (REPORT_JSON, REPORT_MARKDOWN, SEAL) if (directory / name).exists()]
@@ -189,7 +189,7 @@ def load_resume(directory):
     return scan_common.Resume(run_id=head['run_id'], inputs=head['inputs'], jobs=head['jobs'],
                               completed={e['test_id']: e for e in results}, dispatched={e['test_id'] for e in sent},
                               source='report' if sealed else 'journal',
-                              journal_digest=control.file_digest(directory / run_journal.FILE),
+                              journal_digest=journal_digest,
                               report_digest=control.file_digest(directory / REPORT_JSON) if sealed else None)
 
 
@@ -210,24 +210,37 @@ class _Signals:
             except (ValueError, OSError, AttributeError):
                 pass
 
+    def _say(self, message):
+        """Write a signal notice without re-entering Python's buffered I/O when backed by an OS fd."""
+        line = message + '\n'
+        try:
+            fd = self.err.fileno()
+        except (AttributeError, OSError, ValueError):
+            self.err.write(line)
+            return
+        try:
+            os.write(fd, line.encode('utf-8', 'replace'))
+        except OSError:
+            pass
+
     def handle(self, number, frame):
         name = signal.Signals(number).name
         self.asked.append(name)
         if len(self.asked) == 1:
             self.abort.request(f'stopped by the operator ({name})', source='operator')  # keeps an earlier request
-            print(f'abort requested ({name}): no further case is dispatched; the report follows. '
-                  f'Send it again to force the run to stop without a report.', file=self.err)
+            self._say(f'abort requested ({name}): no further case is dispatched; the report follows. '
+                      f'Send it again to force the run to stop without a report.')
         elif not self.forced:
             self.forced = True
             if not e1.stopping():
                 raise KeyboardInterrupt
-            print(f'forced stop ({name}): the stack is being removed; the run ends without a report once that is '
-                  f'over.', file=self.err)
+            self._say(f'forced stop ({name}): the stack is being removed; the run ends without a report once that is '
+                      f'over.')
             e1.when_stopped(self._interrupt)  # as soon as the stack is stopped, not after the report is made
         elif e1.stopping():
-            print(f'({name}) the stack is still being removed; the run ends once that is over.', file=self.err)
+            self._say(f'({name}) the stack is still being removed; the run ends once that is over.')
         else:
-            print(f'({name}) the run is already stopping without a report.', file=self.err)
+            self._say(f'({name}) the run is already stopping without a report.')
 
     @staticmethod
     def _interrupt():

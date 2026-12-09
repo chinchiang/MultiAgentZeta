@@ -530,6 +530,9 @@ class PoliciesOfTheSameName(unittest.TestCase):
         self.assertEqual(self.sent(adapter), [['0'], ['1'], ['2']])  # each once
         self.assertTrue(all(model_review.request_size(adapter, r) <= limit for r in adapter.requests))
         self.assertEqual((task['coverage'], len(task['parts'])), ('full', 3))
+        part_digests = [r['slice']['digest'] for r in adapter.requests]
+        self.assertEqual(len(set(part_digests)), 3)  # each sub-slice carries its own digest matching its policies
+        self.assertNotIn(task['slice_digest'], part_digests)
 
     def test_the_policy_left_out_is_the_one_named_and_it_is_not_sent(self):
         task, adapter, limit = self.review(('dup', 3000), ('dup', 800))

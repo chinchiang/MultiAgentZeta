@@ -30,6 +30,20 @@ class CommandLine(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_signal_handler_writes_via_os_write_when_stream_has_fd(self):
+        import os
+        import signal
+        r_fd, w_fd = os.pipe()
+        self.addCleanup(os.close, r_fd)
+        with os.fdopen(w_fd, 'w', encoding='utf-8') as writer:
+            signals = scan_cli._Signals(scan.Abort(), writer)
+            try:
+                signals.handle(signal.SIGINT, None)
+            finally:
+                signals.restore()
+        data = os.read(r_fd, 4096).decode('utf-8')
+        self.assertIn('abort requested (SIGINT)', data)
+
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)

@@ -979,7 +979,7 @@ class RequiredInputs(unittest.TestCase):
     def test_limits_must_be_bounded(self):
         invalid = {'max_duration_seconds': [0, -1, None, 'unlimited'], 'max_requests': [0, 1.5, None],
                    'max_concurrency': [0, None], 'max_cost_usd': [-1, None, 'unlimited'],
-                   'model_providers': [None, 'any'], 'network_allowlist': [[], None, '*']}
+                   'model_providers': [None, 'any'], 'network_allowlist': [[], None, '*', [123], [''], ['*.example.com']]}
         for name, values in invalid.items():
             for value in values:
                 with self.subTest(limit=name, value=value):

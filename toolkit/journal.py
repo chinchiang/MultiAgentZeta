@@ -47,14 +47,16 @@ class Journal:
         self._file.close()
 
 
-def read(directory):
-    """The entries of the journal in a directory, in order. Returns (entries, None), or (None, why the journal
-    cannot be relied on): it is missing, a line is not an entry, or the chain of digests is broken."""
+def read_with_digest(directory):
+    """Read the journal once and return (entries, digest, problem). Computing the digest from the exact bytes
+    parsed avoids TOCTOU races between reading the journal and recording its digest."""
     path = Path(directory) / FILE
     try:
-        text = path.read_text(encoding='utf-8')
+        raw = path.read_bytes()
+        text = raw.decode('utf-8')
     except (OSError, UnicodeDecodeError) as e:
-        return None, f'{path} cannot be read: {type(e).__name__}'
+        return None, None, f'{path} cannot be read: {type(e).__name__}'
+    digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
     lines = text.split('\n')
     lines.pop()  # after the last newline: empty, or a line the process did not finish writing
     entries, previous = [], START
@@ -62,10 +64,17 @@ def read(directory):
         try:
             entry = json.loads(line)
         except (ValueError, RecursionError):
-            return None, f'{path} line {number} is not an entry'
+            return None, None, f'{path} line {number} is not an entry'
         if not isinstance(entry, dict) or entry.get('n') != number or entry.get('previous') != previous \
                 or not isinstance(entry.get('kind'), str):
-            return None, f'{path} line {number} does not follow the entry before it'
+            return None, None, f'{path} line {number} does not follow the entry before it'
         entries.append(entry)
         previous = _digest(line)
-    return entries, None
+    return entries, digest, None
+
+
+def read(directory):
+    """The entries of the journal in a directory, in order. Returns (entries, None), or (None, why the journal
+    cannot be relied on): it is missing, a line is not an entry, or the chain of digests is broken."""
+    entries, _, problem = read_with_digest(directory)
+    return entries, problem

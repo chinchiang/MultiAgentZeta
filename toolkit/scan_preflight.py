@@ -309,7 +309,7 @@ LIMIT_RULES = {
     'max_requests': (_is_positive_int, 'a positive integer'),
     'max_concurrency': (_is_positive_int, 'a positive integer'),
     'model_providers': (lambda v: isinstance(v, list), 'a list ([] allows no provider)'),
-    'network_allowlist': (lambda v: isinstance(v, list) and len(v) > 0 and '*' not in v,
+    'network_allowlist': (lambda v: isinstance(v, list) and len(v) > 0 and all(_nonempty_str(x) and '*' not in x for x in v),
                           'a non-empty list of hosts without wildcards'),
 }
 

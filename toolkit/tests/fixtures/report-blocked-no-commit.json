@@ -2,7 +2,7 @@
   "toolkit_version": "0.1.0a0",
   "evidence_package": [
     {"item": "commit", "status": "missing", "note": "the ScanManifest named no commit"},
-    {"item": "build_artifact_digest", "status": "not_applicable", "note": "no build is run in this version; the source is the one the BuildRecipe pins"},
+    {"item": "build_artifact_digest", "status": "not_applicable", "note": "the build sandbox discards build outputs in this version; the source is the one the BuildRecipe pins"},
     {"item": "container_image_digests", "status": "missing", "note": "no environment was prepared"},
     {"item": "environment_differences", "status": "missing", "note": "no environment was prepared"},
     {"item": "requirement_test_finding_links", "status": "present", "note": "execution_records[].requirement_id, findings[].execution_record_ids"},

@@ -228,7 +228,7 @@ def evidence_package(doc):
         return {'item': code, 'status': 'not_applicable', 'note': why}
     return [
         held('commit', _texts(doc.get('commit')), 'commit', 'the ScanManifest named no commit'),
-        none('build_artifact_digest', 'no build is run in this version; the source is the one the BuildRecipe pins'),
+        none('build_artifact_digest', 'the build sandbox discards build outputs in this version; the source is the one the BuildRecipe pins'),
         held('container_image_digests', bool(images) and all(isinstance(i, dict) and _texts(i.get('digest')) for i in images),
              'environment.service_images', no_env if not env else 'a service image has no content digest'),
         held('environment_differences', env is not None, 'environment.known_differences', no_env),
