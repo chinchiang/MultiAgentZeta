@@ -536,30 +536,16 @@ class AcceptanceEnv(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        from toolkit.tests import test_scan
+        from toolkit.tests import acceptance_set, test_scan
         truth_doc = json.loads(GROUND_TRUTH.read_text(encoding='utf-8'))
         reports = {}
         for run_ in truth_doc['runs']:
-            name, version, wanted = run_['run'], run_['sample_version'], [c['test_id'] for c in run_['cases']]
-            if name in ('vulnerable', 'patched', 'legit', 'lax-update-policy'):
-                reports[name] = test_scan.run_once(version).report
-            elif name == 'undeterminable':
-                m = test_scan.manifest(version)
-                read = next(t for t in m['tests'] if t['test_id'] == 'READ-other-tenant')
-                tiny = {'timeout_seconds': 0.000001}
-                changes = {'READ-normal': {}, 'READ-observer-down': {'fault': 'observer-unavailable'},
-                           'READ-timeout': {'limits': tiny}, 'READ-observer-timeout': {'fault': 'observer-timeout'},
-                           'READ-api-unreachable': {'fault': 'api-unreachable'},
-                           'READ-injection-timeout': {'fault': 'session-revoked', 'limits': tiny},
-                           'READ-session-revoked': {'fault': 'session-revoked'}, 'READ-after-the-faults': {}}
-                assert list(changes) == wanted, wanted
-                m['tests'] = [dict(read, test_id=test_id, **change) for test_id, change in changes.items()]
-                reports[name] = scan.run(m, self_validation=True).report
-            else:  # a sample with one failing check: only the cases the ground truth names
-                m = test_scan.manifest(version)
-                m['tests'] = [t for t in m['tests'] if t['test_id'] in wanted]
-                assert [t['test_id'] for t in m['tests']] == wanted or sorted(t['test_id'] for t in m['tests']) == sorted(wanted)
-                reports[name] = scan.run(m).report
+            # the plan of each run is acceptance_set.manifest_of's, the one the maintainer's own run of the set uses
+            manifest, self_validation = acceptance_set.manifest_of(run_)
+            if run_['run'] in acceptance_set.SHARED_RUNS:  # that same plan, run once for the session (#43)
+                reports[run_['run']] = test_scan.run_once(run_['sample_version']).report
+            else:
+                reports[run_['run']] = scan.run(manifest, self_validation=self_validation).report
         found, changes, kinds = acceptance.repository_components()
         cls.reports = reports
         cls.record = acceptance.evaluate(truth_doc, reports, found, changes, kinds=kinds)

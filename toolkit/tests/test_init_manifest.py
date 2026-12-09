@@ -189,5 +189,84 @@ class InitManifestTests(unittest.TestCase):
             init_manifest.reference_authorization(self.ctrl)
 
 
+class TheBuildRecipeTemplate(unittest.TestCase):
+    """〈定義：建置配方最低內容〉: what the project's files show is filled in; what a person states is left blank."""
+    SAMPLE = Path(__file__).resolve().parents[2] / 'samples' / 'object-authz' / 'vulnerable'
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.work = Path(self.dir.name)
+        self.project = self.work / 'project'
+        shutil.copytree(self.SAMPLE, self.project)
+        self.ctrl = self.work / 'control'
+
+    def test_it_has_every_step_and_setting_a_recipe_needs(self):
+        from toolkit import e1
+        self.assertEqual(e1.recipe_problems(init_manifest.recipe_template(self.project)), [])
+
+    def test_what_the_files_show_is_what_the_projects_own_recipe_says(self):
+        own = json.loads((self.project / 'build-recipe.json').read_text(encoding='utf-8'))
+        made = init_manifest.recipe_template(self.project, sample_id=own['sample'])
+        self.assertEqual(made['sample'], own['sample'])
+        self.assertEqual(made['source_build']['source_digest'], own['source_build']['source_digest'])
+        self.assertEqual(made['service_init']['migrations'], own['service_init']['migrations'])
+        self.assertEqual(made['test_data']['seed'], own['test_data']['seed'])
+
+    def test_what_a_person_must_state_is_blank_and_a_run_refuses_it(self):
+        from toolkit import e1
+        made = init_manifest.recipe_template(self.project)
+        self.assertEqual(made['test_data']['synthetic_statement'], {'method': '', 'confirmed_by': '', 'confirmed_at': ''})
+        self.assertEqual((made['test_data']['accounts'], made['test_data']['markers']), ([], []))
+        self.assertEqual(made['auth']['identities'], [{'name': 'anonymous'}])
+        self.assertIn('synthetic_statement lacks', e1.test_data_problem(self.project, made))
+        (self.project / 'build-recipe.json').write_text(json.dumps(made), encoding='utf-8')
+        blocked = e1.prepare(self.project)  # refused when the recipe is read: nothing is started
+        self.assertEqual(type(blocked), e1.Blocked)
+        self.assertIn('synthetic_statement', blocked.reason)
+
+    def test_a_project_without_migrations_or_a_seed_gets_none_named(self):
+        bare = self.work / 'bare'
+        bare.mkdir()
+        made = init_manifest.recipe_template(bare)
+        self.assertEqual((made['service_init']['migrations'], made['test_data']['seed']), ([], ''))
+
+    def test_it_is_written_to_the_control_directory_and_the_project_is_not_touched(self):
+        from toolkit import e1
+        before = e1.source_digest(self.project), sorted(p.name for p in self.project.iterdir())
+        path = init_manifest.write_recipe_template(self.project, self.ctrl)
+        self.assertEqual(path, self.ctrl / 'build-recipe.template.json')
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8')), init_manifest.recipe_template(self.project))
+        self.assertEqual((e1.source_digest(self.project), sorted(p.name for p in self.project.iterdir())), before)
+        self.assertEqual(sorted(p.name for p in self.ctrl.iterdir()), ['build-recipe.template.json'])
+
+    def test_it_is_not_written_over_one_that_is_there_nor_inside_the_project_nor_for_no_project(self):
+        path = init_manifest.write_recipe_template(self.project, self.ctrl)
+        path.write_text('filled in by a person', encoding='utf-8')
+        with self.assertRaisesRegex(init_manifest.Refused, 'already there'):
+            init_manifest.write_recipe_template(self.project, self.ctrl)
+        self.assertEqual(path.read_text(encoding='utf-8'), 'filled in by a person')
+        with self.assertRaises(control.RecordUnusable):
+            init_manifest.write_recipe_template(self.project, self.project / 'control')
+        self.assertFalse((self.project / 'control').exists())
+        with self.assertRaisesRegex(init_manifest.Refused, 'not a directory'):
+            init_manifest.write_recipe_template(self.work / 'nowhere', self.work / 'other')
+        self.assertFalse((self.work / 'other').exists())
+
+    def test_the_command_writes_the_template_alone_and_says_what_is_next(self):
+        import contextlib
+        import io
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = init_manifest.main(['--recipe-template', '--project', str(self.project), '--control-dir', str(self.ctrl)])
+        self.assertEqual(code, 0)
+        self.assertIn(str(self.ctrl / 'build-recipe.template.json'), out.getvalue())
+        self.assertIn('a run refuses the template as it is', err.getvalue())
+        self.assertEqual(sorted(p.name for p in self.ctrl.iterdir()), ['build-recipe.template.json'])  # no manifest, no salt
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            again = init_manifest.main(['--recipe-template', '--project', str(self.project), '--control-dir', str(self.ctrl)])
+        self.assertEqual(again, 2)
+
+
 if __name__ == '__main__':
     unittest.main()
