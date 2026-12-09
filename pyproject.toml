@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multiagentzeta-toolkit"
+version = "0.1.0a0"
+description = "Security testing toolkit for AI-assisted (vibe-coded) applications"
+readme = "README.md"
+requires-python = ">=3.12"
+# For hash-pinned installation (TK-SUP-002), install dependencies first with:
+#   pip install --require-hashes --only-binary=:all: -r toolkit/requirements.lock
+# then install this package without re-resolving dependencies:
+#   pip install --no-build-isolation --no-deps -e .
+dependencies = [
+    "jsonschema==4.26.0",
+]
+
+[project.scripts]
+maz-scan = "toolkit.scan_cli:cli_main"
+maz-init = "toolkit.tools.init_manifest:cli_main"
+maz-confirmation = "toolkit.tools.confirmation_list:cli_main"
+maz-acceptance = "toolkit.tools.acceptance_run:cli_main"
+maz-review = "toolkit.tools.review_record:cli_main"
+
+[tool.setuptools.packages.find]
+include = ["toolkit*"]
+exclude = ["toolkit.tests*"]
+
+[tool.setuptools.package-data]
+toolkit = [
+    "*.json",
+    "schemas/*.json",
+    "policy-templates/*.json",
+    "review-bundle/*",
+]

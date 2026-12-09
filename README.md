@@ -38,9 +38,10 @@ SQL 盤點與 E1 回送連線統一由 Python（`toolkit/extract.py`、`toolkit/
 快速測試需要 Python 3、鎖定的相依套件，以及建置好的 Rust 元件：有模型審查的執行以 `maz-secrets` 遮罩，沒有它的執行檔就受阻。Rust 工具鏈由 `rust-toolchain.toml` 指定。E1 掃描與環境測試另需 Docker 和支援矩陣指定的 Supabase CLI。
 
 ```sh
-# 安裝相依套件（雜湊鎖定）
+# 安裝相依套件（雜湊鎖定），並可選擇安裝本工具包的命令列入口（maz-scan、maz-init、maz-confirmation 等）
 python3 -m venv .venv
 .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r toolkit/requirements.lock
+.venv/bin/python -m pip install --no-build-isolation --no-deps -e .
 
 # 建置 Rust 元件（Cargo.lock 照原樣使用）
 cargo build --locked --manifest-path rust/Cargo.toml
@@ -78,7 +79,16 @@ toolkit/tools/run-env-tests.sh --status NAME                       # 查進度�
    .venv/bin/python -I toolkit/tools/init_manifest.py --reference-authorization --control-dir scratch/control-example
    ```
 
-3. 在 `manifest.json` 填入提交、受測範圍（允許的操作與資料範圍在範本中是空的）、測試宣告及對應需求；範本的 `tests` 為空。修改其他控制區紀錄後，更新 manifest 引用的內容摘要。確認清單在範本中只有路徑；清單的產生、負責人確認與摘要引用見[確認清單規格](docs/toolkit/spec.md#定義確認清單)。完整輸入範例見 [test_scan.py](toolkit/tests/test_scan.py) 的 `manifest()`。
+3. 在 `manifest.json` 填入提交、受測範圍（允許的操作與資料範圍在範本中是空的）、測試宣告及對應需求；範本的 `tests` 為空。確認清單可用工具產生、更新與更新摘要（工具只產生待確認項目，不代負責人確認）：
+
+   ```sh
+   .venv/bin/python -I toolkit/tools/confirmation_list.py generate  --control-dir scratch/control-example
+   # 負責人逐項確認 confirmation-list.json 後，寫回摘要並檢查狀態：
+   .venv/bin/python -I toolkit/tools/confirmation_list.py reference --control-dir scratch/control-example
+   .venv/bin/python -I toolkit/tools/confirmation_list.py status    --control-dir scratch/control-example
+   ```
+
+   完整輸入範例見 [test_scan.py](toolkit/tests/test_scan.py) 的 `manifest()`。
 4. 預設掃描不呼叫模型。控制區若選用 `--model gemini-flash`，須有核准的資料分類與供應商、可用預算及測試憑證（`GEMINI_API_KEY`）。隨附的 Gemini 登錄項目沒有快取的能力驗證，所以執行會先送出一個不含受測內容的最小探測請求，帳號、模型與結構化輸出三項都成立才派送審查任務。加上 `--capability-record 控制區內的檔案` 時，探測成功的結果會存入該檔案（不含憑證），同一模型與同一憑證在 24 小時內的下一次執行不再探測；不加這個參數則每次執行都探測。探測對供應商回應碼的判讀尚未對真實端點驗證。初始化範本的供應商允許清單預設為空，不加入供應商就不會送出任何請求。
 
 準備好控制區輸入後執行：

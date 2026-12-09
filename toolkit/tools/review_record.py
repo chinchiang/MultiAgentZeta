@@ -16,7 +16,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 
-if __name__ == '__main__':
+def cli_main():
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))
     from toolkit import github, review
@@ -24,3 +24,7 @@ if __name__ == '__main__':
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(encoding='utf-8')
     sys.exit(review.main(sys.argv[1:], os.environ, github.GitHub, sys.stdout, sys.stderr))
+
+
+if __name__ == '__main__':
+    cli_main()

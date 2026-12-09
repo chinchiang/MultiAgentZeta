@@ -364,3 +364,11 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
     print(f'markdown: {directory / REPORT_MARKDOWN}', file=out)
     print(f'seal: {directory / SEAL}', file=out)
     return EXIT_REPORT
+
+
+def cli_main():
+    import sys
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8')
+    sys.exit(main(sys.argv[1:], sys.stdout, sys.stderr))

@@ -152,5 +152,12 @@ def main(argv=None):
     return 0
 
 
-if __name__ == '__main__':
+def cli_main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8')
     sys.exit(main())
+
+
+if __name__ == '__main__':
+    cli_main()

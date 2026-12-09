@@ -1,0 +1,119 @@
+"""Tests for toolkit/tools/confirmation_list.py CLI and pyproject.toml entry points."""
+import importlib
+import io
+import json
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+import toolkit
+from toolkit.tools import confirmation_list, init_manifest
+
+REPO = Path(__file__).resolve().parents[2]
+SAMPLE = REPO / 'samples' / 'object-authz' / 'vulnerable'
+
+
+class ConfirmationListCliTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name)
+        self.ctrl = self.root / 'control'
+        init_manifest.scaffold(SAMPLE, self.ctrl, sample_id='object-authz/vulnerable')
+
+    def run_cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        code = confirmation_list.main(list(argv), out=out, err=err)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_generate_creates_pending_list_and_refuses_overwrite(self):
+        code, out, err = self.run_cli('generate', '--control-dir', str(self.ctrl))
+        self.assertEqual(code, 0, err)
+        self.assertIn('generated:', out)
+        lpath = self.ctrl / 'confirmation-list.json'
+        self.assertTrue(lpath.is_file())
+        doc = json.loads(lpath.read_text(encoding='utf-8'))
+        self.assertTrue(doc['items'])
+        self.assertTrue(all(i['status'] == 'pending' for i in doc['items']))
+        manifest = json.loads((self.ctrl / 'manifest.json').read_text(encoding='utf-8'))
+        self.assertRegex(manifest['confirmation_list']['digest'], r'^sha256:[0-9a-f]{64}$')
+
+        # Second generate must refuse so existing reviews cannot be wiped
+        code2, _, err2 = self.run_cli('generate', '--control-dir', str(self.ctrl))
+        self.assertEqual(code2, 2)
+        self.assertIn('already exists', err2)
+
+    def test_reference_status_and_update_preserve_human_reviews(self):
+        self.assertEqual(self.run_cli('generate', '--control-dir', str(self.ctrl))[0], 0)
+        lpath = self.ctrl / 'confirmation-list.json'
+        doc = json.loads(lpath.read_text(encoding='utf-8'))
+        # Simulate application owner accepting the first item
+        doc['items'][0]['status'] = 'accepted'
+        doc['items'][0]['review']['by'] = 'app-owner'
+        doc['items'][0]['review']['at'] = '2026-12-09T00:00:00Z'
+        accepted_id = doc['items'][0]['item_id']
+        lpath.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+        # Status before reference notices digest mismatch
+        code, out, err = self.run_cli('status', '--control-dir', str(self.ctrl))
+        self.assertEqual(code, 0, err)
+        self.assertFalse(json.loads(out)['manifest_digest_matches'])
+
+        # Reference records the new digest
+        code, out, err = self.run_cli('reference', '--control-dir', str(self.ctrl))
+        self.assertEqual(code, 0, err)
+        self.assertIn('confirmation_list:', out)
+        code, out, err = self.run_cli('status', '--control-dir', str(self.ctrl))
+        self.assertEqual(code, 0, err)
+        info = json.loads(out)
+        self.assertTrue(info['manifest_digest_matches'])
+        self.assertEqual(info['summary']['S2']['accepted'], 1)
+
+        # Adding a new resource to manifest scope and running update keeps the accepted item and adds pending ones
+        mpath = self.ctrl / 'manifest.json'
+        manifest = json.loads(mpath.read_text(encoding='utf-8'))
+        manifest['scope']['resources'].append({'name': 'invoices', 'impact': ['payment']})
+        mpath.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        code, out, err = self.run_cli('update', '--control-dir', str(self.ctrl))
+        self.assertEqual(code, 0, err)
+        updated = json.loads(lpath.read_text(encoding='utf-8'))
+        self.assertEqual(updated['list_version'], 2)
+        by_id = {i['item_id']: i for i in updated['items']}
+        self.assertEqual(by_id[accepted_id]['status'], 'accepted')
+        self.assertTrue(any(i['resource'] == 'invoices' and i['status'] == 'pending' for i in updated['items']))
+
+    def test_refuses_confirmation_list_inside_project_source_and_invalid_list(self):
+        mpath = self.ctrl / 'manifest.json'
+        manifest = json.loads(mpath.read_text(encoding='utf-8'))
+        manifest['confirmation_list'] = {'path': str(SAMPLE / 'confirmation-list.json')}
+        mpath.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        code, _, err = self.run_cli('generate', '--control-dir', str(self.ctrl))
+        self.assertEqual(code, 2)
+        self.assertIn('inside the sample source', err)
+
+        # Restore control-zone path and write malformed JSON
+        lpath = self.ctrl / 'confirmation-list.json'
+        manifest['confirmation_list'] = {'path': str(lpath)}
+        mpath.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        lpath.write_text('{"schema_version": "1", "items": "bad"}\n', encoding='utf-8')
+        code, _, err = self.run_cli('reference', '--control-dir', str(self.ctrl))
+        self.assertEqual(code, 2)
+        self.assertIn('not a valid confirmation list', err)
+
+
+class PyprojectPackagingTests(unittest.TestCase):
+    def test_pyproject_version_and_cli_entry_points_resolve(self):
+        data = tomllib.loads((REPO / 'pyproject.toml').read_text(encoding='utf-8'))
+        self.assertEqual(data['project']['version'], toolkit.__version__)
+        scripts = data['project']['scripts']
+        self.assertEqual(set(scripts), {'maz-scan', 'maz-init', 'maz-confirmation', 'maz-acceptance', 'maz-review'})
+        for name, target in scripts.items():
+            with self.subTest(script=name):
+                mod_name, _, attr = target.partition(':')
+                mod = importlib.import_module(mod_name)
+                self.assertTrue(callable(getattr(mod, attr, None)), f'{target} is not callable')
+
+
+if __name__ == '__main__':
+    unittest.main()
