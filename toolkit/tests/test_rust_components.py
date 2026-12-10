@@ -101,6 +101,19 @@ class RustSecretsParityTests(unittest.TestCase):
                                  for _ in range(rng.randrange(1, 40))))
         self.assert_same(texts)
 
+    def test_a_megabyte_of_the_shapes_that_were_slow_is_scanned_alike_within_the_time_limit(self):
+        # TK-SEC-002 and #142, #171: the shapes on which a scanner looked at the same stretch again for every start
+        import time
+        from toolkit.tests.test_secrets import SLOW_SHAPES
+        for name, unit in SLOW_SHAPES.items():
+            text = (unit * (1_000_000 // len(unit) + 1))[:1_000_000]
+            with self.subTest(name):
+                began = time.monotonic()
+                hits = self.rs.scan(text)
+                self.assertLess(time.monotonic() - began, secrets_scan.TIME_LIMIT)
+                self.assertEqual([(h['type'], h['line'], h['fingerprint']) for h in hits],
+                                 [(h['type'], h['line'], h['fingerprint']) for h in self.py.scan(text)])
+
     def test_the_inputs_v1_missed_are_masked_alike(self):
         # #109 and the review of 2026-12-07: what the Python scanner masks and maz-secrets v1 did not
         self.assert_same(['\u017fecret_x: \'abcdefghijklmn\'', '_postgres://user:hunter2pass@db\'', 'sk-proj-' + 'a' * 16,
