@@ -2,8 +2,8 @@
 //! Secret scanner and masker (TK-SEC-001..005, ADR-0003).
 //!
 //! Zero external crates, zero `unsafe`, no backtracking regular expressions. The scan was quadratic in the
-//! number of hits and of unfinished private-key headers (measured, ADR-0003 revisions v1.4.96 and v1.4.103);
-//! the three causes are gone and the measured time now grows with the size of the input. That is a
+//! number of hits and of unfinished private-key headers (measured, ADR-0003 revisions v1.4.96 and v1.4.103),
+//! and in unquoted assignments that run into each other (#171); the four causes are gone and the measured time now grows with the size of the input. That is a
 //! measurement on the shapes tried, not a proof for every input; the caller's timeout still bounds a scan.
 //! Protocol (stdin -> stdout, single JSON object):
 //!   Input:  {"op": "scan" | "mask", "salt_hex": "<hex>", "text": "<string>", "int_max_str_digits": <n>}
@@ -429,10 +429,14 @@ fn assigned_secrets(t: &[char]) -> Vec<Found> {
 }
 
 /// `(?i)_B[A-Z0-9_]*(?:SECRET|…)[A-Z0-9_]*[ \t]*=[ \t]*([^\s"'<>()\[\]{}$,;#]{12,})(?=[ \t]*(?:#|\r|\n|$))`, group 1.
+/// The value class holds '=' and every name character, so in "SECRET=SECRET=…SECRET= x" every name would read the
+/// same value to the same end again (#171). Read from anywhere in a stretch, a value ends at the same place, and
+/// what follows that end decides alone whether the line ends there: the last stretch read is kept.
 fn assigned_secrets_unquoted(t: &[char]) -> Vec<Found> {
     let words: Vec<Vec<char>> = KEYWORDS.iter().map(|w| w.chars().collect()).collect();
     let mut out = Vec::new();
     let mut at = 0;
+    let mut last: Option<(usize, usize, bool)> = None; // where the last stretch was read from, its end, the line test
     loop {
         let Some(s) = (at..t.len()).find(|&i| ci_word(t[i]) && (i == 0 || !ci_word(t[i - 1]))) else { break };
         let e = run(t, s, ci_word);
@@ -442,14 +446,21 @@ fn assigned_secrets_unquoted(t: &[char]) -> Vec<Found> {
             let j = run(t, e, |c| matches!(c, ' ' | '\t'));
             if j < t.len() && t[j] == '=' {
                 let v0 = run(t, j + 1, |c| matches!(c, ' ' | '\t'));
-                let v1 = run(t, v0, |c| {
-                    !(py_space(c) || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}' | '$' | ',' | ';' | '#'))
-                });
-                if v1 - v0 >= 12 {
-                    let k = run(t, v1, |c| matches!(c, ' ' | '\t'));
-                    if k == t.len() || matches!(t[k], '#' | '\r' | '\n') {
-                        matched = Some((v0, v1, s, v1));
+                let (v1, ends_line) = match last {
+                    Some((first, end, ends_line)) if first <= v0 && v0 <= end => (end, ends_line),
+                    _ => {
+                        let v1 = run(t, v0, |c| {
+                            !(py_space(c)
+                                || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}' | '$' | ',' | ';' | '#'))
+                        });
+                        let k = run(t, v1, |c| matches!(c, ' ' | '\t'));
+                        let ends_line = k == t.len() || matches!(t[k], '#' | '\r' | '\n');
+                        last = Some((v0, v1, ends_line));
+                        (v1, ends_line)
                     }
+                };
+                if v1 - v0 >= 12 && ends_line {
+                    matched = Some((v0, v1, s, v1));
                 }
             }
         }
@@ -1321,6 +1332,15 @@ mod tests {
         let one = "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----";
         let text = format!("{one}\n-----BEGIN RSA PRIVATE KEY-----\n-----BEGIN x\n");
         assert_eq!(kinds(&text), vec![("private_key", one.to_string())]);
+    }
+
+    #[test]
+    fn unquoted_assignments_that_run_into_each_other_are_read_once() {
+        // #171: every name reads the same value; it does not end the line, so nothing is found
+        assert!(kinds(&("SECRET=".repeat(20000) + " x")).is_empty());
+        // and where it does, the first name holds it all
+        let text = "SECRET=".repeat(3) + "abcdefghijklmnop";
+        assert_eq!(kinds(&text), vec![("assigned_secret_unquoted", "SECRET=SECRET=abcdefghijklmnop".to_string())]);
     }
 
     #[test]

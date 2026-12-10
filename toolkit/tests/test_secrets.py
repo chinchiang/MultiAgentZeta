@@ -664,13 +664,14 @@ FRAGMENTS = (
     '<SECRET:jwt:fp=0123456789abcdef>', 'AIza' + 'B' * 35, 'AKIAABCDEFGHIJKLMNOP',
     'API_KEY = "abcdefghijklmnop1234"', "ſecret_x: 'abcdefghijklmn'", 'db_PASSWORD="short"', 'K_API_KEY="',
     'PRİVATE_KEY=', 'token.ACCESS_TOKEN = "abcdefghijklmnop"',
+    '#', '\r\n', 'SECRET=', 'PASSWORD=  ', '.API_KEY =', '=\t', 'abcdefghijkl', ' # note\n',
     '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----',
 )
 
 
 class TheFindersMatchThePatterns(unittest.TestCase):
-    """〈定義：機密掃描與遮罩〉 掃描失敗 (TK-SEC-002): the finders of private_key, jwt, connection_password and assigned_secret,
-    the overlap check and the line count give what RULES' patterns give, hit for hit."""
+    """〈定義：機密掃描與遮罩〉 掃描失敗 (TK-SEC-002): the finders of private_key, jwt, connection_password, assigned_secret
+    and assigned_secret_unquoted, the overlap check and the line count give what RULES' patterns give, hit for hit."""
 
     def test_on_text_put_together_from_the_pieces_of_the_rules(self):
         import random
@@ -678,6 +679,16 @@ class TheFindersMatchThePatterns(unittest.TestCase):
             rng = random.Random(seed)
             text = ''.join(rng.choice(FRAGMENTS) for _ in range(rng.randrange(1, 120)))
             with self.subTest(seed=seed):
+                self.assertEqual(SCANNER.scan(text), by_the_patterns(SCANNER, text))
+
+    def test_on_unquoted_values_that_hold_further_names(self):
+        # #171: a value read once is kept for the names inside it; the names at its edges read their own
+        for text in ('SECRET=a=PASSWORD=   longvalue12345', 'SECRET=a.PASSWORD=   longvalue12345 x',
+                     'x.API_KEY =value123456789\n', 'SECRET=SECRET=abcdefghijkl # note', 'SECRET=abcdefghijkl\r\n',
+                     'SECRET=abcdefghijk\n', 'SECRET=' * 5 + ' x', 'SECRET=' * 5 + 'abcdefghijkl',
+                     'SECRET=abc=\tPASSWORD=abcdefghijklmnop', 'API_KEY=SECRET= abcdefghijklmnop',
+                     'SECRET=abcdefghijklmnop PASSWORD=abcdefghijklmnop', 'SECRET=' * 3 + '\t# c\nPASSWORD=abcdefghijklm'):
+            with self.subTest(text=text):
                 self.assertEqual(SCANNER.scan(text), by_the_patterns(SCANNER, text))
 
     def test_on_the_shapes_that_were_slow_cut_short(self):
@@ -698,6 +709,7 @@ SLOW_SHAPES = {
     'supabase secrets': 'k = sb_secret_ABCDEFGHIJKLMNOPQRST\n', 'access keys': 'AKIAABCDEFGHIJKLMNOP ',
     'connection strings': 'postgres://user:hunter2pass@db.example/x\n',
     'assigned secrets': 'API_KEY = "abcdefghijklmnop1234"\n',
+    'unquoted assignments that run into each other': 'SECRET=' * 4000 + ' x\n',  # #171
 }
 
 

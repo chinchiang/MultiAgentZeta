@@ -57,9 +57,9 @@ RULES = (
         r'(?i)' + _B + r'[A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|SERVICE_ROLE_KEY)[A-Z0-9_]*'
         r'''[ \t]*=[ \t]*([^\s"'<>()\[\]{}$,;#]{12,})(?=[ \t]*(?:#|\r|\n|$))'''), 1),
 )
-# 〈定義：機密掃描與遮罩〉 掃描失敗 (TK-SEC-002): RULES define what each rule finds; four of them are not searched with their pattern.
-# Matched from every position of a text, the patterns of private_key, jwt, connection_password and
-# assigned_secret look again at the same stretch for every place a match could start, so some texts took a time
+# 〈定義：機密掃描與遮罩〉 掃描失敗 (TK-SEC-002): RULES define what each rule finds; five of them are not searched with their pattern.
+# Matched from every position of a text, the patterns of private_key, jwt, connection_password, assigned_secret
+# and assigned_secret_unquoted look again at the same stretch for every place a match could start, so some texts took a time
 # that grows with the square of their length: 40 KB of "a." took 5 seconds, and past 10 the scan failed
 # (TK-SEC-002). The finders below give exactly what pattern.finditer gives and look at each stretch once. Each
 # part of these patterns is decided once its start is fixed (every repeated class is followed by a character the
@@ -74,7 +74,11 @@ _CREDENTIALS = re.compile(r'://[^\s:/@\'"]+:([^\s@/\'"]{4,})@')
 _NAME = re.compile(r'(?i)' + _B + r'[A-Z0-9_]+')  # a whole name: _B allows no start inside one
 _KEYWORD = re.compile(r'(?i)SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|SERVICE_ROLE_KEY')
 _ASSIGNED = re.compile(r'''\s*[:=]\s*["']([^"'\s<>]{12,})["']''')
-_ASSIGNED_UNQUOTED = re.compile(r'''[ \t]*=[ \t]*([^\s"'<>()\[\]{}$,;#]{12,})(?=[ \t]*(?:#|\r|\n|$))''')
+# assigned_secret_unquoted in three parts. Its value class holds '=' and every name character, so in
+# "SECRET=SECRET=…SECRET= x" each name reads the same value to the same end again (#171).
+_EQUALS = re.compile(r'[ \t]*=[ \t]*')
+_UNQUOTED_VALUE = re.compile(r'''[^\s"'<>()\[\]{}$,;#]*''')
+_LINE_END = re.compile(r'[ \t]*(?:#|\r|\n|$)')
 
 
 def _private_keys(text):
@@ -136,15 +140,23 @@ def _assigned_secrets(text):
 
 def _assigned_secrets_unquoted(text):
     """(start, end, match) of the value of RULES assigned_secret_unquoted: a whole name holding one of its words,
-    followed by '=' and an unquoted .env-style value to the end of the line or a '#' comment."""
+    followed by '=' and an unquoted .env-style value to the end of the line or a '#' comment. A value is a stretch
+    of value characters: read from anywhere in it, it ends at the same place, and what follows that end decides
+    alone whether the line ends there. The last stretch read is kept, so each is read once."""
     at = 0
+    first, end, ends_line = -1, -1, False  # the last stretch read: where it was read from, its end, and the test
     while (name := _NAME.search(text, at)) is not None:
-        value = _KEYWORD.search(text, name.start(), name.end()) and _ASSIGNED_UNQUOTED.match(text, name.end())
-        if value:
-            yield value.start(1), value.end(1), text[name.start():value.end()]
-            at = value.end()
-        else:
-            at = name.end()
+        equals = _KEYWORD.search(text, name.start(), name.end()) and _EQUALS.match(text, name.end())
+        if equals:
+            start = equals.end()
+            if not first <= start <= end:
+                first, end = start, _UNQUOTED_VALUE.match(text, start).end()
+                ends_line = _LINE_END.match(text, end) is not None
+            if end - start >= 12 and ends_line:
+                yield start, end, text[name.start():end]
+                at = end
+                continue
+        at = name.end()
 
 
 _FINDERS = {'private_key': _private_keys, 'jwt': _jwts, 'connection_password': _connection_passwords,
