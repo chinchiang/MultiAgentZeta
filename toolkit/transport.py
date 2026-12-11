@@ -149,17 +149,30 @@ def exchange(request, timeout, *handlers):
     finally:
         deadline.cancel()
 
-# 〈定義：E1 隔離〉 子程序的環境變數 (TK-IDN-005, #112): a variable whose name says it holds a credential is not passed
-# to a child process. The stack's CLI substitutes env(NAME) in the project's own config.toml, so whatever the
-# toolkit holds could otherwise be pulled into the stack.
-# A name says nothing of what a value holds: DATABASE_URL carries a password in its URL, so a variable is also left
+# 〈定義：E1 隔離〉 子程序的環境變數 (TK-IDN-005, #112, #181): a child process gets the variables it is known to need
+# and no other. The stack's CLI substitutes env(NAME) in the project's own config.toml, so whatever the toolkit
+# holds could otherwise be pulled into the stack, and a list of what looks like a credential always misses some
+# (DB_PASS, MYSQL_PWD, PGPASS). What is passed: what a program needs to run at all, the Docker client's settings,
+# proxies and certificate files, and the SSH agent socket a DOCKER_HOST of ssh:// uses.
+CHILD_ENV_NAMES = frozenset((
+    'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LANGUAGE', 'TZ', 'TMPDIR', 'TMP', 'TEMP', 'TERM',
+    'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME',
+    'DOCKER_HOST', 'DOCKER_CONFIG', 'DOCKER_CONTEXT', 'DOCKER_CERT_PATH', 'DOCKER_TLS_VERIFY', 'DOCKER_API_VERSION',
+    'DOCKER_DEFAULT_PLATFORM', 'SSH_AUTH_SOCK',
+    'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
+    'SSL_CERT_FILE', 'SSL_CERT_DIR'))
+CHILD_ENV_PREFIXES = ('LC_',)  # the locale categories
+# The operator names here, separated by commas or spaces, the further variables the children are to get. Such a
+# name is still held to what a credential looks like, by name and by value.
+CHILD_ENV_DECLARED = 'MAZ_CHILD_ENV'
+# A name says nothing of what a value holds: a proxy URL can carry a password, so a listed variable is still left
 # out when its value is a URL with a password in it, or holds a secret the built-in scanner finds.
-CREDENTIAL_NAME_PARTS = ('KEY', 'TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'AUTH', 'DSN')
+CREDENTIAL_NAME_PARTS = ('KEY', 'TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'AUTH', 'DSN', 'PASS', 'PWD')
 _URL_PASSWORD = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*://[^/?#@\s]*:[^/?#@\s]*@')
 
 
-def _holds_credential(name, value):
-    if any(part in name.upper() for part in CREDENTIAL_NAME_PARTS) or _URL_PASSWORD.search(value):
+def _value_holds_credential(value):
+    if _URL_PASSWORD.search(value):
         return True
     from toolkit import secrets_scan  # not at the top: the scanner is not what every user of this module needs
     try:
@@ -168,11 +181,20 @@ def _holds_credential(name, value):
         return True
 
 
+def _passed_to_children(name, declared):
+    if name in CHILD_ENV_NAMES or name.startswith(CHILD_ENV_PREFIXES):
+        return True
+    return name in declared and not any(part in name.upper() for part in CREDENTIAL_NAME_PARTS)
+
+
 def child_env(passed=None):
-    """The environment of a child process: this process's, without any variable that holds a credential, by its
-    name (CREDENTIAL_NAME_PARTS) or by its value (a URL with a password, a secret the scanner finds), plus passed
-    (name -> value), which the caller hands over on purpose."""
-    kept = {k: v for k, v in os.environ.items() if not _holds_credential(k, v)}
+    """The environment of a child process: of this process's variables, those in CHILD_ENV_NAMES, the locale
+    categories and those the operator declared in MAZ_CHILD_ENV, each only if its value holds no credential (a
+    URL with a password, a secret the scanner finds) and, for a declared one, its name does not say it holds one;
+    plus passed (name -> value), which the caller hands over on purpose."""
+    declared = set(re.split(r'[,\s]+', os.environ.get(CHILD_ENV_DECLARED, '')))
+    kept = {k: v for k, v in os.environ.items()
+            if _passed_to_children(k, declared) and not _value_holds_credential(v)}
     return {**kept, **(passed or {})}
 
 
