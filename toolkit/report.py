@@ -39,6 +39,36 @@ def _records(doc):
 STAGES = ('preflight', 'static_analysis', 'model_review', 'threat_planning', 'dynamic_execution', 'judgement_report')
 
 
+def _record_identity_problems(doc):
+    """〈定義：測試結果〉 (#174): an id names one execution record and one piece of evidence, and a judged record's
+    result is what its checks come to: a case passes with every check met and fails with one unmet
+    (scan_templates). This notices a result that was only relabelled; it does not notice one changed together
+    with its checks and the digests of its evidence."""
+    problems, records, evidence = [], {}, {}
+    for i, r in enumerate(_list(doc, 'execution_records')):
+        if not isinstance(r, dict):
+            continue
+        rid = r.get('id')
+        if isinstance(rid, str):
+            if rid in records:
+                problems.append(f'execution_records/{i}: id {rid!r} is also the id of execution_records/{records[rid]}')
+            records.setdefault(rid, i)
+        for ev in _list(r, 'evidence'):
+            eid = ev.get('id') if isinstance(ev, dict) else None
+            if isinstance(eid, str):
+                if eid in evidence:
+                    problems.append(f'execution_records/{i}: evidence id {eid!r} is also used in '
+                                    f'execution_records/{evidence[eid]}')
+                evidence.setdefault(eid, i)
+        checks, result = r.get('checks'), r.get('result')
+        if result in ('passed', 'failed') and isinstance(checks, dict) and checks:
+            met = all(v is True for v in checks.values())
+            if met != (result == 'passed'):
+                problems.append(f'execution_records/{i}: result {result!r} is not what its checks come to '
+                                f'({"every check is met" if met else "a check is unmet"})')
+    return problems
+
+
 def _cross_record_problems(doc):
     problems = []
     listed = {s.get('stage') for s in _list(doc, 'stages') if isinstance(s, dict)}
@@ -51,6 +81,7 @@ def _cross_record_problems(doc):
                     problems.append(f'{label}: {field} {r[field]!r} differs from the report ({doc[field]!r}); '
                                     'every record belongs to this run and its tested commit')
     results = {r.get('id'): r.get('result') for r in _list(doc, 'execution_records') if isinstance(r, dict)}
+    problems += _record_identity_problems(doc)
     seen = {}
     for i, f in enumerate(_list(doc, 'findings')):
         if not isinstance(f, dict):

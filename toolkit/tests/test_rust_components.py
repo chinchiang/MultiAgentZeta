@@ -312,7 +312,7 @@ class WiredPipelineGovernanceTests(unittest.TestCase):
             'permissive': True, 'command': 'select', 'roles': ['authenticated'],
             'using': 'X' * 3000, 'with_check': None,
             'source': {'file': 'supabase/migrations/20261031000002_document_policies.sql', 'line': 1},
-            'method': 'sql-rls-v3', 'supported_version': 'postgresql-17',
+            'method': 'sql-rls-v4', 'supported_version': 'postgresql-17',
         })
         adapter = adapters.Replay({DOCUMENTS: blocks(output())})
         items = model_review.applicable(model_review.bundle(adapter)['checklist'], {'kind': 'database'})
@@ -355,7 +355,7 @@ class WiredPipelineGovernanceTests(unittest.TestCase):
                 'permissive': True, 'command': 'select', 'roles': ['authenticated'],
                 'using': 'Y' * 800, 'with_check': None,
                 'source': {'file': 'supabase/migrations/20261031000002_document_policies.sql', 'line': 1},
-                'method': 'sql-rls-v3', 'supported_version': 'postgresql-17',
+                'method': 'sql-rls-v4', 'supported_version': 'postgresql-17',
             })
         from toolkit.tests.test_model_review_path import CANDIDATE
         adapter = adapters.Replay({DOCUMENTS: blocks(output([CANDIDATE]))})

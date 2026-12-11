@@ -999,10 +999,10 @@ class TheCoverageComesFromTheInventory(unittest.TestCase):
     def test_a_complete_inventory_claims_the_whole_scope_and_names_its_rule(self):
         m, world = passing_read()
         cov = run(m, world)[0]['coverage']
-        self.assertEqual(cov['inventory'], {'rule': 'sql-rls-v3', 'supported_version': 'postgresql-17',
+        self.assertEqual(cov['inventory'], {'rule': 'sql-rls-v4', 'supported_version': 'postgresql-17',
                                             'loaded': ['supabase-rls'], 'completeness': 'complete', 'unresolved': []})
         self.assertEqual(cov['claim'], 'whole_scope')
-        self.assertIn('sql-rls-v3', cov['inventory_source'])
+        self.assertIn('sql-rls-v4', cov['inventory_source'])
 
     def test_the_rates_of_one_passed_case(self):
         m, world = passing_read()

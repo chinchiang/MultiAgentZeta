@@ -59,8 +59,9 @@ def groups(record):
     return {g['group']: g for g in record['groups']}
 
 
-# What the supply-chain group reports of the repository as it is, written here by hand: nothing is missing.
-KNOWN_GAPS = []
+# What the supply-chain group reports of the repository as it is, written here by hand: rule sql-rls-v4 (#173) has
+# no change record yet, since a record cites a CI run that tested it.
+KNOWN_GAPS = [{'component': 'sql-rls-v4', 'kind': 'rule', 'missing': ['change_record']}]
 # What that comes to: the group, and the exit status of the acceptance of the repository's own set
 SUPPLY_CHAIN, EXIT = ('not_passed', 1) if KNOWN_GAPS else ('passed', 0)
 
@@ -268,8 +269,8 @@ class PinnedComponents(unittest.TestCase):
         self.assertEqual(found['rpds-py']['digest'], 'sha256:bbb, sha256:ccc')
         self.assertEqual(found['actions/checkout'], {'component': 'actions/checkout', 'kind': 'ci_action', 'version': 'v4.4.0',
                                                      'source': 'github.com/actions/checkout', 'digest': 'git:' + '1' * 40})
-        self.assertEqual((found[self.TEMPLATE['policy_template_id']]['kind'], found['sql-rls-v3']['kind']), ('rule', 'rule'))
-        self.assertRegex(found['sql-rls-v3']['digest'], r'^sha256:[0-9a-f]{64}$')
+        self.assertEqual((found[self.TEMPLATE['policy_template_id']]['kind'], found['sql-rls-v4']['kind']), ('rule', 'rule'))
+        self.assertRegex(found['sql-rls-v4']['digest'], r'^sha256:[0-9a-f]{64}$')
 
     def test_an_action_is_listed_however_yaml_writes_its_key(self):
         pinned = '1' * 40
@@ -369,6 +370,20 @@ class PinnedComponents(unittest.TestCase):
 
     def test_no_component_at_all_does_not_pass(self):
         self.assertEqual(self.group([], CHANGES)['result'], 'not_passed')
+
+    def test_a_workflow_is_listed_whichever_way_its_file_is_named(self):
+        # #175: the documents check reads .yml and .yaml; an action of a .yaml workflow is a component too
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            flows = Path(d) / '.github' / 'workflows'
+            flows.mkdir(parents=True)
+            (flows / 'a.yml').write_text('    - uses: actions/one@' + '1' * 40 + '\n', encoding='utf-8')
+            (flows / 'b.yaml').write_text('    - uses: actions/two@' + '2' * 40 + '\n', encoding='utf-8')
+            (flows / 'notes.txt').write_text('    - uses: actions/three@' + '3' * 40 + '\n', encoding='utf-8')
+            with mock.patch.object(acceptance, 'REPO', Path(d)):
+                found, _, _ = acceptance.repository_components()
+        actions = sorted(c['component'] for c in found if c['kind'] == 'ci_action')
+        self.assertEqual(actions, ['actions/one', 'actions/two'])
 
     def test_the_repository_pins_everything_and_its_gaps_are_the_known_ones(self):
         found, changes, kinds = acceptance.repository_components()

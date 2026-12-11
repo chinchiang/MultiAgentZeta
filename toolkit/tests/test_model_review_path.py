@@ -509,7 +509,7 @@ class PoliciesOfTheSameName(unittest.TestCase):
         inv['facts'] = [f for f in inv['facts'] if not (f['kind'] == 'policy' and f['table'] == 'public.documents')] + [
             {'kind': 'policy', 'name': name, 'table': 'public.documents', 'permissive': True, 'command': 'select',
              'roles': ['authenticated'], 'using': str(n) * size, 'with_check': None, 'source': src,
-             'method': 'sql-rls-v3', 'supported_version': 'postgresql-17'} for n, (name, size) in enumerate(policies)]
+             'method': 'sql-rls-v4', 'supported_version': 'postgresql-17'} for n, (name, size) in enumerate(policies)]
         inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
         adapter = adapters.Replay({DOCUMENTS: blocks(output())})
         task = model_review.review_tasks(inv)[0]
@@ -612,7 +612,7 @@ class TheRunsTimeLimitHoldsForTheReview(unittest.TestCase):
             item['policies'] = [{'kind': 'policy', 'name': f'p{n}', 'table': 'public.documents', 'permissive': True,
                                  'command': 'select', 'roles': ['authenticated'], 'using': str(n) * 800, 'with_check': None,
                                  'source': {'file': 'supabase/migrations/20261031000002_document_policies.sql', 'line': 1},
-                                 'method': 'sql-rls-v3', 'supported_version': 'postgresql-17'} for n in range(3)]
+                                 'method': 'sql-rls-v4', 'supported_version': 'postgresql-17'} for n in range(3)]
         inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
         clock = [0.0]
         adapter = self.Slow({DOCUMENTS: blocks(output())}, clock, takes=50.0)

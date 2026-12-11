@@ -376,7 +376,8 @@ REPO = Path(__file__).resolve().parents[1]
 def repository_components():
     """components() of this checkout, the record of their changes, and kind_pins() of them."""
     matrix = e1.load_matrix()
-    workflows = {p.name: p.read_text(encoding='utf-8') for p in sorted((REPO / '.github' / 'workflows').glob('*.yml'))}
+    workflows = {p.name: p.read_text(encoding='utf-8') for p in sorted((REPO / '.github' / 'workflows').iterdir())
+                 if p.suffix in ('.yml', '.yaml')}
     lock = (Path(__file__).with_name('requirements.lock')).read_text(encoding='utf-8')
     found = components(matrix, lock, workflows, policy.load_template())
     return found, matrix.get('changes'), kind_pins(found, lock)

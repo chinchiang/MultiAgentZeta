@@ -72,7 +72,8 @@ def _manifest(root, component):
 def toolchain_entries(root):
     """{path: sha256} of the files COMPONENTS installed under the toolchain directory root, without rustup's
     bookkeeping. A manifest lists `file:<path>` and `dir:<path>`; a directory stands for every file under it.
-    Raises Unreadable, saying what, when a manifest, a line of it or a file cannot be read."""
+    Raises Unreadable, saying what, when a manifest, a line of it or a file cannot be read, and when the
+    directory holds a file or a symbolic link that no manifest lists."""
     entries = {}
     for component in COMPONENTS:
         manifest = _manifest(root, component)
@@ -98,6 +99,12 @@ def toolchain_entries(root):
                     raise Unreadable(f'{path}, listed in {manifest.name}, cannot be read: {e.strerror or e}') from None
     if not entries:
         raise Unreadable(f'the manifests in {root / "lib" / "rustlib"} list no file')
+    # #175: a file no component installed is in no manifest and so in no digest, yet the compiler may load it
+    extra = sorted(rel for rel in (p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_symlink() or p.is_file())
+                   if rel not in entries and not BOOKKEEPING.fullmatch(rel))
+    if extra:
+        more = f' and {len(extra) - 5} more' if len(extra) > 5 else ''
+        raise Unreadable(f'{root} holds files that no component installed: {", ".join(extra[:5])}{more}')
     return entries
 
 

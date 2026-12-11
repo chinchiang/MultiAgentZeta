@@ -6,9 +6,10 @@ result, sorted by file and line. `files` maps a project-relative path to the fil
 import re
 from pathlib import Path
 
-RULE = 'sql-rls-v3'  # the extraction rule and its version (〈定義：擷取結果〉); v2: PostgreSQL's character classes;
+RULE = 'sql-rls-v4'  # the extraction rule and its version (〈定義：擷取結果〉); v2: PostgreSQL's character classes;
 # v3: a create table or create schema it cannot read, and a statement naming standard_conforming_strings, are
-# unresolved instead of passed over (#169)
+# unresolved instead of passed over (#169); v4: so are a table name with more after it than the rule reads
+# (U&"…", a database before the schema) and a name longer than PostgreSQL keeps (#173)
 SUPPORTED_VERSION = 'postgresql-17'  # the PostgreSQL major version the rule is written for; the support matrix's database image
 MIGRATIONS = re.compile(r'(?:^|/)supabase/migrations/[^/]+\.sql$')
 
@@ -177,14 +178,74 @@ def _split_top_commas(text, masked):
 
 _COMMA = _re(',')
 _ROLE = _re(rf'{_IDENT}$')
-_POLICY_TAIL = _re(
-    rf'\s*(?:as\s+(permissive|restrictive){_END}\s*)?'
-    rf'(?:for\s+(all|select|insert|update|delete){_END}\s*)?'
-    r'(?:to\s+(.+?)\s*)?'
-    r'(?:using\s*(\(\s*\))\s*)?'
-    r'(?:with\s+check\s*(\(\s*\))\s*)?$',
-    re.I | re.S,
-)
+# The clauses after the table of a create policy statement, over its masked text:
+#   \s*(?:as\s+(permissive|restrictive)_END\s*)?(?:for\s+(all|select|insert|update|delete)_END\s*)?
+#   (?:to\s+(.+?)\s*)?(?:using\s*(\(\s*\))\s*)?(?:with\s+check\s*(\(\s*\))\s*)?$
+# as one pattern it tried every end of the roles and read the whitespace after each again: "to a", a long run of
+# spaces and a character that fits nothing took a time that grows with the square of the run (#173). The start is
+# still read by a pattern; the roles end where the clauses that close the statement begin, and those are read
+# from its end, each character once. What is found is what the pattern found (test_extract compares them).
+_POLICY_HEAD = _re(rf'\s*(?:as\s+(permissive|restrictive){_END}\s*)?'
+                   rf'(?:for\s+(all|select|insert|update|delete){_END}\s*)?', re.I)
+_TO = _re(r'to\s+', re.I)
+
+
+def _before_space(masked, end, low):
+    while end > low and masked[end - 1] in SPACE:
+        end -= 1
+    return end
+
+
+def _condition_before(masked, end, low, words):
+    """(start of the clause, span of its parentheses) when `words`, a parenthesized condition and nothing else
+    end at `end`: `using ( )`, or `with check ( )` with any whitespace between the two words. None otherwise."""
+    if end - 1 < low or masked[end - 1] != ')':
+        return None
+    opened = _before_space(masked, end - 1, low) - 1
+    if opened < low or masked[opened] != '(':
+        return None
+    at = _before_space(masked, opened, low)
+    for n, word in enumerate(reversed(words)):
+        if n:  # whitespace between the words, at least one character
+            before = _before_space(masked, at, low)
+            if before == at:
+                return None
+            at = before
+        if at - len(word) < low or _ascii_lower(masked[at - len(word):at]) != word:
+            return None
+        at -= len(word)
+    return at, (opened, end)
+
+
+def _policy_tail(masked):
+    """(permissive or restrictive or None, command or None, span of the roles or None, span of the parentheses
+    of using or None, of with check or None) of the masked text after a policy's table; None when it is not the
+    clauses of a policy."""
+    head = _POLICY_HEAD.match(masked)
+    to = _TO.match(masked, head.end())
+    low = to.end() if to else head.end()
+    if to and low == len(masked) and low - to.start() > 3:
+        return head.group(1), head.group(2), (low - 1, low), None, None  # as the pattern: "to" and only whitespace
+    end = _before_space(masked, len(masked), low)
+    # the ends the statement can have, the longest first: using and with check, one of them, neither
+    endings = [(end, None, None)]
+    check = _condition_before(masked, end, low, ('with', 'check'))
+    if check:
+        before_check = _before_space(masked, check[0], low)
+        endings.insert(0, (before_check, None, check[1]))
+        using = _condition_before(masked, before_check, low, ('using',))
+        if using:
+            endings.insert(0, (_before_space(masked, using[0], low), using[1], check[1]))
+    else:
+        using = _condition_before(masked, end, low, ('using',))
+        if using:
+            endings.insert(0, (_before_space(masked, using[0], low), using[1], None))
+    for start, using_span, check_span in endings:
+        if to and start > low:  # the roles are never empty: the shortest text before the longest ending
+            return head.group(1), head.group(2), (low, start), using_span, check_span
+        if not to and start == low:
+            return head.group(1), head.group(2), None, using_span, check_span
+    return None
 
 
 def _policy(m, statement):
@@ -194,32 +255,39 @@ def _policy(m, statement):
     masked, balanced = _masked(rest)
     if not balanced:
         return None
-    clauses = _POLICY_TAIL.fullmatch(masked)
+    clauses = _policy_tail(masked)
     if not clauses:
         return None
-    if clauses.group(3) is not None:
-        raw_roles = [r.strip(SPACE) for r in _split_top_commas(rest[clauses.start(3):clauses.end(3)],
-                                                          masked[clauses.start(3):clauses.end(3)])]
+    kind, command, roles_span, using_span, check_span = clauses
+    if roles_span is not None:
+        raw_roles = [r.strip(SPACE) for r in _split_top_commas(rest[slice(*roles_span)], masked[slice(*roles_span)])]
         if not raw_roles or not all(_ROLE.fullmatch(r) for r in raw_roles):
             return None
         roles = [_unquote(r) for r in raw_roles]
     else:
         roles = ['public']
-    using = rest[clauses.start(4) + 1:clauses.end(4) - 1].strip(SPACE) if clauses.group(4) else None
-    with_check = rest[clauses.start(5) + 1:clauses.end(5) - 1].strip(SPACE) if clauses.group(5) else None
-    return {'kind': 'policy', 'name': _unquote_name(m.group(1)), 'table': _qualified(m.group(2)),
-            'permissive': (clauses.group(1) or 'permissive').lower() == 'permissive',
-            'command': (clauses.group(2) or 'all').lower(), 'roles': roles,
+    using = rest[using_span[0] + 1:using_span[1] - 1].strip(SPACE) if using_span else None
+    with_check = rest[check_span[0] + 1:check_span[1] - 1].strip(SPACE) if check_span else None
+    return {'kind': 'policy', 'name': _unquote(m.group(1)), 'table': _qualified(m.group(2)),
+            'permissive': (kind or 'permissive').lower() == 'permissive',
+            'command': (command or 'all').lower(), 'roles': roles,
             'using': using, 'with_check': with_check}
 
 
-def _unquote_name(ident):
-    """A policy name keeps its case: an unquoted name is folded to lower case by PostgreSQL (ASCII letters)."""
-    return ident[1:-1].replace('""', '"') if ident.startswith('"') else _ascii_lower(ident)
+NAME_BYTES = 63  # PostgreSQL keeps this many bytes of a name (NAMEDATALEN - 1) and drops the rest
+
+
+class _NameTooLong(Exception):
+    """A name PostgreSQL would cut short: two such names can be one table, and the rule does not say which."""
 
 
 def _unquote(ident):
-    return ident[1:-1].replace('""', '"') if ident.startswith('"') else _ascii_lower(ident)
+    """A name as PostgreSQL keeps it: a quoted one as written, an unquoted one folded to lower case in its ASCII
+    letters. Raises _NameTooLong for one longer than PostgreSQL keeps."""
+    name = ident[1:-1].replace('""', '"') if ident.startswith('"') else _ascii_lower(ident)
+    if len(name.encode('utf-8', 'surrogatepass')) > NAME_BYTES:
+        raise _NameTooLong
+    return name
 
 
 def _qualified(name):
@@ -251,6 +319,7 @@ _PLAIN_SCHEMA = _re(rf'create\s+schema\s+(?:if\s+not\s+exists\s+)?'
                     rf'(?:{_IDENT}(?:\s+authorization\s+{_IDENT})?|authorization\s+{_IDENT})\s*', re.I)
 _STRING_SETTING = _re(rf'{_START}standard_conforming_strings{_END}', re.I)
 _TABLE_NOT_READ = 'table statement not understood'
+_NAME_TOO_LONG = 'name longer than 63 bytes is truncated by PostgreSQL and is not read'
 _SCHEMA_ELEMENTS = 'create schema with statements inside it is not read'
 _STRINGS_CHANGED = ('standard_conforming_strings is set: with it off a backslash escapes a quote, and where the '
                     'strings of this file and the next ones end is not known')
@@ -283,6 +352,13 @@ def _alter_table(m):
 def _read(statement):
     """(facts, reason) for one statement; ([], None) for a statement that does not touch tables, row level
     security or policies."""
+    try:
+        return _read_statement(statement)
+    except _NameTooLong:
+        return [], _NAME_TOO_LONG
+
+
+def _read_statement(statement):
     if _STRING_SETTING.search(statement):  # first: it changes the reading of what follows, whatever else it does
         return [], _STRINGS_CHANGED
     if _DO.match(statement):
@@ -294,6 +370,11 @@ def _read(statement):
         return [], _UNTRACKED
     m = _CREATE_TABLE.match(statement)
     if m:
+        after = statement[m.end():]
+        # the name ends at whitespace, at the column list or with the statement: U&"…" and a third part of the
+        # name (database.schema.table) go on past what was read as the name
+        if after and (after[0] not in SPACE + '(' or after.lstrip(SPACE).startswith('.')):
+            return [], _TABLE_NOT_READ
         table = _qualified(m.group(1))
         return ([{'kind': 'table', 'name': table}], None) if table else ([], _NO_SCHEMA)
     if _TABLE_START.match(statement):  # e.g. create table"public"."t"(...): no space before the name

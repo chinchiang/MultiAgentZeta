@@ -1,9 +1,10 @@
 """Deterministic extraction of tables, row level security and policies from SQL migrations (〈定義：擷取結果〉,
-TK-ARC-004, rule sql-rls-v3), tested through toolkit.extract.extract_facts(files).
+TK-ARC-004, rule sql-rls-v4), tested through toolkit.extract.extract_facts(files).
 
 Fast tests only. Expected values are written from the samples and the definition, not derived from the code.
 `files` maps a project-relative path to its text, as a snapshot does for the docs checks.
 """
+import re
 import unittest
 from pathlib import Path
 
@@ -213,6 +214,43 @@ class UnresolvedContentIsListedNotDropped(unittest.TestCase):
                          [(1, 'table name has no schema'), (2, 'table name has no schema'),
                           (3, 'table name has no schema')])
 
+    def test_a_table_name_that_goes_on_past_what_is_read_is_unresolved(self):
+        # #173: U&"…" names a table by escapes, and a third part puts a database before the schema
+        for sql in ('create table public.U&"d\\0061t\\+000061" (i int);', 'create table U&"s".t (i int);',
+                    'create table mydb.public.t (i int);', 'create table mydb . public . t (i int);',
+                    'create table if not exists a.b.c(i int);'):
+            with self.subTest(sql=sql):
+                result = facts_of(sql)
+                self.assertEqual(result['facts'], [])
+                self.assertEqual(result['unresolved'], [{'file': M, 'line': 1, 'reason': 'table statement not understood'}])
+        # the name ends at whitespace, at the column list or with the statement
+        for sql in ('create table public.t(i int);', 'create table public.t\n(i int);', 'create table public.t',
+                    'create table public . "T" as select 1;', 'create unlogged table if not exists public.t (i int);'):
+            with self.subTest(sql=sql):
+                result = facts_of(sql)
+                self.assertEqual((len(result['facts']), result['unresolved']), (1, []))
+
+    def test_a_name_longer_than_postgresql_keeps_is_unresolved(self):
+        # #173: PostgreSQL keeps 63 bytes of a name, so two long names can be one table
+        kept, cut = 'a' * 63, 'a' * 64
+        reason = [{'file': M, 'line': 1, 'reason': 'name longer than 63 bytes is truncated by PostgreSQL and is not read'}]
+        for sql in (f'create table public.{cut} (i int);', f'create table {cut}.t (i int);',
+                    f'create table public."{cut}" (i int);', 'create table public.' + '表' * 22 + ' (i int);',
+                    f'alter table public.{cut} enable row level security;',
+                    f'create policy {cut} on public.t using (true);', f'create policy p on public.{cut} using (true);',
+                    f'create policy p on public.t to {cut} using (true);',
+                    f'create policy p on public.t to anon, "{cut}" using (true);'):
+            with self.subTest(sql=sql[:60]):
+                result = facts_of(sql)
+                self.assertEqual((result['facts'], result['unresolved']), ([], reason))
+        for sql in (f'create table public.{kept} (i int);', f'create table {kept}."{kept}" (i int);',
+                    'create table public.' + '表' * 21 + ' (i int);',
+                    f'alter table public.{kept} enable row level security;',
+                    f'create policy {kept} on public.{kept} to {kept} using (true);'):
+            with self.subTest(sql=sql[:60]):
+                result = facts_of(sql)
+                self.assertEqual((len(result['facts']), result['unresolved']), (1, []))
+
     def test_statements_that_change_tables_or_policies_are_unresolved(self):
         for sql in ('drop table public.t;', 'drop policy p on public.t;', 'alter policy p on public.t using (true);',
                     'alter table public.t rename to u;', 'alter table public.t force row level security;',
@@ -316,7 +354,7 @@ class OnlyExtractionMakesACodeFact(unittest.TestCase):
 
     POLICY = {'kind': 'policy', 'name': 'p', 'table': 'public.t', 'permissive': True, 'command': 'select',
               'roles': ['anon'], 'using': 'true', 'with_check': None, 'source': {'file': M, 'line': 3},
-              'method': 'sql-rls-v3', 'supported_version': 'postgresql-17'}
+              'method': 'sql-rls-v4', 'supported_version': 'postgresql-17'}
 
     def test_every_fact_extracted_from_the_samples_is_a_code_fact(self):
         for version in SAMPLE_VERSIONS:
@@ -325,7 +363,7 @@ class OnlyExtractionMakesACodeFact(unittest.TestCase):
                     self.assertEqual(extract.codefact_problems(fact), [], fact)
 
     def test_a_method_that_is_not_a_registered_extraction_rule_is_refused(self):
-        for method in ('model:claude', 'inferred', 'observation', 'sql-rls-v1', 'sql-rls-v2', 'sql-rls-v4', None):
+        for method in ('model:claude', 'inferred', 'observation', 'sql-rls-v1', 'sql-rls-v2', 'sql-rls-v3', 'sql-rls-v5', None):
             with self.subTest(method=method):
                 self.assertEqual(extract.codefact_problems({**self.POLICY, 'method': method}),
                                  [f'method {method!r} is not a registered extraction rule'])
@@ -338,7 +376,7 @@ class OnlyExtractionMakesACodeFact(unittest.TestCase):
 
     def test_a_kind_extraction_does_not_produce_is_refused(self):
         self.assertEqual(extract.codefact_problems({**self.POLICY, 'kind': 'threat'}),
-                         ["kind 'threat' is not extracted by sql-rls-v3"])
+                         ["kind 'threat' is not extracted by sql-rls-v4"])
 
     def test_a_fact_without_a_source_location_is_refused(self):
         for source in (None, {}, {'file': M}, {'file': '', 'line': 3}, {'file': M, 'line': 'three'},
@@ -352,9 +390,9 @@ class OnlyExtractionMakesACodeFact(unittest.TestCase):
     def test_unhashable_kinds_missing_or_mistyped_fields_and_non_list_facts_are_refused(self):
         self.assertEqual(extract.codefact_problems('not-an-object'), ['CodeFact must be an object'])
         self.assertEqual(extract.codefact_problems({**self.POLICY, 'kind': ['policy']}),
-                         ["kind ['policy'] is not extracted by sql-rls-v3"])
+                         ["kind ['policy'] is not extracted by sql-rls-v4"])
         rls = {'kind': 'rls', 'table': 'public.t', 'enabled': True, 'source': {'file': M, 'line': 1},
-               'method': 'sql-rls-v3', 'supported_version': 'postgresql-17'}
+               'method': 'sql-rls-v4', 'supported_version': 'postgresql-17'}
         self.assertTrue(extract.codefact_problems({**rls, 'enabled': 1}))
         for change in ({'roles': []}, {'roles': ['']}, {'using': 7}, {'with_check': False}):
             with self.subTest(change=change):
@@ -581,6 +619,59 @@ class ReadingTheMigrationsOfAProject(unittest.TestCase):
     def test_a_project_without_migrations_gives_nothing_and_a_missing_project_too(self):
         self.assertEqual(extract.read_migrations(self.project({'README.md': 'x'})), {})
         self.assertEqual(extract.read_migrations(Path('/nonexistent/maz-project')), {})
+
+
+
+
+# The clauses after a policy's table as one pattern, as the rule read them before #173: what _policy_tail must find
+POLICY_TAIL = extract._re(
+    rf'\s*(?:as\s+(permissive|restrictive){extract._END}\s*)?'
+    rf'(?:for\s+(all|select|insert|update|delete){extract._END}\s*)?'
+    r'(?:to\s+(.+?)\s*)?'
+    r'(?:using\s*(\(\s*\))\s*)?'
+    r'(?:with\s+check\s*(\(\s*\))\s*)?$', re.I | re.S)
+TAIL_PIECES = ('as', 'permissive', 'restrictive', 'for', 'all', 'select', 'to', 'TO ', 'a', 'b', ',', ' ', '  ', '\n', '\t',
+               'using', 'USING', 'with', 'check', 'CHECK', '(', ')', '( )', '(  )', '~', 'x', 'public', 'authenticated',
+               '\u0130', '\u212a', '$', '_', 'with check ( )', 'using ( )', 'using( )with\ncheck( )', '')
+
+
+def by_the_pattern(masked):
+    found = POLICY_TAIL.fullmatch(masked)
+    if not found:
+        return None
+    return (found.group(1), found.group(2), *(found.span(g) if found.group(g) is not None else None for g in (3, 4, 5)))
+
+
+class ThePolicyClausesAreReadOnce(unittest.TestCase):
+    """#173: the clauses after a policy's table are read from the end of the statement, each character once, and
+    are what the one pattern found."""
+
+    def test_on_text_put_together_from_the_pieces_of_the_clauses(self):
+        import random
+        for seed in range(20000):
+            rng = random.Random(seed)
+            masked = ''.join(rng.choice(TAIL_PIECES) + rng.choice(('', ' ', ' ')) for _ in range(rng.randrange(0, 12)))
+            if extract._policy_tail(masked) != by_the_pattern(masked):
+                self.fail(f'{masked!r}: {extract._policy_tail(masked)} is not {by_the_pattern(masked)}')
+
+    def test_on_the_clauses_as_they_are_written(self):
+        for masked in ('', ' ', 'to a', 'TO  ', 'to   ', 'to', 'to(', ' as restrictive for select to a , b using ( ) with check ( ) ',
+                       'using ( )', 'with check ( )', 'using ( ) with check ( )', 'to using ( )', 'to ausing ( )',
+                       'to a with  check ( )', 'to a withcheck ( )', 'to a using', 'to a using ( ) x', 'for all',
+                       'for allto a', 'as permissive', 'to a\nusing\n(\n)\nwith\ncheck\n(\n)\n', 'with check ( ) using ( )'):
+            with self.subTest(masked=masked):
+                self.assertEqual(extract._policy_tail(masked), by_the_pattern(masked))
+
+    def test_a_megabyte_of_whitespace_after_the_roles_is_read_in_time(self):
+        import time
+        for sql in ('create policy p on public.t to a' + ' ' * 1_000_000 + '~',
+                    'create policy p on public.t to a' + '\n' * 1_000_000 + 'using true',
+                    'create policy p on public.t to a' + ' using ( )' * 100_000 + ' ~'):
+            began = time.monotonic()
+            result = facts_of(sql)
+            self.assertLess(time.monotonic() - began, 10)
+            self.assertEqual((result['facts'], [u['reason'] for u in result['unresolved']]),
+                             ([], ['policy statement not understood']))
 
 
 if __name__ == '__main__':
