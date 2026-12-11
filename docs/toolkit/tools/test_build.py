@@ -110,6 +110,51 @@ class CleanSnapshot(unittest.TestCase):
         c = build.check_docs(make()).counts
         self.assertEqual((c['total'], c['必做'], c['可延後'], c['不適用']), (3, 1, 1, 1))
         self.assertEqual((c['必做（v0.1a）'], c['必做（v0.1b）']), (1, 0))
+        self.assertEqual(c['v0.2'], 0)
+
+
+def taken_up(v02, v0='可延後', after='v0.1'):
+    """The default requirements with a v0.2 field on the second one, after the field named."""
+    block = REQ.format(**{**DEFAULT_REQS[1], 'v0': v0})
+    marker = {'v0.1': f'- **v0.1**：{v0}\n', '來源': '- **來源**：v1.4.5 新增\n'}[after]
+    block = block.replace(marker, f'{marker}- **v0.2**：{v02}\n')
+    spec = SPEC.format(reqs='\n'.join([REQ.format(**DEFAULT_REQS[0]), block, REQ.format(**DEFAULT_REQS[2])]))
+    return {**make(), build.SPEC: spec}
+
+
+class TheStageOfPrototypeV02(unittest.TestCase):
+    """spec.md §0.3 (#189): a requirement v0.1 put off may say that v0.2 takes it up, in whole or in part."""
+
+    def rules(self, snap):
+        return [p.rule for p in build.check_docs(snap).problems]
+
+    def test_a_requirement_put_off_may_be_taken_up_in_whole_or_in_part(self):
+        for value in ('必做', '部分必做（數量上限與截斷計數）'):
+            with self.subTest(value=value):
+                snap = taken_up(value)
+                self.assertEqual(self.rules(snap), [])
+                done = regenerated(snap)
+                self.assertEqual(build.check_docs(done).counts['v0.2'], 1)
+                self.assertIn(f'| `TK-AAA-002` | 第二條 | 宜 | AG-02 乙 | 可延後 | {value} |', done[build.SPEC])
+                self.assertIn('| `TK-AAA-001` | 第一條 | 須 | AG-01 甲 | 必做（v0.1a） | — |', done[build.SPEC])
+                # the scope of v0.1 says what v0.1 does: it still lists the requirement as put off
+                self.assertIn('| `AAA` 甲領域 | `AAA-001` | — | `AAA-002` | — |', done[build.SCOPE])
+
+    def test_a_value_that_is_neither_or_a_part_that_is_not_said_is_refused(self):
+        for value in ('可延後', '必做（v0.2）', '部分必做', '部分必做（）', '部分必做（ ）', '部分必做(半形括號)', ''):
+            with self.subTest(value=value):
+                self.assertEqual(self.rules(taken_up(value)), ['invalid-v02'])
+
+    def test_only_a_requirement_v01_put_off_is_taken_up(self):
+        for v0 in ('必做（v0.1a）', '必做（v0.1b）', '不適用'):
+            with self.subTest(v0=v0):
+                self.assertEqual(self.rules(taken_up('必做', v0=v0)), ['v02-not-deferred'])
+
+    def test_the_field_comes_right_after_v01(self):
+        self.assertEqual(self.rules(taken_up('必做', after='來源')), ['v02-misplaced'])
+
+    def test_a_requirement_without_the_field_is_as_before(self):
+        self.assertEqual(self.rules(make()), [])
 
 
 class Generation(unittest.TestCase):

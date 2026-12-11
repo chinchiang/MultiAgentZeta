@@ -97,6 +97,10 @@ LEVELS = ('須', '不得', '宜', '可')
 MUST_A, MUST_B = '必做（v0.1a）', '必做（v0.1b）'
 V01 = (MUST_A, MUST_B, '可延後', '不適用')
 FIELDS = ('等級', '條文', '驗收', 'v0.1', '理由', '來源')
+# v0.2 is a field a block may have, after v0.1 (spec.md §0.3, #189): a requirement prototype v0.1 put off and
+# prototype v0.2 takes up, in whole (必做) or in part, and then with what part in the brackets.
+V02_FIELD, V02_MUST = 'v0.2', '必做'
+V02_PART = re.compile(r'部分必做（\S.*）')
 BLOCK = re.compile(r'^#### (TK-([A-Z]{3})-(\d{3})) (.+?)\n(.*?)(?=^#### |^## |^### |\Z)', re.M | re.S)
 FIELD = r'^- \*\*{}\*\*：(.*)$'
 TK_REF = re.compile(r'TK-[A-Z]{3}-\d{3}')
@@ -178,12 +182,23 @@ def parse_requirements(spec):
             bad.append(Problem('invalid-level', SPEC, f'{rid}: invalid level {level!r}'))
         if v0 is not None and v0 and v0 not in V01:
             bad.append(Problem('invalid-v01', SPEC, f'{rid}: invalid v0.1 value {v0!r}'))
+        v02 = re.search(FIELD.format(re.escape(V02_FIELD)), body, re.M)
+        v02 = v02.group(1).strip() if v02 else None
+        if v02 is not None:
+            if v02 != V02_MUST and not V02_PART.fullmatch(v02):
+                bad.append(Problem('invalid-v02', SPEC, f'{rid}: invalid v0.2 value {v02!r}; it is {V02_MUST}, or '
+                                   f'部分必做 with the part that is taken up in full-width brackets'))
+            if v0 != '可延後':
+                bad.append(Problem('v02-not-deferred', SPEC, f'{rid}: has a v0.2 field while its v0.1 is {v0!r}; only a '
+                                   f'requirement v0.1 put off (可延後) is taken up by v0.2'))
+            if not re.search(FIELD.format(re.escape('v0.1')) + r'\n' + FIELD.format(re.escape(V02_FIELD))[1:], body, re.M):
+                bad.append(Problem('v02-misplaced', SPEC, f'{rid}: the v0.2 field comes right after the v0.1 field'))
         if level in ('須', '不得') and fields.get('驗收', '').startswith('—'):
             bad.append(Problem('missing-acceptance', SPEC,
                                f"{rid}: {level} requirement needs an acceptance check (驗收 is '—')"))
         problems += bad
         if not bad:
-            reqs.append(dict(id=rid, area=area, title=title.strip(), level=level, v0=v0))
+            reqs.append(dict(id=rid, area=area, title=title.strip(), level=level, v0=v0, v02=v02))
     if not reqs and not problems:
         problems.append(Problem('no-requirements', SPEC, 'no requirement blocks found'))
     return reqs, problems
@@ -398,9 +413,10 @@ def ag_table(reqs, cfg):
 
 def appendix(reqs, cfg):
     gname = {g['id']: g['name'] for g in cfg['groups']}
-    rows = ['| 條文 | 標題 | 等級 | 驗收群組 | v0.1 |', '| :--- | :--- | :--- | :--- | :--- |']
+    rows = ['| 條文 | 標題 | 等級 | 驗收群組 | v0.1 | v0.2 |', '| :--- | :--- | :--- | :--- | :--- | :--- |']
     for r in reqs:
-        rows.append(f"| `{r['id']}` | {r['title']} | {r['level']} | {r['group']} {gname[r['group']]} | {r['v0']} |")
+        rows.append(f"| `{r['id']}` | {r['title']} | {r['level']} | {r['group']} {gname[r['group']]} | {r['v0']} | "
+                    f"{r['v02'] or '—'} |")
     return '\n'.join(rows)
 
 
@@ -503,6 +519,7 @@ def check_docs(snapshot):
     counts = collections.Counter(r['v0'] for r in reqs)
     counts['total'] = len(reqs)
     counts['必做'] = counts[MUST_A] + counts[MUST_B]
+    counts[V02_FIELD] = sum(r['v02'] is not None for r in reqs)
     return Result([], updates, counts)
 
 
@@ -875,7 +892,7 @@ def main(argv, repo=REPO):
             print(format_problem(p), file=sys.stderr)
         return 2
     c = result.counts
-    summary = f"{c['total']} requirements (必做 {c['必做']} = v0.1a {c[MUST_A]} + v0.1b {c[MUST_B]} / 可延後 {c['可延後']} / 不適用 {c['不適用']})"
+    summary = f"{c['total']} requirements (必做 {c['必做']} = v0.1a {c[MUST_A]} + v0.1b {c[MUST_B]} / 可延後 {c['可延後']} / 不適用 {c['不適用']}; v0.2 takes up {c[V02_FIELD]})"
     stale = [Path(p).name for p in result.updates]
     if check:
         if stale:
