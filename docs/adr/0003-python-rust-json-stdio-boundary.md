@@ -18,6 +18,8 @@
   - v1.4.134 JWT 內容的整數位數上限改為兩者共用：`RustScanner` 每次請求都把呼叫的 Python 的 `sys.get_int_max_str_digits()` 以 `int_max_str_digits` 欄位傳給 `maz-secrets`，`maz-secrets` 以它判斷整數是否被拒（0 為沒有上限），沒有這個欄位時用 Python 的預設 4300。原本 `maz-secrets` 寫死 4300，內建掃描器跟著執行期上限，以改過上限的 Python 執行時，兩者對含長整數的 JWT 判斷不同（是否判為服務角色、之後的巢狀是否超過 900 層而失敗）；v1.4.133 讓內建掃描器的深度判斷跟著執行期上限時，只改了 Python 一方，不符合 `CODING_STANDARDS.md` 第 16 條。差異比對測試在上限 4300、10,000 與 0 下比對兩者，結果相同。規格「未涵蓋」的 4300 位一項因此刪除。
 
   - v1.4.135 移除從未進入執行期路徑的 `rust/maz-extract` 與 `rust/maz-relay`（及其橋接包裝與差異比對測試）：正式盤點與 E1 回送連線皆由 Python（`toolkit/extract.py`、`toolkit/forward.py`，其中 `forward.Relay` 支援容器重啟後動態查 IP，而 `maz-relay` 僅支援靜態位址）負責，保留這兩個未上線 crate 只增加雙邊維護成本。`rust/` 工作區聚焦於已在執行期路徑上的 `maz-secrets`（規則同步升至 `maz-secrets-rules-v3`）。
+  - v1.4.136 `RustScanner` 每次取得回答都核對其中的規則版本，與自己的不同就視為掃描失敗；尋找執行檔時先找除錯版、再找發行版，與 `cargo build` 的預設產出一致
+  - v1.4.143 兩個掃描器新增 Supabase 個人存取權杖（`sbp_`）的規則，規則版本為 `secret-rules-v4` 與 `maz-secrets-rules-v4`
 
 ## 背景
 

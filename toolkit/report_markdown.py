@@ -563,7 +563,8 @@ def _limits_section(limits):
             '（測試案例的行為者請求與觀測者讀取；環境建置與重置的請求不計）',
             f'- 時間：已用 {limits["elapsed_seconds"]:.0f} 秒，上限 {stated(limits["max_duration_seconds"], " 秒")}',
             f'- 並行數：實際 {limits["concurrency"]}，上限 {stated(limits["max_concurrency"])}',
-            '- 費用上限與網路允許清單在這個版本只檢查是否提供，尚未據以限制執行（TK-EVD-014）']
+            '- 費用上限：案例的請求不計費；有模型審查時由費用帳本在送出前依它預留（TK-BUD-001）。'
+            '網路允許清單在這個版本只檢查是否提供，清單所列目的地不會開放（TK-EVD-014）']
 
 
 def _waiting_first(finding):

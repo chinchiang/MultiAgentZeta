@@ -2,6 +2,6 @@
 name = "maz-secrets"
 version = "0.1.0"
 edition = "2021"
-description = "Linear-time, zero-unsafe secret scanner and masker (TK-SEC-001..005, ADR-0003)"
+description = "Zero-unsafe secret scanner and masker (TK-SEC-001..005, ADR-0003)"
 
 [dependencies]
