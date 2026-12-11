@@ -608,6 +608,9 @@ def _blocked(state, reason, stage='preflight', measure=None):
 
 NOT_IMPLEMENTED = {'status': 'not_run', 'reason': 'stage not implemented in this toolkit version'}
 NO_MODEL = 'no model adapter was given to this run; nothing was sent to a model'
+# #186: a run that is blocked has no dynamic result a review could be read against, and a review costs money
+REVIEW_NOT_SENT_BLOCKED = 'the run is blocked ({reason}); nothing was sent to a model'
+REVIEW_NOT_SENT_UNREAD = 'the confirmation list or the project files were not read; nothing was sent to a model'
 MODEL_THREAT_REASON = ('raised by the model review: a candidate, not a result; no test declaration is linked to a '
                        'model candidate in this version')
 
@@ -739,7 +742,13 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
         doc['resume'] = _resume_report(state, executions)
     doc['observations'] = _observations(state, executions)
     doc['threats'], doc['conversions'] = _threat_planning(state, inv)
-    doc['model_review'] = _model_review(state, inv)
+    # 〈定義：模型審查的最小路徑〉 有沒有模型 (#186): a blocked run sends no review task and no capability probe
+    doc['model_review'] = None if status == 'blocked' else _model_review(state, inv)
+    if not doc['model_review'] and state.model is not None:  # a model was given and nothing went to it: say why
+        for stage in doc['stages']:
+            if stage['stage'] == 'model_review':
+                stage['reason'] = (REVIEW_NOT_SENT_BLOCKED.format(reason=reason) if status == 'blocked'
+                                   else REVIEW_NOT_SENT_UNREAD)
     doc['limits'] = _limits_report(state)  # the time the review took is part of what the run used
     if doc['model_review']:
         doc['threats'] = doc['threats'] + _model_threats(state, doc['model_review'])
