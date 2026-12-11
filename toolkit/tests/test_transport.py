@@ -322,7 +322,7 @@ CREDENTIALS = {'GEMINI_API_KEY': 'g-key', 'MAZ_REVIEW_GITHUB_TOKEN': 'gh-token',
                'SUPABASE_DB_URL': 'postgresql://postgres:pw@127.0.0.1:54322/postgres', 'AUTH_HEADER': 'Bearer abc',
                'SENTRY_DSN': 'https://k@o1.ingest.example/1', 'LEAKED': 'sb_secret_0123456789abcdefghij',
                # #181: what a list of credential names missed, and a token under a name that says nothing
-               'DB_PASS': 'p', 'MYSQL_PWD': 'p', 'PGPASS': 'p', 'PASSPHRASE': 'p', 'CI_JOB': 'sbp_0123456789abcdef',
+               'DB_PASS': 'p', 'MYSQL_PWD': 'p', 'PGPASS': 'p', 'PASSPHRASE': 'p', 'CI_JOB': 'sbp_' + '0123456789abcdef' * 2 + '01234567',
                'BASIC': 'Basic dXNlcjpwYXNz', 'PGCONN': 'host=db password=hunter2'}
 # what a child does not need: nothing of it is a credential, and it is not passed either
 UNLISTED = {'MAZ_SUPABASE_BIN': '/opt/supabase', 'HOME_URL': 'https://example.com/x', 'EDITOR': 'vi',
@@ -357,9 +357,9 @@ class ChildProcessesGetNoCredential(unittest.TestCase):
 
     def test_the_operator_declares_what_else_the_children_get(self):
         # #181: MAZ_CHILD_ENV widens the list, not what a credential is
-        # (a declared value is judged by what the scanner knows: CI_JOB's sbp_ token is not declared here, since no
-        # rule of the scanner knows it. What the operator declares is the operator's to answer for.)
-        declared = 'EDITOR, MAZ_SUPABASE_BIN HOME_URL,GEMINI_API_KEY DB_PASS\tDATABASE_URL LEAKED NOT_SET'
+        # CI_JOB: an access token under a name that says nothing (#182). A declared value is judged by what the
+        # scanner knows: BASIC and PGCONN hold credentials it does not, and are the operator's to answer for.
+        declared = 'EDITOR, MAZ_SUPABASE_BIN HOME_URL,GEMINI_API_KEY DB_PASS\tDATABASE_URL LEAKED CI_JOB NOT_SET'
         with mock.patch.dict('os.environ', {'MAZ_CHILD_ENV': declared}):
             env = transport.child_env()
         self.assertEqual(env, {**NEEDED, 'EDITOR': 'vi', 'MAZ_SUPABASE_BIN': '/opt/supabase',
@@ -385,7 +385,7 @@ class ChildProcessesGetNoCredential(unittest.TestCase):
         def fake_run(argv, **options):
             seen.update(argv=argv, **options)
             return subprocess.CompletedProcess(
-                argv, 0, '{"rule_version": "maz-secrets-rules-v3", "hits": [], "masked": ""}', '')
+                argv, 0, '{"rule_version": "maz-secrets-rules-v4", "hits": [], "masked": ""}', '')
         with mock.patch('subprocess.run', side_effect=fake_run):
             call()
         return seen
