@@ -71,7 +71,7 @@ class TheScanner(unittest.TestCase):
         self.assertRegex(masked, r'^key = "<SECRET:supabase_secret:fp=[0-9a-f]{16}>"$')
         self.assertNotIn(IN_SOURCE, masked)
         self.assertNotIn(IN_SOURCE, everything(hits))
-        self.assertEqual((hits[0]['type'], hits[0]['line'], hits[0]['rule_version']), ('supabase_secret', 1, 'secret-rules-v3'))
+        self.assertEqual((hits[0]['type'], hits[0]['line'], hits[0]['rule_version']), ('supabase_secret', 1, 'secret-rules-v4'))
 
     def test_the_fingerprint_is_stable_for_a_project_and_depends_on_its_salt(self):
         # TK-SEC-005: a hash keyed with the project's salt
@@ -346,7 +346,7 @@ class NoValueIsKept(unittest.TestCase):
         from toolkit.tests.test_model_review_path import files, sample_inventory, REQUIREMENTS
         adapter = adapters.Replay(recorded())
         got = model_review.review(sample_inventory(), files(), REQUIREMENTS, adapter, data_context='public_approved_sample')
-        self.assertEqual(got['secrets']['rule_version'], 'secret-rules-v3')
+        self.assertEqual(got['secrets']['rule_version'], 'secret-rules-v4')
         self.assertTrue(all(t['secrets']['sent'] for t in got['tasks']))
 
     def test_scan_uses_control_zone_salt_not_manifest_id_and_blocks_when_missing(self):
@@ -396,6 +396,7 @@ NEXT_TO_CHINESE = {
     'openai_key': '金鑰sk-proj-' + 'b' * 24 + '，請勿外流',
     'google_api_key': '金鑰AIza' + 'c' * 35 + '說明',
     'supabase_secret': '金鑰sb_secret_' + 'd' * 20 + '說明',
+    'supabase_access_token': '權杖sbp_' + 'e' * 40 + '說明',
     'connection_password': '連線postgres://app:hunter2pass@db.internal/app 備註',
     'assigned_secret': '設定JWT_SECRET = "super-secret-value-123"，正式環境另設',
     'assigned_secret_unquoted': '設定DATABASE_PASSWORD=super-unquoted-secret-123\n',
@@ -405,6 +406,7 @@ NEXT_TO_CHINESE = {
 VALUES = {
     'aws_access_key': 'AKIAIOSFODNN7EXAMPLE', 'github_token': 'ghp_' + 'a' * 36, 'openai_key': 'sk-proj-' + 'b' * 24,
     'google_api_key': 'AIza' + 'c' * 35, 'supabase_secret': 'sb_secret_' + 'd' * 20, 'connection_password': 'hunter2pass',
+    'supabase_access_token': 'sbp_' + 'e' * 40,
     'assigned_secret': 'super-secret-value-123', 'assigned_secret_unquoted': 'super-unquoted-secret-123',
     'private_key': 'MIIEow', 'supabase_service_role_jwt': jwt('service_role'),
 }
@@ -448,8 +450,8 @@ class SecretsNextToNonAsciiText(unittest.TestCase):
                 self.assertEqual(SCANNER.scan(text), [])
 
     def test_the_rule_version_says_the_rules_changed(self):
-        self.assertEqual(secrets_scan.RULE_VERSION, 'secret-rules-v3')
-        self.assertEqual({h['rule_version'] for h in SCANNER.scan(NEXT_TO_CHINESE['aws_access_key'])}, {'secret-rules-v3'})
+        self.assertEqual(secrets_scan.RULE_VERSION, 'secret-rules-v4')
+        self.assertEqual({h['rule_version'] for h in SCANNER.scan(NEXT_TO_CHINESE['aws_access_key'])}, {'secret-rules-v4'})
 
 
 def assert_blocked_at_preflight(test, result, adapter, reason):
@@ -501,7 +503,7 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
         result, adapter = scripted_planted_run(self, IN_SOURCE)
         self.assertEqual(report.validate(result.report), [])
         reviewed = result.report['model_review']
-        self.assertEqual(reviewed['secrets']['rule_version'], 'maz-secrets-rules-v3')
+        self.assertEqual(reviewed['secrets']['rule_version'], 'maz-secrets-rules-v4')
         self.assertEqual(reviewed['secrets']['scanner'],
                          {'name': 'maz-secrets', 'binary_sha256': rust_bridge.file_sha256(binary)})
         self.assertTrue(all(t['secrets']['sent'] for t in reviewed['tasks']))
@@ -516,7 +518,7 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
         # It answers the check of its rules at preflight (an empty text), then fails on everything else with a
         # status that is not TOO_DEEP: a failure of any kind, in the middle of a run
         fake.write_text('#!/bin/sh\nrequest=$(cat)\ncase "$request" in\n'
-                        '  *\'"text": ""\'*) echo \'{"rule_version": "maz-secrets-rules-v3", "hits": []}\';;\n'
+                        '  *\'"text": ""\'*) echo \'{"rule_version": "maz-secrets-rules-v4", "hits": []}\';;\n'
                         f'  *) touch {marker}; exit 9;;\nesac\n')
         fake.chmod(0o755)
         with unittest.mock.patch.dict('os.environ', {'MAZ_MAZ_SECRETS_BIN': str(fake)}):
@@ -542,11 +544,11 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
         with unittest.mock.patch.dict('os.environ', {'MAZ_MAZ_SECRETS_BIN': str(self.stale())}):
             result, adapter = scripted_planted_run(self, IN_SOURCE)
         assert_blocked_at_preflight(self, result, adapter, "applies the rules 'maz-secrets-rules-v2'")
-        self.assertIn('maz-secrets-rules-v3', next(s for s in result.report['stages'] if s['stage'] == 'preflight')['reason'])
+        self.assertIn('maz-secrets-rules-v4', next(s for s in result.report['stages'] if s['stage'] == 'preflight')['reason'])
 
     def test_the_bridge_takes_no_answer_from_an_executable_with_other_rules(self):
         from toolkit import rust_bridge
-        for rules in ('maz-secrets-rules-v2', 'maz-secrets-rules-v4', ''):
+        for rules in ('maz-secrets-rules-v3', 'maz-secrets-rules-v5', ''):
             scanner = rust_bridge.RustScanner(b'x' * 32, binary=self.stale(rules))
             for call in (lambda: scanner.scan('t'), lambda: scanner.mask('t'), lambda: scanner.mask_batch(['t']), scanner.check):
                 with self.subTest(rules=rules), self.assertRaisesRegex(secrets_scan.ScanFailed, 'applies the rules'):
@@ -660,13 +662,36 @@ FRAGMENTS = (
     'postgres', 'postgres://user:hunter2pass@db', 'u:pppp', 'pass@', 'x' * 12, 'abcdefghijklmnop1234',
     'SECRET', 'ſecret', 'PASSWORD', 'passwd', 'PRIVATE_KEY', 'ACCESS_TOKEN', 'API_KEY', 'SERVICE_ROLE_KEY', 'MY_',
     '-----BEGIN ', 'RSA ', 'PRIVATE KEY-----', '-----END ', '-----BEGIN PRIVATE KEY-----', '-----END PRIVATE KEY-----',
-    'sk-', 'proj-', 'sb_secret_', 'AIza', 'ghp_', 'AKIA', 'ABCDEFGHIJKLMNOP', '0123456789012345678901234',
+    'sk-', 'proj-', 'sb_secret_', 'sbp_', 'sbp_' + 'e' * 19, 'sbp_v0_' + 'f' * 40, 'AIza', 'ghp_', 'AKIA', 'ABCDEFGHIJKLMNOP', '0123456789012345678901234',
     '<SECRET:jwt:fp=0123456789abcdef>', 'AIza' + 'B' * 35, 'AKIAABCDEFGHIJKLMNOP',
     'API_KEY = "abcdefghijklmnop1234"', "ſecret_x: 'abcdefghijklmn'", 'db_PASSWORD="short"', 'K_API_KEY="',
     'PRİVATE_KEY=', 'token.ACCESS_TOKEN = "abcdefghijklmnop"',
     '#', '\r\n', 'SECRET=', 'PASSWORD=  ', '.API_KEY =', '=\t', 'abcdefghijkl', ' # note\n',
     '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----',
 )
+
+
+class ASupabaseAccessToken(unittest.TestCase):
+    """#182: a personal access token (sbp_) is a secret wherever it stands, under any name or none."""
+    TOKEN = 'sbp_' + '0123456789abcdef' * 2 + '01234567'
+
+    def types(self, text):
+        return [h['type'] for h in SCANNER.scan(text)]
+
+    def test_it_is_found_and_masked_whatever_stands_around_it(self):
+        for text in (self.TOKEN, f'CI_JOB={self.TOKEN}', f'run --token {self.TOKEN} now', f'"{self.TOKEN}"',
+                     f'權杖{self.TOKEN}。', f'x-{self.TOKEN}', 'sbp_' + 'a' * 20, 'sbp_v0_' + 'A' * 40):
+            with self.subTest(text=text):
+                self.assertEqual(self.types(text), ['supabase_access_token'])
+                masked, hits = secrets_scan.mask_text(SCANNER, text)
+                self.assertNotIn('sbp_', masked)
+                self.assertIn('<SECRET:supabase_access_token:fp=', masked)
+
+    def test_what_is_too_short_or_inside_a_longer_word_is_none(self):
+        for text in ('sbp_' + 'a' * 19, 'sbp_', 'x' + self.TOKEN, '_' + self.TOKEN, '9' + self.TOKEN,
+                     'sbp-' + 'a' * 40, 'SBP_' + 'a' * 40, 'sbp_' + 'a' * 10 + '-' + 'a' * 10):
+            with self.subTest(text=text):
+                self.assertEqual(self.types(text), [])
 
 
 class TheFindersMatchThePatterns(unittest.TestCase):
@@ -706,7 +731,8 @@ SLOW_SHAPES = {
     'private key headers without an end': '-----BEGIN RSA PRIVATE KEY-----\nAAAA\n',
     'BEGIN without a header end': '-----BEGIN something\n',
     'complete private key blocks': '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n',
-    'supabase secrets': 'k = sb_secret_ABCDEFGHIJKLMNOPQRST\n', 'access keys': 'AKIAABCDEFGHIJKLMNOP ',
+    'supabase secrets': 'k = sb_secret_ABCDEFGHIJKLMNOPQRST\n', 'access token prefixes': 'sbp_',
+    'access tokens too short': 'sbp_abc.', 'access tokens': 'k = sbp_0123456789abcdef0123 ', 'access keys': 'AKIAABCDEFGHIJKLMNOP ',
     'connection strings': 'postgres://user:hunter2pass@db.example/x\n',
     'assigned secrets': 'API_KEY = "abcdefghijklmnop1234"\n',
     'unquoted assignments that run into each other': 'SECRET=' * 4000 + ' x\n',  # #171

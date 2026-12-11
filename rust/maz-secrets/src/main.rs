@@ -8,7 +8,7 @@
 //! Protocol (stdin -> stdout, single JSON object):
 //!   Input:  {"op": "scan" | "mask", "salt_hex": "<hex>", "text": "<string>", "int_max_str_digits": <n>}
 //!           ("mask_batch" takes "texts": [...] instead of "text")
-//!   Output: {"rule_version": "maz-secrets-rules-v3", "masked": "<string>", "hits": [...]}
+//!   Output: {"rule_version": "maz-secrets-rules-v4", "masked": "<string>", "hits": [...]}
 //! int_max_str_digits is the caller's sys.get_int_max_str_digits(), 0 for none; without it, Python's default.
 
 use std::io::{self, Read, Write};
@@ -21,7 +21,7 @@ static INT_MAX_STR_DIGITS: AtomicUsize = AtomicUsize::new(DEFAULT_INT_MAX_STR_DI
 const DEFAULT_INT_MAX_STR_DIGITS: usize = 4300; // sys.int_info.default_max_str_digits
 
 // Its own name, not the Python scanner's: a report must say which one ran (#109). v2 follows the Python rules.
-const RULE_VERSION: &str = "maz-secrets-rules-v3"; // v3: the rules of the Python scanner, rule by rule
+const RULE_VERSION: &str = "maz-secrets-rules-v4"; // v3: the rules of the Python scanner, rule by rule
 const VALIDITY: &str = "assumed_valid";
 
 // --- SHA-256 & HMAC-SHA256 (FIPS 180-4 / RFC 2104, zero unsafe) ---
@@ -254,6 +254,22 @@ fn supabase_secrets(t: &[char]) -> Vec<Found> {
     while let Some(s) = find(t, at, "sb_secret_") {
         let r = run(t, s + 10, token);
         if r - (s + 10) >= 16 {
+            out.push((s, r, s, r));
+            at = r;
+        } else {
+            at = s + 1;
+        }
+    }
+    out
+}
+
+/// `_B sbp_[A-Za-z0-9_]{20,}`: a Supabase personal access token (#182).
+fn supabase_access_tokens(t: &[char]) -> Vec<Found> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(s) = find(t, at, "sbp_") {
+        let r = if boundary(t, s) { run(t, s + 4, |c| c.is_ascii_alphanumeric() || c == '_') } else { s + 4 };
+        if r - (s + 4) >= 20 {
             out.push((s, r, s, r));
             at = r;
         } else {
@@ -878,8 +894,9 @@ fn find_spans(text: &str) -> Result<Vec<(usize, usize, &'static str)>, TooDeep> 
     let t: Vec<char> = text.chars().collect();
     let mut offsets: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
     offsets.push(text.len());
-    let rules: [(&'static str, fn(&[char]) -> Vec<Found>); 10] = [
-        ("private_key", private_keys), ("supabase_secret", supabase_secrets), ("openai_key", openai_keys),
+    let rules: [(&'static str, fn(&[char]) -> Vec<Found>); 11] = [
+        ("private_key", private_keys), ("supabase_secret", supabase_secrets),
+        ("supabase_access_token", supabase_access_tokens), ("openai_key", openai_keys),
         ("google_api_key", google_keys), ("github_token", github_tokens), ("aws_access_key", aws_keys), ("jwt", jwts),
         ("connection_password", connection_passwords), ("assigned_secret", assigned_secrets),
         ("assigned_secret_unquoted", assigned_secrets_unquoted),
@@ -1275,6 +1292,7 @@ mod tests {
             "c=\"AIzaSyDummyKeyForTestingPurposes1234567\"\n",
             "d=\"ghp_abcdefghijklmnopqrstuvwxyz012345\"\n",
             "e=\"AKIAIOSFODNN7EXAMPLE\"\n",
+            "t=\"sbp", "_0123456789abcdef", "0123456789abcdef01234567\"\n", // in parts: no token is written out
             "db=\"postgresql://postgres:hunter2-password@db.internal:5432/app\"\n",
             "STRIPE_API_KEY=\"rk_live_0123456789abcdef\"\n",
             "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n"
@@ -1289,6 +1307,7 @@ mod tests {
                 "google_api_key",
                 "github_token",
                 "aws_access_key",
+                "supabase_access_token",
                 "connection_password",
                 "assigned_secret",
                 "private_key",

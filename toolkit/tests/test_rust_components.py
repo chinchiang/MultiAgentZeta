@@ -60,6 +60,7 @@ class RustSecretsParityTests(unittest.TestCase):
             'c="AIzaSyDummyKeyForTestingPurposes1234567"\n'
             'd="ghp_abcdefghijklmnopqrstuvwxyz012345"\n'
             'e="AKIAIOSFODNN7EXAMPLE"\n'
+            't="sbp_' + '0123456789abcdef' * 2 + '01234567"\n'  # put together: no token is written out here
             f'f="{jwts.for_role("service_role")}"\n'
             f'pub="{jwts.for_role("anon")}"\n'
             'db="postgresql://postgres:hunter2-password@db.internal:5432/app"\n'

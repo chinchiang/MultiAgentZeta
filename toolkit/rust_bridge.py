@@ -49,7 +49,7 @@ class RustScanner:
     a differential test holds the two to the same hits (test_rust_components). It is the scanner of a run
     (〈定義：機密掃描與遮罩〉 送出前): scan.run() builds it at preflight and is blocked without its executable. It
     reports its own rule version and the digest of its executable, so a report says which scanner masked it."""
-    rule_version = 'maz-secrets-rules-v3'
+    rule_version = 'maz-secrets-rules-v4'
     scanner_name = 'maz-secrets'
 
     def __init__(self, salt, *, binary=None, timeout=None):
