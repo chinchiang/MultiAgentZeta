@@ -7,6 +7,7 @@
   - v1.4.82 明確時程：原型 v0.1 全數以 Python 實作完成；Rust 元件的採用與銜接方式評估延至 v0.2 進行，避免決策與現況脫節
   - v1.4.83 採納 ADR-0003，以獨立執行檔加結構化 JSON stdio 銜接首批 Rust 元件（`rust/maz-secrets`、`rust/maz-relay`、`rust/maz-extract`）
   - v1.4.96 「未決事項」改為「已決定的後續事項」：銜接方式已由 ADR-0003 決定，原文仍寫待決
+  - v1.4.144 補記現況，決定不變：`rust/maz-relay` 與 `rust/maz-extract` 已在 v1.4.135 移除（ADR-0003），現有的 Rust 元件只有 `rust/maz-secrets`。`unsafe` 現在是一律禁止，不是「原則上不使用」：每個 crate 的根檔宣告 `#![forbid(unsafe_code)]`，由文件檢查核對（ADR-0003）。支援矩陣固定的是 Rust 工具鏈；Python 的版本只由 CI 設定與 `pyproject.toml` 的最低版本指定，沒有列入支援矩陣，與下方「工具鏈版本列入支援矩陣」一句不符，尚待補上或修訂該句
 
 ## 背景
 

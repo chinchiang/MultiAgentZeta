@@ -63,7 +63,7 @@ v1.3.6 以前的單一文件 `docs/research/vibe-coding-multiagent-testing-toolk
 - 版本：四份文件的檔頭版本一致，且與規格第 0.4 節的版本句相同。
 - 換行：文件、工具、ADR、研究筆記、設定檔、根目錄的 `README.md`、`.claude/agents/*.md` 與 `toolkit/tools/*.sh` 都是 LF。repo 根目錄的 `.gitattributes`（`* text=auto eol=lf`）讓 Git 在 checkout 時也保持 LF。
 - Rust crate：每個 crate 的根檔（`rust/<crate>/src/main.rs` 或 `lib.rs`）宣告 `#![forbid(unsafe_code)]`（ADR-0003）。
-- 工作流程的 action：`.github/workflows/` 中每個 `uses:` 以 40 位提交雜湊固定（`TK-SUP-002`）；本倉庫內的 action（`./` 開頭）與容器映像（`docker://`）不在此限。YAML 允許的寫法都算：區塊或流式對應（`- uses:`、`{uses: …}`、`{name: a, uses: …}`）、加引號的鍵、冒號前有空格。值不寫在同一行（`|`、`>`）或沒有值時無法核對，同樣不通過；引號內的文字看起來像這個鍵時也當成鍵，寧可誤報。
+- 工作流程的 action：`.github/workflows/` 與本倉庫自己的 action（`.github/actions/` 下的 `action.yml`、`action.yaml`）中每個 `uses:` 以 40 位提交雜湊固定（`TK-SUP-002`）；本倉庫內的 action（`./` 開頭）與容器映像（`docker://`）不在此限。YAML 允許的寫法都算：區塊或流式對應（`- uses:`、`{uses: …}`、`{name: a, uses: …}`）、加引號的鍵、冒號前有空格。值不寫在同一行（`|`、`>`）或沒有值時無法核對，同樣不通過；引號內的文字看起來像這個鍵時也當成鍵，寧可誤報。
 - CI 執行的檢查工具：工作流程與提交前 hook 指名執行的本倉庫腳本（`toolkit/`、`docs/`、`samples/`、`rust/`、`scripts/` 下的 `.py` 與 `.sh`），都須在版本規則的路徑中（`ci-tool-unversioned`）。
 - 產生結果：驗收群組表、附錄 A 與 `v0.1-scope.md` 與條文一致。
 
