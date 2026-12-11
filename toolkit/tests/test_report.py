@@ -1369,6 +1369,45 @@ class EvidenceReferences(unittest.TestCase):
         self.assertNotEqual(bound['digest'], report.bound_to('exec-0002', 'exec-0001-ev1', captured)['digest'])
 
 
+class ARecordIsWhatItsChecksAndItsIdSay(unittest.TestCase):
+    """〈定義：測試結果〉 (#174): a result that is not what the record's checks come to, and an id used twice, make the
+    report invalid. A result changed together with its checks and evidence digests is not noticed."""
+
+    def record(self, doc, result):
+        return next(r for r in doc['execution_records'] if r['result'] == result and r.get('checks'))
+
+    def test_the_valid_report_has_judged_records_of_both_results(self):
+        doc = valid_report()
+        self.assertEqual(report.validate(doc), [])
+        self.assertTrue(all(self.record(doc, 'passed')['checks'].values()))
+        self.assertFalse(all(self.record(doc, 'failed')['checks'].values()))
+
+    def test_a_result_that_was_only_relabelled_is_refused(self):
+        for was, now, why in (('passed', 'failed', 'every check is met'), ('failed', 'passed', 'a check is unmet')):
+            with self.subTest(was=was):
+                doc = valid_report()
+                self.record(doc, was)['result'] = now
+                self.assertTrue(any(f"result {now!r} is not what its checks come to ({why})" in p
+                                    for p in report.validate(doc)), report.validate(doc))
+
+    def test_two_records_with_one_id_are_refused(self):
+        doc = valid_report()
+        first, second = doc['execution_records'][:2]
+        second['id'] = first['id']
+        for ev in second['evidence']:  # the evidence follows its record, digests made again: only the id is shared
+            ev['record_id'] = first['id']
+            ev['digest'] = report.evidence_digest(ev)
+        self.assertTrue(any(f"id {first['id']!r} is also the id of execution_records/0" in p
+                            for p in report.validate(doc)), report.validate(doc))
+
+    def test_two_pieces_of_evidence_with_one_id_are_refused(self):
+        doc = valid_report()
+        first, second = doc['execution_records'][:2]
+        second['evidence'][0]['id'] = first['evidence'][0]['id']  # the id is not under the digest
+        self.assertTrue(any(f"evidence id {first['evidence'][0]['id']!r} is also used in execution_records/0" in p
+                            for p in report.validate(doc)), report.validate(doc))
+
+
 class EnvironmentBuildMeasure(unittest.TestCase):
     """〈定義：環境建置的量測〉 in the report (TK-ENV-006)."""
 

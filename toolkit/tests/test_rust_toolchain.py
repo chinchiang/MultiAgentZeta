@@ -161,6 +161,31 @@ class TheToolchainDigest(unittest.TestCase):
                     self.assertIn(said, check.toolchain_problem(root))
 
 
+    def test_a_file_or_a_link_that_no_component_installed_is_nothing_learned_and_is_named(self):
+        # #175: such a file is in no manifest, so in no digest, and the compiler may still load it
+        def a_file(root):
+            (root / 'lib' / 'libextra.so').write_bytes(b'planted')
+
+        def a_link(root):
+            (root / 'lib' / 'librustc_driver-2.so').symlink_to('/nowhere')
+
+        def many(root):
+            for n in range(7):
+                (root / 'share').mkdir(exist_ok=True)
+                (root / 'share' / f'x{n}').write_bytes(b'')
+        for name, change, said in (('a file', a_file, 'no component installed: lib/libextra.so'),
+                                   ('a link', a_link, 'no component installed: lib/librustc_driver-2.so'),
+                                   ('many', many, 'share/x4 and 2 more')):
+            with self.subTest(name):
+                with tempfile.TemporaryDirectory() as d:
+                    root = Path(d)
+                    toolchain(root, self.FILES, self.OWNERS)
+                    self.assertIsNone(check.toolchain_problem(root))
+                    change(root)
+                    self.assertIsNone(check.toolchain_digest(root))
+                    self.assertIn(said, check.toolchain_problem(root))
+
+
 class WhatTheRepositoryPins(unittest.TestCase):
     """The files as they are in the repository agree with one another."""
 
