@@ -100,6 +100,25 @@ class WhatACapabilityCheckAccepts(unittest.TestCase):
                 if not ok:
                     self.assertIn(stands.replace('_', ' '), rec['problems'][0])
 
+    def test_the_time_of_the_check_is_one_moment_however_it_is_written(self):
+        # #179: without a zone it is UTC, with one it is converted; each of these is 2026-11-30T00:00:00Z
+        from datetime import datetime, timedelta, timezone
+        taipei = timezone(timedelta(hours=8))
+        for now in (self.NOW, '2026-11-30T08:00:00+08:00', '2026-11-29T19:00:00-05:00', '2026-11-30T00:00:00',
+                    datetime(2026, 11, 30), datetime(2026, 11, 30, tzinfo=timezone.utc), datetime(2026, 11, 30, 8, tzinfo=taipei)):
+            for verified_at, stands in (('2026-11-29T12:00:00Z', 'fresh'), ('2026-11-28T23:59:59Z', 'expired'),
+                                        ('2026-11-30T00:00:01Z', 'in_future')):
+                with self.subTest(now=now, verified_at=verified_at):
+                    got, rec = model_registry.check_capabilities(self.entry(verified_at), now=now)
+                    self.assertEqual((got, rec['verification']), (stands == 'fresh', stands))
+
+    def test_a_time_of_the_check_that_is_no_time_is_a_problem_not_an_error(self):
+        for now in ('yesterday', '', '2026-02-30T00:00:00Z', 7, ['2026-11-30T00:00:00Z']):
+            with self.subTest(now=now):
+                got, rec = model_registry.check_capabilities(self.entry('2026-11-29T12:00:00Z'), now=now)
+                self.assertEqual((got, rec['verification'], rec['probed']), (False, None, False))
+                self.assertIn('is not a time', rec['problems'][0])
+
     def test_a_verification_dated_in_the_future_is_probed_like_a_missing_one(self):
         asked = []
         ok, rec = model_registry.check_capabilities(self.entry('2099-01-01T00:00:00Z'), now=self.NOW,

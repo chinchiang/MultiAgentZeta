@@ -249,7 +249,8 @@ class PinnedComponents(unittest.TestCase):
                         'engine': {'version': '29.1.3'}},
               'services': {'db': {'image': 'registry.test/pg:17', 'digest': 'sha256:' + 'c' * 64}},
               'build_images': {'box': {'image': 'registry.test:5000/box:1.2', 'digest': 'sha256:' + 'd' * 64}}}
-    LOCK = '# pinned\nattrs==26.1.0 \\\n    --hash=sha256:aaa\nrpds-py==1.0 \\\n    --hash=sha256:bbb \\\n    --hash=sha256:ccc\n'
+    HASHES = ['sha256:' + c * 64 for c in 'abc']
+    LOCK = ('# pinned\nattrs==26.1.0 \\\n    --hash={}\nrpds-py==1.0 \\\n    --hash={} \\\n    --hash={}\n').format(*HASHES)
     WORKFLOWS = {'ci.yml': '      - uses: actions/checkout@' + '1' * 40 + '  # v4.4.0\n      - uses: actions/cache@v4\n'}
     TEMPLATE = policy.load_template()
 
@@ -264,8 +265,8 @@ class PinnedComponents(unittest.TestCase):
                                        'digest': 'sha256:' + 'c' * 64})
         self.assertEqual((found['box']['kind'], found['box']['version']), ('build_image', '1.2'))  # the port is no tag
         self.assertEqual(found['attrs'], {'component': 'attrs', 'kind': 'python_package', 'version': '26.1.0',
-                                          'source': 'PyPI, toolkit/requirements.lock', 'digest': 'sha256:aaa'})
-        self.assertEqual(found['rpds-py']['digest'], 'sha256:bbb, sha256:ccc')
+                                          'source': 'PyPI, toolkit/requirements.lock', 'digest': self.HASHES[0]})
+        self.assertEqual(found['rpds-py']['digest'], f'{self.HASHES[1]}, {self.HASHES[2]}')
         self.assertEqual(found['actions/checkout'], {'component': 'actions/checkout', 'kind': 'ci_action', 'version': 'v4.4.0',
                                                      'source': 'github.com/actions/checkout', 'digest': 'git:' + '1' * 40})
         self.assertEqual((found[self.TEMPLATE['policy_template_id']]['kind'], found['sql-rls-v4']['kind']), ('rule', 'rule'))
@@ -300,6 +301,26 @@ class PinnedComponents(unittest.TestCase):
         self.assertEqual(group['gaps'], [{'component': 'engine', 'kind': 'tool', 'missing': ['source', 'digest']},
                                          {'component': 'actions/cache', 'kind': 'ci_action', 'missing': ['digest']}])
         self.assertEqual((group['cases'], group['met']), (len(components), len(components) - 2))
+
+    def test_a_digest_that_is_not_one_of_its_kind_is_no_digest(self):
+        # #177: a tag, too few digits or a list where the digest goes pins nothing, whatever the change record says
+        sha, commit = 'sha256:' + 'a' * 64, 'git:' + '1' * 40
+        for kind, digest in (('service_image', 'latest'), ('service_image', 'sha256:zz'), ('tool', 'sha256:' + 'A' * 64),
+                             ('tool', 'a' * 64), ('ci_action', 'git:v4'), ('ci_action', sha), ('rule', commit),
+                             ('python_package', f'{sha},{sha}'), ('python_package', 'md5:' + 'a' * 32),
+                             ('build_image', [sha]), ('tool', {'sha256': 'a' * 64}), ('tool', 7), ('another kind', sha)):
+            with self.subTest(kind=kind, digest=digest):
+                component = {**PINNED[0], 'kind': kind, 'digest': digest}
+                pinned = digest if isinstance(digest, str) else 'x'
+                group = self.group([component], [{**CHANGES[0], 'pinned': {'tool-a': '1.0' if kind == 'rule' else pinned}}])
+                self.assertEqual(group['result'], 'not_passed')
+                self.assertEqual(group['gaps'], [{'component': 'tool-a', 'kind': kind, 'missing': ['digest']}])
+        for kind, digest in (('tool', sha), ('service_image', sha), ('build_image', sha), ('ci_action', commit),
+                             ('python_package', sha), ('python_package', f'{sha}, {sha}'), ('rule', sha)):
+            with self.subTest(kind=kind, digest=digest):
+                component = {**PINNED[0], 'kind': kind, 'digest': digest}
+                group = self.group([component], [{**CHANGES[0], 'pinned': {'tool-a': '1.0' if kind == 'rule' else digest}}])
+                self.assertEqual((group['result'], group['gaps']), ('passed', []))
 
     def test_a_component_no_change_record_names_fails_the_group(self):
         self.assertEqual(self.group(PINNED, CHANGES)['result'], 'passed')
@@ -379,10 +400,15 @@ class PinnedComponents(unittest.TestCase):
             (flows / 'a.yml').write_text('    - uses: actions/one@' + '1' * 40 + '\n', encoding='utf-8')
             (flows / 'b.yaml').write_text('    - uses: actions/two@' + '2' * 40 + '\n', encoding='utf-8')
             (flows / 'notes.txt').write_text('    - uses: actions/three@' + '3' * 40 + '\n', encoding='utf-8')
+            # #178: an action of this repository runs the actions it names; another file beside it does not
+            for name, action in (('action.yml', 'four'), ('action.yaml', 'five'), ('notes.yml', 'six')):
+                local = Path(d) / '.github' / 'actions' / action
+                local.mkdir(parents=True)
+                (local / name).write_text(f'    - uses: actions/{action}@' + '4' * 40 + '\n', encoding='utf-8')
             with mock.patch.object(acceptance, 'REPO', Path(d)):
                 found, _, _ = acceptance.repository_components()
         actions = sorted(c['component'] for c in found if c['kind'] == 'ci_action')
-        self.assertEqual(actions, ['actions/one', 'actions/two'])
+        self.assertEqual(actions, ['actions/five', 'actions/four', 'actions/one', 'actions/two'])
 
     def test_the_repository_pins_everything_and_its_gaps_are_the_known_ones(self):
         found, changes, kinds = acceptance.repository_components()

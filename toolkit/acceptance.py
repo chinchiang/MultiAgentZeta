@@ -231,6 +231,19 @@ def _sha256(text):
     return control.text_digest(text)
 
 
+# 〈定義：v0.1 驗收〉 (#177): what a digest of each kind looks like. One that does not look like it pins nothing.
+_SHA256 = r'sha256:[0-9a-f]{64}'
+DIGEST_SHAPE = {'tool': re.compile(_SHA256), 'service_image': re.compile(_SHA256), 'build_image': re.compile(_SHA256),
+                'rule': re.compile(_SHA256), 'ci_action': re.compile(r'git:[0-9a-f]{40}'),
+                'python_package': re.compile(rf'{_SHA256}(?:, {_SHA256})*')}
+
+
+def is_digest(component):
+    """Whether the component's digest is one of its kind."""
+    shape, digest = DIGEST_SHAPE.get(component.get('kind')), component.get('digest')
+    return bool(shape and isinstance(digest, str) and shape.fullmatch(digest))
+
+
 def pinned_now(component):
     """What a change record must have tested for this component (〈定義：v0.1 驗收〉 變更紀錄): the digest of an
     outside component; the version of a rule of the toolkit, whose file digest changes with any change of its code,
@@ -268,12 +281,13 @@ def _supply_chain(found, changes, kinds=None):
             tested.setdefault(name, set()).add(change['pinned'][name])
     gaps = []
     for c in found:
-        missing = [f for f in ('version', 'source', 'digest') if not c[f]]
+        # a digest that is not one of its kind (a tag, too few digits, a list) is no digest
+        missing = [f for f in ('version', 'source', 'digest') if not c[f] or (f == 'digest' and not is_digest(c))]
         if missing:
             gaps.append({'component': c['component'], 'kind': c['kind'], 'missing': missing})
         kind = f'kind:{c["kind"]}'
         named = c['component'] in tested or kind in tested
-        now = pinned_now(c)
+        now = pinned_now(c) if 'digest' not in missing else None
         covered = (c['component'] in tested and (now is None or now in tested[c['component']])) or \
                   (kind in tested and kinds.get(c['kind']) in tested[kind])
         if not named:
@@ -378,6 +392,11 @@ def repository_components():
     matrix = e1.load_matrix()
     workflows = {p.name: p.read_text(encoding='utf-8') for p in sorted((REPO / '.github' / 'workflows').iterdir())
                  if p.suffix in ('.yml', '.yaml')}
+    # #178: an action of this repository (./path) runs the actions it names: they are components as well
+    local = REPO / '.github' / 'actions'
+    workflows.update({p.relative_to(REPO).as_posix(): p.read_text(encoding='utf-8')
+                      for p in sorted(local.rglob('action.y*ml') if local.is_dir() else [])
+                      if p.name in ('action.yml', 'action.yaml')})
     lock = (Path(__file__).with_name('requirements.lock')).read_text(encoding='utf-8')
     found = components(matrix, lock, workflows, policy.load_template())
     return found, matrix.get('changes'), kind_pins(found, lock)
