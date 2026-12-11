@@ -320,30 +320,53 @@ CREDENTIALS = {'GEMINI_API_KEY': 'g-key', 'MAZ_REVIEW_GITHUB_TOKEN': 'gh-token',
                # a name that says nothing of a credential, a value that holds one
                'DATABASE_URL': 'postgres://app:hunter2@db.internal/app', 'REDIS_URL': 'redis://:s3cret@cache:6379',
                'SUPABASE_DB_URL': 'postgresql://postgres:pw@127.0.0.1:54322/postgres', 'AUTH_HEADER': 'Bearer abc',
-               'SENTRY_DSN': 'https://k@o1.ingest.example/1', 'LEAKED': 'sb_secret_0123456789abcdefghij'}
-NEEDED = {'PATH': '/usr/bin:/bin', 'HOME': '/home/u', 'DOCKER_HOST': 'unix:///var/run/docker.sock',
-          'MAZ_SUPABASE_BIN': '/opt/supabase', 'LANG': 'C.UTF-8', 'HOME_URL': 'https://example.com/x',
-          'HTTP_PROXY_HOST': 'http://proxy@gw:8080'}
+               'SENTRY_DSN': 'https://k@o1.ingest.example/1', 'LEAKED': 'sb_secret_0123456789abcdefghij',
+               # #181: what a list of credential names missed, and a token under a name that says nothing
+               'DB_PASS': 'p', 'MYSQL_PWD': 'p', 'PGPASS': 'p', 'PASSPHRASE': 'p', 'CI_JOB': 'sbp_0123456789abcdef',
+               'BASIC': 'Basic dXNlcjpwYXNz', 'PGCONN': 'host=db password=hunter2'}
+# what a child does not need: nothing of it is a credential, and it is not passed either
+UNLISTED = {'MAZ_SUPABASE_BIN': '/opt/supabase', 'HOME_URL': 'https://example.com/x', 'EDITOR': 'vi',
+            'HTTP_PROXY_HOST': 'http://proxy@gw:8080', 'GIT_CONFIG_KEY_0': 'http.proxy', 'DOCKER_HOSTS': 'x', 'lang': 'x'}
+NEEDED = {'PATH': '/usr/bin:/bin', 'HOME': '/home/u', 'DOCKER_HOST': 'ssh://builder@host', 'LANG': 'C.UTF-8',
+          'LC_ALL': 'C.UTF-8', 'SSH_AUTH_SOCK': '/run/user/1000/ssh-agent', 'XDG_RUNTIME_DIR': '/run/user/1000',
+          'HTTPS_PROXY': 'http://gw:8080', 'no_proxy': 'localhost', 'SSL_CERT_FILE': '/etc/ssl/ca.pem', 'TMPDIR': '/tmp'}
 
 
 class ChildProcessesGetNoCredential(unittest.TestCase):
     """〈定義：E1 隔離〉 子程序的環境變數 (TK-IDN-005, #112)."""
 
     def setUp(self):
-        patcher = mock.patch.dict('os.environ', {**CREDENTIALS, **NEEDED})
+        patcher = mock.patch.dict('os.environ', {**CREDENTIALS, **UNLISTED, **NEEDED}, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
 
     def assert_clean(self, env):
         self.assertIsNotNone(env)
-        for name in CREDENTIALS:
-            self.assertNotIn(name, env)
-        for name, value in NEEDED.items():
-            self.assertEqual(env.get(name), value)
+        self.assertEqual(env, NEEDED)  # nothing else: no credential, and no variable a child has no use for
 
     def test_the_environment_of_a_child_drops_credentials_and_keeps_the_rest(self):
         self.assert_clean(transport.child_env())
-        self.assertEqual(transport.child_env({'PGPASSWORD': 'observer'})['PGPASSWORD'], 'observer')  # handed over on purpose
+        self.assertEqual(transport.child_env({'PGPASSWORD': 'observer'}), {**NEEDED, 'PGPASSWORD': 'observer'})  # on purpose
+
+    def test_a_listed_variable_whose_value_holds_a_credential_is_not_passed(self):
+        # a proxy with a password in its URL: the stack's CLI would hand it to the project's config
+        for name, value in (('HTTPS_PROXY', 'http://user:hunter2@gw:8080'), ('DOCKER_HOST', 'tcp://u:pw@host:2376'),
+                            ('LC_ALL', 'sb_secret_0123456789abcdefghij')):
+            with self.subTest(name=name), mock.patch.dict('os.environ', {name: value}):
+                self.assertEqual(transport.child_env(), {k: v for k, v in NEEDED.items() if k != name})
+
+    def test_the_operator_declares_what_else_the_children_get(self):
+        # #181: MAZ_CHILD_ENV widens the list, not what a credential is
+        # (a declared value is judged by what the scanner knows: CI_JOB's sbp_ token is not declared here, since no
+        # rule of the scanner knows it. What the operator declares is the operator's to answer for.)
+        declared = 'EDITOR, MAZ_SUPABASE_BIN HOME_URL,GEMINI_API_KEY DB_PASS\tDATABASE_URL LEAKED NOT_SET'
+        with mock.patch.dict('os.environ', {'MAZ_CHILD_ENV': declared}):
+            env = transport.child_env()
+        self.assertEqual(env, {**NEEDED, 'EDITOR': 'vi', 'MAZ_SUPABASE_BIN': '/opt/supabase',
+                               'HOME_URL': 'https://example.com/x'})
+        for declared in ('', ' ', ','):
+            with self.subTest(declared=declared), mock.patch.dict('os.environ', {'MAZ_CHILD_ENV': declared}):
+                self.assert_clean(transport.child_env())
 
     def test_a_value_that_cannot_be_scanned_is_not_passed(self):
         # 〈定義：E1 隔離〉 子程序的環境變數: a JWT nested too deep to judge, under a name that says nothing
@@ -352,10 +375,9 @@ class ChildProcessesGetNoCredential(unittest.TestCase):
         deep = jwts.with_payload(jwts.nested(secrets_scan.MAX_DEPTH + 1))
         with self.assertRaises(secrets_scan.ScanFailed):
             secrets_scan.Scanner(b'x' * 16).scan(deep)
-        with mock.patch.dict('os.environ', {'PLAIN_SETTING': deep}):
+        with mock.patch.dict('os.environ', {'PLAIN_SETTING': deep, 'MAZ_CHILD_ENV': 'PLAIN_SETTING'}):
             env = transport.child_env()
-        self.assertNotIn('PLAIN_SETTING', env)
-        self.assert_clean(env)
+        self.assert_clean(env)  # declared, and still not passed
 
     def captured(self, call):
         seen = {}
