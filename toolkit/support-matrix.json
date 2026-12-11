@@ -99,6 +99,11 @@
      "components": ["sql-rls-v3"],
      "pinned": {"sql-rls-v3": "v3"},
      "test_record": "GitHub Actions env-tests run 48274635420 and docs-check run 48274635399 on pull request 170 (2026-12-09): the fast and environment tests extract the migrations of every sample with sql-rls-v3 and find them fully resolved; a create table it cannot read, a create schema with statements inside it and a statement naming standard_conforming_strings are listed as unresolved; the acceptance of the repository's own set found no gap other than this record",
+     "rollback": "revert the commit that changed the rule (toolkit/extract.py and toolkit/support-matrix.json together); the earlier rule is in the version history"},
+    {"date": "2026-12-11",
+     "components": ["sql-rls-v4"],
+     "pinned": {"sql-rls-v4": "v4"},
+     "test_record": "GitHub Actions env-tests run 48728952484 and docs-check run 48728952434 on pull request 176 (2026-12-11): the fast and environment tests extract the migrations of every sample with sql-rls-v4 and find them fully resolved; a create table whose name goes on past what the rule reads and a statement with a name longer than 63 bytes are listed as unresolved; the clauses of a policy are read as the earlier pattern read them; the acceptance of the repository's own set found no gap other than this record",
      "rollback": "revert the commit that changed the rule (toolkit/extract.py and toolkit/support-matrix.json together); the earlier rule is in the version history"}
   ]
 }
