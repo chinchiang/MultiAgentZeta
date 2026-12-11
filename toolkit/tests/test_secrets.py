@@ -51,12 +51,19 @@ def planted_project(test):
     return project
 
 
+def ready_stack():
+    """A `prepare` of a scripted stack that is ready. A run needs one to reach its review: a run blocked at its
+    environment sends nothing to a model (#186), and the sample's own recipe does not pin a planted project."""
+    from toolkit.tests import scripted
+    return scripted.prepare_with(scripted.World(attempt=(403, [])))[0]
+
+
 def run_planted(test, responses=None, scanner=None, **options):
     project = planted_project(test)
     m = manifest('vulnerable')
     m['target'] = {'project': str(project), 'source_digest': e1.source_digest(project)}
     adapter = adapters.Replay(responses if responses is not None else recorded())
-    result = scan.run(m, model=adapter, scanner=scanner, **options)
+    result = scan.run(m, model=adapter, scanner=scanner, **{'prepare': ready_stack(), **options})
     return result, adapter, project
 
 
@@ -358,14 +365,14 @@ class NoValueIsKept(unittest.TestCase):
         m1['target'] = {'project': str(project), 'source_digest': e1.source_digest(project)}
         m2 = copy.deepcopy(m1)
         m2['id'] = 'completely-different-manifest-id'
-        r1 = scan.run(m1, model=adapters.Replay(recorded())).report
-        r2 = scan.run(m2, model=adapters.Replay(recorded())).report
+        r1 = scan.run(m1, prepare=ready_stack(), model=adapters.Replay(recorded())).report
+        r2 = scan.run(m2, prepare=ready_stack(), model=adapters.Replay(recorded())).report
         fp1 = next(f['fingerprint'] for f in r1['model_review']['secrets']['project']['findings'] if f['kind'] == 'source')
         fp2 = next(f['fingerprint'] for f in r2['model_review']['secrets']['project']['findings'] if f['kind'] == 'source')
         self.assertEqual(fp1, fp2)
         m3 = copy.deepcopy(m1)
         m3['secret_salt'] = project_salt(project, 'another-project-secret-salt-0123456789')
-        r3 = scan.run(m3, model=adapters.Replay(recorded())).report
+        r3 = scan.run(m3, prepare=ready_stack(), model=adapters.Replay(recorded())).report
         fp3 = next(f['fingerprint'] for f in r3['model_review']['secrets']['project']['findings'] if f['kind'] == 'source')
         self.assertNotEqual(fp1, fp3)
 

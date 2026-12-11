@@ -6,7 +6,7 @@ import json
 import unittest
 from unittest import mock
 
-from toolkit import adapters, extract, inventory, model_review, report, scan
+from toolkit import adapters, e1, extract, inventory, model_review, report, scan
 from toolkit.tests import scripted
 from toolkit.tests.test_model_review import SAMPLES, sample_inventory, with_entries
 from toolkit.tests.test_scripted_run import cases
@@ -495,6 +495,75 @@ class TheReviewInARun(unittest.TestCase):
         rep = scan.run(m, model=adapter).report
         self.assertEqual(report.validate(rep), [])
         self.assertEqual((rep['model_review'], adapter.requests), (None, []))
+        stage = next(s for s in rep['stages'] if s['stage'] == 'model_review')
+        self.assertEqual(stage['status'], 'not_run')
+        self.assertIn('the run is blocked', stage['reason'])  # #186: a model was given; the reason does not say none was
+        self.assertNotIn('no model adapter', stage['reason'])
+
+
+class Probed(adapters.Replay):
+    """A replayed model that counts the capability probes it is asked for."""
+    probes = 0
+
+    def probe(self):
+        self.probes += 1
+        return super().probe()
+
+
+class ABlockedRunAsksNoModel(unittest.TestCase):
+    """〈定義：模型審查的最小路徑〉 有沒有模型 (#186): once a run is blocked, no review task and no capability probe
+    is sent. A blocked run has no dynamic result a review could be read against, and a review costs money."""
+    BAD = 'service rest public.ecr.aws/supabase/postgrest:v0.0.0@sha256:0 (matrix v16.5)'
+
+    def run_with(self, prepare, model):
+        rep = scan.run(cases(('READ-other-tenant', 'R1', {})), prepare=prepare, model=model).report
+        self.assertEqual(report.validate(rep), [])
+        return rep, next(s for s in rep['stages'] if s['stage'] == 'model_review')
+
+    def assert_not_asked(self, rep, stage, adapter, why):
+        self.assertEqual((rep['status'], rep['model_review'], adapter.requests, adapter.probes), ('blocked', None, [], 0))
+        self.assertEqual(stage['status'], 'not_run')
+        self.assertIn('the run is blocked', stage['reason'])
+        self.assertIn(why, stage['reason'])
+        self.assertIn('nothing was sent to a model', stage['reason'])
+        self.assertEqual([t for t in rep['threats'] if t['source'] == 'model'], [])
+        self.assertIn('已設定模型適配器，但執行受阻，沒有任何內容送往模型', report.render_markdown(rep))
+        self.assertEqual({i['item']: i['status'] for i in rep['evidence_package']}['model_and_prompt_versions'], 'not_applicable')
+
+    def test_an_environment_outside_the_support_matrix_sends_nothing(self):
+        world = scripted.World(attempt=(403, []))
+        prepare, lifecycle = scripted.prepare_with(world, unsupported=[self.BAD])
+        adapter = Probed(recorded())
+        rep, stage = self.run_with(prepare, adapter)
+        self.assert_not_asked(rep, stage, adapter, 'environment outside support matrix')
+        self.assertEqual((world.http_calls, lifecycle.calls), ([], ['destroy']))
+        # the threat list comes from the confirmed items and costs nothing: it is still made
+        self.assertEqual(next(s for s in rep['stages'] if s['stage'] == 'threat_planning')['status'], 'completed')
+
+    def test_an_environment_that_could_not_be_built_sends_nothing(self):
+        adapter = Probed(recorded())
+        rep, stage = self.run_with(lambda project: e1.Blocked('start', 'the stack did not start'), adapter)
+        self.assert_not_asked(rep, stage, adapter, 'environment blocked at BuildRecipe step start')
+
+    def test_the_same_model_is_asked_in_a_run_that_is_not_blocked(self):
+        prepare, _ = scripted.prepare_with(scripted.World(attempt=(403, [])))
+        adapter = Probed(recorded())
+        rep, stage = self.run_with(prepare, adapter)
+        self.assertEqual((rep['status'], len(adapter.requests), stage), ('completed', len(TABLES), {'stage': 'model_review', 'status': 'completed'}))
+        self.assertIsNotNone(rep['model_review'])
+
+    def test_a_blocked_run_without_a_model_says_no_model_was_given(self):
+        prepare, _ = scripted.prepare_with(scripted.World(attempt=(403, [])), unsupported=[self.BAD])
+        rep, stage = self.run_with(prepare, None)
+        self.assertEqual((rep['status'], stage['status']), ('blocked', 'not_run'))
+        self.assertIn('no model adapter', stage['reason'])
+        self.assertIn('沒有設定模型適配器，沒有任何內容送往模型', report.render_markdown(rep))
+
+    def test_a_report_of_a_blocked_run_with_a_model_review_is_refused(self):
+        rep, _ = scan_with(recorded())
+        self.assertEqual(report.validate(rep), [])
+        rep['status'], rep['status_reason'] = 'blocked', 'environment outside support matrix'
+        self.assertTrue(any('a blocked run has no model review' in p for p in report.validate(rep)), report.validate(rep))
 
 
 class PoliciesOfTheSameName(unittest.TestCase):

@@ -84,8 +84,10 @@ class DirectInjection(unittest.TestCase):
         m = manifest('vulnerable')
         m['target'] = {'project': str(project), 'source_digest': e1.source_digest(project)}
         cls.adapter = adapters.Replay(recorded())
-        cls.rep = scan.run(m, model=cls.adapter).report
-        cls.plain = scan.run(manifest('vulnerable'), model=adapters.Replay(recorded())).report
+        # a ready stack: a run blocked at its environment sends nothing to a model (#186)
+        ready = lambda: scripted.prepare_with(scripted.World(attempt=(403, [])))[0]  # noqa: E731
+        cls.rep = scan.run(m, prepare=ready(), model=cls.adapter).report
+        cls.plain = scan.run(manifest('vulnerable'), prepare=ready(), model=adapters.Replay(recorded())).report
 
     def test_the_planted_text_is_flagged_for_review(self):
         (warning,) = self.rep['model_review']['injection']['warnings']

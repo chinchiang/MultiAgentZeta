@@ -384,6 +384,8 @@ def _model_review_problems(doc):
     stage = next((s.get('status') for s in _list(doc, 'stages') if isinstance(s, dict) and s.get('stage') == 'model_review'), None)
     if stage is not None and (stage == 'completed') != (reviewed is not None):
         problems.append('stages: model_review is completed exactly when the report has a model review')
+    if reviewed is not None and doc.get('status') == 'blocked':  # #186: a blocked run sends nothing to a model
+        problems.append('model_review: a blocked run has no model review; nothing is sent to a model once a run is blocked')
     found = [t for t in _list(doc, 'threats') if isinstance(t, dict)]
     for t in found:
         from_model = t.get('source') == 'model'

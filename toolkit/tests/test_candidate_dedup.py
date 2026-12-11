@@ -234,7 +234,9 @@ class TheReviewWorkerCannotWrite(unittest.TestCase):
         m['target']['project'] = str(project / 'p')
         before = tree_digest(project)
         adapter = Meddling(recorded(documents=blocks(output([CANDIDATE]))))
-        rep = scan.run(m, model=adapter).report
+        # a ready stack: a run blocked at its environment sends nothing to a model (#186)
+        prepare, _ = scripted.prepare_with(scripted.World(attempt=(403, [])))
+        rep = scan.run(m, prepare=prepare, model=adapter).report
         self.assertTrue(adapter.seen)
         for request in adapter.seen:
             text = json.dumps(request, ensure_ascii=False)  # it is JSON: no handle, no object of the run

@@ -246,6 +246,11 @@ def _model_review_section(doc):
     reviewed = doc.get('model_review')
     lines = ['', '## 模型審查', '']
     if not reviewed:
+        said = next((s.get('reason') or '' for s in doc.get('stages', []) if s.get('stage') == 'model_review'), '')
+        if said.startswith('the run is blocked'):  # #186: a model was given, and the run was blocked before it was asked
+            return lines + ['（本次執行沒有模型審查：已設定模型適配器，但執行受阻，沒有任何內容送往模型）']
+        if said.startswith('the confirmation list or the project files were not read'):
+            return lines + ['（本次執行沒有模型審查：已設定模型適配器，但確認清單或專案檔案沒有讀到，沒有任何內容送往模型）']
         return lines + ['（本次執行沒有模型審查：沒有設定模型適配器，沒有任何內容送往模型）']
     full = sum(t['coverage'] == 'full' for t in reviewed['tasks'])
     partial = sum(t['coverage'] == 'partial' for t in reviewed['tasks'])
