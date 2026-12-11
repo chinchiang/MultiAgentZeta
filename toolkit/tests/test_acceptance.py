@@ -59,9 +59,8 @@ def groups(record):
     return {g['group']: g for g in record['groups']}
 
 
-# What the supply-chain group reports of the repository as it is, written here by hand: rule sql-rls-v4 (#173) has
-# no change record yet, since a record cites a CI run that tested it.
-KNOWN_GAPS = [{'component': 'sql-rls-v4', 'kind': 'rule', 'missing': ['change_record']}]
+# What the supply-chain group reports of the repository as it is, written here by hand: nothing is missing.
+KNOWN_GAPS = []
 # What that comes to: the group, and the exit status of the acceptance of the repository's own set
 SUPPLY_CHAIN, EXIT = ('not_passed', 1) if KNOWN_GAPS else ('passed', 0)
 
