@@ -462,7 +462,7 @@ def _keep_verification(verifications, entry, tag, ok, check, checked_at):
         return 'no credential'
     unreadable = verifications.problem
     if ok and check['probed']:
-        moment = checked_at if isinstance(checked_at, str) else control.utc_text(checked_at)
+        moment = control.utc_text(model_registry.moment(checked_at))  # UTC text, whatever zone it was given in
         problem = verifications.record(entry, tag, moment)
         return f'not written: {problem}' if problem else 'written'
     if unreadable:

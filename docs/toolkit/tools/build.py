@@ -308,7 +308,8 @@ def validate_versions(snapshot):
 CRATE_ROOT = re.compile(r'rust/[^/]+/src/(main|lib)\.rs')
 FORBID_UNSAFE = re.compile(r'^#!\[forbid\(unsafe_code\)\]\s*$', re.M)
 # TK-SUP-002: an action is named by the commit it is, not by a tag that can be moved.
-WORKFLOW = re.compile(r'\.github/workflows/[^/]+\.ya?ml')
+# and an action of this repository (./path), which runs the actions it names
+WORKFLOW = re.compile(r'\.github/workflows/[^/]+\.ya?ml|\.github/actions/(?:[^/]+/)+action\.ya?ml')
 # The key `uses` however YAML lets it be written: in a block mapping (`uses:`, `- uses:`), in a flow mapping
 # (`{uses: ...}`, `{name: a, uses: ...}`), quoted (`"uses":`, `'uses':`), with spaces before the colon. Its value is
 # the rest of that line up to a space, a comma or a closing brace; a value on the lines after it (`|`, `>`) or none

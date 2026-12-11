@@ -107,6 +107,19 @@ def _parse_utc(ts):
         return None
 
 
+def moment(value):
+    """value as an aware UTC datetime, or None when it is no time: a datetime (one without a zone is taken as
+    UTC, as control.utc_text takes it) or ISO 8601 text ending in Z or in an offset (#179)."""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value[:-1] + '+00:00' if value.endswith('Z') else value)
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
 def first_step_problems(entry):
     """〈定義：模型審查的最小路徑〉 執行前能力檢查 step 1 (TK-MOD-010, TK-MOD-008): why the registry entry itself
     cannot be used, the first reason only: fields missing, a status other than active, no structured output without
@@ -134,7 +147,7 @@ def check_capabilities(entry, *, now=None, probe=None, ledger=None, ttl_hours=24
     stays as uncertain. Every one of the three must be True.
     Returns (ok: bool, record: dict); record['verification'] says how the cached verification stood.
     """
-    now_dt = _parse_utc(now) if isinstance(now, str) else (now or datetime.now(timezone.utc))
+    now_dt = datetime.now(timezone.utc) if now is None else moment(now)
     problems = entry_problems(entry)
     record = {
         'model_id': entry.get('model_id') if isinstance(entry, dict) else None,
@@ -154,6 +167,9 @@ def check_capabilities(entry, *, now=None, probe=None, ledger=None, ttl_hours=24
         'probe_reserved_usd': 0.0,
         'problems': list(problems),
     }
+    if now_dt is None:  # #179: a time that cannot be read is a problem of the check, not an error of the program
+        record['problems'].append(f'the time of the check ({now!r}) is not a time')
+        return False, record
     if problems:
         return False, record
     first = first_step_problems(entry)

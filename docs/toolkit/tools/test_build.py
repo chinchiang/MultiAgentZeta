@@ -755,10 +755,17 @@ class WorkflowActions(unittest.TestCase):
         self.assertEqual([p for p in build.check_docs({**make(), '.github/workflows/w.yml': text}).problems], [])
 
     def test_a_file_that_is_no_workflow_is_not_looked_at(self):
-        for path in ('.github/workflows/sub/w.yml', '.github/actions/a/action.yml', 'samples/a/.github/workflows/w.yml',
-                     '.github/workflows/notes.md'):
+        for path in ('.github/workflows/sub/w.yml', '.github/actions/a/notes.yml', 'samples/a/.github/workflows/w.yml',
+                     '.github/workflows/notes.md', '.github/actions/action.yml', 'samples/a/.github/actions/a/action.yml'):
             with self.subTest(path=path):
                 self.assertEqual(self.workflow('actions/checkout@v4', path), set())
+
+    def test_an_action_of_this_repository_is_looked_at_as_a_workflow_is(self):
+        # #178: a workflow that uses ./path runs the actions that action names
+        for path in ('.github/actions/a/action.yml', '.github/actions/a/action.yaml', '.github/actions/group/a/action.yml'):
+            with self.subTest(path=path):
+                self.assertEqual(self.workflow('actions/checkout@v4', path), {('action-unpinned', path)})
+                self.assertEqual(self.workflow(f'actions/checkout@{COMMIT}', path), set())
 
 
 class Markers(unittest.TestCase):

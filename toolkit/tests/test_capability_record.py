@@ -190,6 +190,16 @@ class TheReviewKeepsWhatItsProbeFound(Workspace):
         written = json.loads(self.path.read_text(encoding='utf-8'))['verifications'][0]['verified_at']
         self.assertEqual(written, '2026-12-08T02:00:00Z')  # not 10:00 with a Z after it
 
+    def test_a_time_given_as_text_in_another_zone_or_without_one_is_written_as_utc_too(self):
+        from datetime import datetime
+        for now in ('2026-12-08T10:00:00+08:00', '2026-12-08T02:00:00Z', datetime(2026, 12, 8, 2, 0)):  # #179
+            with self.subTest(now=now):
+                self.path.unlink(missing_ok=True)
+                check, _, _ = self.review(now=now)
+                self.assertEqual(check['verification_record'], 'written')
+                written = json.loads(self.path.read_text(encoding='utf-8'))['verifications'][0]['verified_at']
+                self.assertEqual(written, '2026-12-08T02:00:00Z')
+
     def test_a_probe_that_succeeds_is_written_and_the_next_run_within_the_period_does_not_probe(self):
         check, adapter, rec = self.review()
         self.assertEqual((adapter.probes, check['probed'], check['verification']), (1, True, 'missing'))
