@@ -8,7 +8,7 @@ from pathlib import Path
 
 from toolkit import inventory, report, scan, threats
 from toolkit.tests import scripted
-from toolkit.tests.test_scan import OWNER_ITEM, TENANT_ITEM, manifest, manifest_for_recipe_change
+from toolkit.tests.test_scan import OWNER_ITEM, TENANT_ITEM, drop_identity, manifest, manifest_for_recipe_change
 from toolkit.tests.test_scripted_run import cases, run
 
 DENIED = (403, [])
@@ -251,7 +251,7 @@ class ControlledConversion(unittest.TestCase):
     def test_an_identity_the_recipe_does_not_provide_is_a_missing_precondition(self):
         with tempfile.TemporaryDirectory() as d:
             def drop(recipe):
-                recipe['auth']['identities'] = [i for i in recipe['auth']['identities'] if i['name'] != 'other_tenant_user']
+                drop_identity(recipe, 'other_tenant_user')
                 recipe['health']['legit_operations'] = [o for o in recipe['health']['legit_operations']
                                                         if o['identity'] != 'other_tenant_user']
             m = manifest_for_recipe_change(d, drop)

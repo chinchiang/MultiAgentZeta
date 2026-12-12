@@ -328,10 +328,10 @@ class ModelOutputIsNeverACodeFact(unittest.TestCase):
                     extract.require_codefacts(tampered['facts'])
 
 
-def scan_with(responses, m=None, world=None):
+def scan_with(responses, m=None, world=None, the_map=None):
     """A run of read attempts with the replayed model. Returns the report and the adapter."""
     adapter = adapters.Replay(responses) if responses is not None else None
-    prepare, _ = scripted.prepare_with(world or scripted.World(attempt=(403, [])))
+    prepare, _ = scripted.prepare_with(world or scripted.World(attempt=(403, [])), declaration_map=the_map)
     rep = scan.run(m or cases(('READ-other-tenant', 'R1', {})), prepare=prepare, model=adapter).report
     assert report.validate(rep) == [], report.validate(rep)
     return rep, adapter

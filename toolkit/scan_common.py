@@ -17,6 +17,7 @@ FINGERPRINT_VERSION = 'fp-authz-v1'
 class Run:
     report: dict
     markdown: str
+    candidate_declarations: dict | None = None  # 〈定義：候選測試宣告〉: the file beside the report, when there is one
 
 
 def _now():
@@ -149,6 +150,7 @@ class _RunState:
     salt: bytes | None = None  # 〈定義：機密掃描與遮罩〉 鹽值: project-level salt from the control zone
     capability_record: object = None  # path of the control zone's capability verification record, or None
     abort: object = None  # the run's Abort: once requested, nothing more is sent to the model either
+    declaration_map: dict | None = None  # 測試資料對照表 of the recipe the environment was built from, or None
     inputs: dict = field(default_factory=dict)
     jobs: dict = field(default_factory=dict)  # test_id -> {'job_id', 'input_digest'}
     dispatched: set = field(default_factory=set)

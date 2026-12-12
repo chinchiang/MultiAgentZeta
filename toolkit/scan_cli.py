@@ -8,11 +8,12 @@ import signal
 import socket
 from pathlib import Path
 
-from toolkit import control, e1, environment, journal as run_journal, report, scan, scan_common
+from toolkit import candidate_declarations, control, e1, environment, journal as run_journal, report, scan, scan_common
 
 # --- command line (〈定義：命令列入口〉) -----------------------------------------------
 
 REPORT_JSON, REPORT_MARKDOWN, SEAL = 'report.json', 'report.md', 'seal.json'
+PROPOSED = candidate_declarations.FILE
 
 
 def _write_new(directory, name, text, created):
@@ -33,7 +34,7 @@ def _seal(directory, created):
     """TK-DAT-009 封存: record the digest of each file of the report and make the files read-only. The seal lets
     a later change of bytes be noticed; who may write to the directory is for the control area to settle, and
     the directory is never inside the source under test (TK-SBX-005)."""
-    names = [REPORT_JSON, REPORT_MARKDOWN] + [n for n in (run_journal.FILE,) if (directory / n).exists()]
+    names = [REPORT_JSON, REPORT_MARKDOWN] + [n for n in (PROPOSED, run_journal.FILE) if (directory / n).exists()]
     digests = {name: control.file_digest(directory / name) for name in names}
     _write_new(directory, SEAL, json.dumps({'sealed_at': scan_common._now(),
                                             'files': digests}, indent=2) + '\n', created)
@@ -70,7 +71,7 @@ def seal_problems(directory):
     if not isinstance(sealed, dict):
         return [f'{SEAL} is not a seal: it has no list of the files it covers']
     problems = []
-    required = [REPORT_JSON, REPORT_MARKDOWN] + ([run_journal.FILE] if (directory / run_journal.FILE).exists() else [])
+    required = [REPORT_JSON, REPORT_MARKDOWN] + [n for n in (PROPOSED, run_journal.FILE) if (directory / n).exists()]
     problems += [f'{SEAL} does not cover {name}' for name in required if name not in sealed]
     for name, digest in sealed.items():
         if Path(name).name != name or name in ('', '.', '..'):
@@ -142,7 +143,7 @@ def _output_directory(path, manifest):
         raise _Refused(str(e)) from e
     except OSError as e:
         raise _Refused(f'the output directory {path} cannot be used: {e.strerror or e}') from e
-    existing = [name for name in (REPORT_JSON, REPORT_MARKDOWN, SEAL, run_journal.FILE) if (directory / name).exists()]
+    existing = [name for name in (REPORT_JSON, REPORT_MARKDOWN, PROPOSED, SEAL, run_journal.FILE) if (directory / name).exists()]
     if existing:
         raise _Refused(f'{directory} already holds {" and ".join(existing)}; a report is not overwritten, '
                        f'give another directory')
@@ -167,7 +168,7 @@ def load_resume(directory):
     entries, journal_digest, problem = run_journal.read_with_digest(directory)
     if problem:
         raise _Refused(f'cannot resume: {problem}')
-    sealed = [name for name in (REPORT_JSON, REPORT_MARKDOWN, SEAL) if (directory / name).exists()]
+    sealed = [name for name in (REPORT_JSON, REPORT_MARKDOWN, PROPOSED, SEAL) if (directory / name).exists()]
     if sealed:
         changed = seal_problems(directory)
         if changed:
@@ -337,6 +338,8 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
         log.close()
         _write_new(directory, REPORT_JSON, json.dumps(done.report, ensure_ascii=False, indent=2) + '\n', created)
         _write_new(directory, REPORT_MARKDOWN, done.markdown, created)
+        if done.candidate_declarations is not None:  # 〈定義：候選測試宣告〉: the file the report names
+            _write_new(directory, PROPOSED, json.dumps(done.candidate_declarations, ensure_ascii=False, indent=2) + '\n', created)
         _seal(directory, created)
     except (RuntimeError, OSError) as e:
         print(f'failed: {type(e).__name__}: {e}', file=err)
@@ -362,6 +365,8 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
         print(f'reason: {done.report["status_reason"]}', file=out)
     print(f'report: {directory / REPORT_JSON}', file=out)
     print(f'markdown: {directory / REPORT_MARKDOWN}', file=out)
+    if done.candidate_declarations is not None:
+        print(f'candidate declarations: {directory / PROPOSED}', file=out)
     print(f'seal: {directory / SEAL}', file=out)
     return EXIT_REPORT
 

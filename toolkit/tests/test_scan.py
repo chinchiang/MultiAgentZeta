@@ -828,6 +828,16 @@ class MalformedTestFields(unittest.TestCase):
                 self.assertIn('limits', ex['error'])
 
 
+def drop_identity(recipe, name):
+    """Take a test identity out of a recipe, and with it what the recipe's test data map says of it: a map that
+    names an identity the recipe does not declare is refused when the recipe is read (declaration_map.problem)."""
+    recipe['auth']['identities'] = [i for i in recipe['auth']['identities'] if i['name'] != name]
+    the_map = recipe['test_data'].get('declaration_map')
+    if the_map:
+        the_map['resources'] = [r for r in the_map['resources'] if r['owner'] != name]
+        the_map['clauses'] = [c for c in the_map['clauses'] if name not in c['actors']]
+
+
 def manifest_for_recipe_change(d, change):
     """A full manifest aimed at a copy of the vulnerable sample whose BuildRecipe was changed (in d)."""
     from toolkit.tests.test_e1 import failing_copy
@@ -1929,7 +1939,7 @@ class UnsupportedIdentity(unittest.TestCase):
         for removed in ('anonymous', 'owner', 'same_tenant_non_owner', 'other_tenant_user'):
             with self.subTest(removed=removed), tempfile.TemporaryDirectory() as d:
                 def change(r, removed=removed):
-                    r['auth']['identities'] = [i for i in r['auth']['identities'] if i['name'] != removed]
+                    drop_identity(r, removed)
                     r['source_build'].update(tools=['no-such-tool'])  # the run stops at the BuildRecipe: no Docker
                 m = manifest_for_recipe_change(d, change)
                 rep = scan.run(m).report

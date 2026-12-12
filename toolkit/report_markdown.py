@@ -245,6 +245,7 @@ def _model_review_section(doc):
     candidate went. The model's own words are shown as such."""
     reviewed = doc.get('model_review')
     lines = ['', '## 模型審查', '']
+    proposed = (reviewed or {}).get('candidate_declarations')
     if not reviewed:
         said = next((s.get('reason') or '' for s in doc.get('stages', []) if s.get('stage') == 'model_review'), '')
         if said.startswith('the run is blocked'):  # #186: a model was given, and the run was blocked before it was asked
@@ -320,6 +321,14 @@ def _model_review_section(doc):
         paths = '、'.join(sorted({PATH_LABELS[by_id[i]['path']] for i in q['candidate_ids']}))
         lines.append(f'  - {_code(q["group_id"])}（候選 {_codes(q["candidate_ids"])}）：缺 '
                      + '、'.join(MISSING_LABELS[m] for m in q['missing']) + f'；{paths}；原因：{_inline(q["reason"])}')
+    if isinstance(proposed, dict):  # 〈定義：候選測試宣告〉 (#192)
+        n = proposed['counts']
+        lines += ['', f'- **候選測試宣告（TK-THR-005）**：沒有相關測試的模型威脅 {n["groups"]} 組；已列出宣告 {n["listed"]} 組'
+                  f'（共 {n["declarations"]} 筆，另有 {n["truncated"]} 筆因上限未列出）、不支援 {n["unsupported"]} 組、'
+                  f'需人工驗證 {n["needs_manual"]} 組、因整次執行上限未列出 {n["not_listed"]} 組。宣告在 '
+                  f'{_code(proposed["file"])}（規則 {_code(proposed["rule"])}，內容摘要 {_code(proposed["digest"])}），'
+                  '由規則依確認項目、資源與建置配方的測試資料對照表列出，不採用模型的任何說法；'
+                  '這次執行沒有轉換或執行其中任何一筆，要執行須先經人確認。']
     lines += _secrets_lines(reviewed['secrets'])
     guard = reviewed['injection']
     lines += ['', f'- **類指令內容警示（TK-PIJ-004，交由覆核）**：規則版本 {_code(guard["rule_version"])}，{len(guard["warnings"])} 處。'
