@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/chinchiang/MultiAgentZeta/toolkit/schemas/declaration-decisions-v1.json",
+  "title": "Confirmation record of candidate test declarations (〈定義：候選測試宣告的確認紀錄〉)",
+  "description": "The decisions people made on candidate test declarations (TK-HRV-003). Lives in the control zone, outside the sample source. A list that only grows: the last decision on a declaration is the one that holds. The confirmer is a declared name; no platform verifies it. Times are ISO 8601 UTC; toolkit.declaration_decisions checks what this schema cannot.",
+  "type": "object",
+  "required": ["schema_version", "decisions"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": "1"},
+    "decisions": {"type": "array", "items": {"$ref": "#/$defs/decision"}}
+  },
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S"},
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "decision": {
+      "type": "object",
+      "required": ["decision", "confirmer", "decided_at", "reason", "commit", "group_id", "declaration_digest"],
+      "additionalProperties": false,
+      "properties": {
+        "decision": {"enum": ["accept", "reject"]},
+        "confirmer": {"$ref": "#/$defs/text", "description": "Who decided: a declared name."},
+        "decided_at": {"type": "string", "format": "date-time"},
+        "reason": {"$ref": "#/$defs/text", "description": "Required: a decision without a reason is not written."},
+        "commit": {"$ref": "#/$defs/text", "description": "The commit under test when the declaration was listed."},
+        "group_id": {"$ref": "#/$defs/text", "description": "The candidate group the declaration was listed for."},
+        "declaration_digest": {"$ref": "#/$defs/digest", "description": "The digest of the declaration's content."}
+      }
+    }
+  }
+}
