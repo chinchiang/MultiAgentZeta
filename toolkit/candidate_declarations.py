@@ -14,7 +14,7 @@ nothing of it is converted or run in the run that makes it.
 """
 from toolkit import control, scan_templates, threats
 
-RULE = 'candidate-declarations-v1'
+RULE = 'candidate-declarations-v2'
 FILE = 'candidate-declarations.json'
 PER_GROUP, PER_RUN = 8, 40  # TK-RUN-008: fixed here; no input of a run and nothing a model says changes them
 OPERATIONS = ('read', 'create', 'update', 'delete')  # the order the declarations of a group are listed in
@@ -26,6 +26,7 @@ LIMIT = ('these declarations try the requirement on this resource with the rows 
 ORDER = ('groups in the order of the threat list; the declarations of a group by operation (read, create, update, '
          'delete), then by the identities and the key formats in the order of the test data map; the order is fixed, '
          'so the same inputs keep the same declarations, and nothing the model said moves one ahead of another')
+CARRIED = ('candidate_id', 'candidate_ids', 'checklist_item', 'weakness', 'rule')  # of the threat; rule is its review bundle
 _KEY = ('requirement_id', 'template_id', 'actor_ref', 'resource_ref', 'api_key')
 
 
@@ -99,6 +100,9 @@ def propose(model_threats, items, the_map, declared):
             result, reason = 'not_listed', f'the run lists at most {PER_RUN} candidate declarations; that many were listed before this group'
         left -= len(kept)
         groups.append({'group_id': threat['group_id'], 'threat_id': threat['threat_id'],
+                       # what the run that uses a confirmed declaration lists the threat by (#194): which
+                       # candidates, of which checklist item, under which review bundle
+                       **{k: threat.get(k) for k in CARRIED},
                        'requirement_id': threat['requirement_id'], 'resource': threat['resource'],
                        'result': result, 'reason': reason, 'truncated': len(made) - len(kept),
                        'limit': LIMIT if result == 'listed' else None,

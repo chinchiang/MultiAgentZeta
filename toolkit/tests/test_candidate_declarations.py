@@ -212,14 +212,14 @@ class InARun(unittest.TestCase):
         self.assertEqual((t['related_tests'], t['state']), ([], 'untested'))
         self.assertEqual({k: doc[k] for k in ('schema_version', 'id', 'run_id', 'source_id', 'commit', 'created_at', 'rule', 'limits')},
                          {'schema_version': '1', 'id': 'candidate-declarations-' + rep['run_id'], 'run_id': rep['run_id'], 'source_id': rep['source_id'], 'commit': rep['commit'],
-                          'created_at': rep['created_at'], 'rule': 'candidate-declarations-v1',
+                          'created_at': rep['created_at'], 'rule': proposals.RULE,
                           'limits': {'per_group': 8, 'per_run': 40}})
         self.assertIn('the order is fixed', doc['order'])  # TK-RUN-008: why these and not others
         g = only(doc['groups'])
         self.assertEqual((g['threat_id'], g['group_id'], g['result']), (t['threat_id'], t['group_id'], 'listed'))
         self.assertEqual([d['template_id'] for d in made(g)], [f'cross-user-{op}-v1' for op in OPERATIONS])
         self.assertEqual(rep['model_review']['candidate_declarations'],
-                         {'file': 'candidate-declarations.json', 'rule': 'candidate-declarations-v1',
+                         {'file': 'candidate-declarations.json', 'rule': proposals.RULE,
                           'digest': control.json_digest(doc),
                           'counts': {'groups': 1, 'listed': 1, 'unsupported': 0, 'needs_manual': 0, 'not_listed': 0,
                                      'declarations': 4, 'truncated': 0}})

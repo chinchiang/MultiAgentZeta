@@ -6,8 +6,10 @@
         --record PATH --project SAMPLE --declaration TEST_ID [--declaration TEST_ID ...] \
         --confirmer NAME --reason TEXT [--new]
     python3 -I toolkit/tools/declaration_decisions.py reject (the same options)
+    python3 -I toolkit/tools/declaration_decisions.py export --proposals ... --record PATH --project SAMPLE
 
-accept and reject print the new digest of the record on standard output, for the ScanManifest to reference; why
+export prints, as JSON, the two references and the accepted declarations for the ScanManifest of the run that uses
+them; it writes nothing. accept and reject print the new digest of the record on standard output, for the ScanManifest to reference; why
 nothing was written is reported on standard error. The record is in the control zone, never inside the sample
 source. The work is toolkit.declaration_decisions.main(); this file only puts the repository on the path (-I
 leaves the working directory off it).

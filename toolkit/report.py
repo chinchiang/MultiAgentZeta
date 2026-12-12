@@ -102,7 +102,8 @@ def _cross_record_problems(doc):
                             f'execution_record_ids {ids} do not include one')
     return (problems + _limit_problems(doc) + _requirement_problems(doc) + _approval_problems(doc)
             + _review_problems(doc) + _environment_problems(doc) + _coverage_problems(doc) + _abort_problems(doc)
-            + _resume_problems(doc) + _relaxation_problems(doc) + _threat_problems(doc) + _model_review_problems(doc)
+            + _resume_problems(doc) + _relaxation_problems(doc) + _threat_problems(doc) + _candidate_source_problems(doc)
+            + _model_review_problems(doc)
             + _observation_problems(doc)
             + _package_problems(doc))
 
@@ -387,10 +388,18 @@ def _model_review_problems(doc):
     if reviewed is not None and doc.get('status') == 'blocked':  # #186: a blocked run sends nothing to a model
         problems.append('model_review: a blocked run has no model review; nothing is sent to a model once a run is blocked')
     found = [t for t in _list(doc, 'threats') if isinstance(t, dict)]
+    # 候選來源的宣告 (#194): a threat an earlier run raised, which this run's review did not raise again
+    this_review = {g.get('group_id') for g in (reviewed or {}).get('groups') or [] if isinstance(g, dict) and g.get('status') == 'accepted'}
+    carried_only = lambda t: isinstance(t.get('carried_from'), dict) and t.get('group_id') not in this_review  # noqa: E731
     for t in found:
         from_model = t.get('source') == 'model'
-        if from_model and (t.get('entries') or t.get('state') == 'scheduled' or not t.get('candidate_id')):
-            problems.append(f'threats: {t.get("threat_id")!r} is from the model: it names its candidate, no extracted entry, and is not scheduled')
+        if from_model and (t.get('entries') or not t.get('candidate_id')):
+            problems.append(f'threats: {t.get("threat_id")!r} is from the model: it names its candidate and no extracted entry')
+        if from_model and (t.get('state') == 'scheduled') != bool(t.get('declarations')):
+            problems.append(f'threats: {t.get("threat_id")!r} is from the model: it is scheduled exactly when a declaration '
+                            f'listed for its candidate group and confirmed became a test')
+        if not from_model and 'carried_from' in t:
+            problems.append(f'threats: {t.get("threat_id")!r} is from the requirements and says an earlier run raised it')
         if not from_model and ('candidate_id' in t or 'checklist_item' in t):
             problems.append(f'threats: {t.get("threat_id")!r} is from the requirements and carries model fields')
         # 模型威脅與測試的連結 (#190): what a threat from the model says ran around it is what the list holds
@@ -400,7 +409,7 @@ def _model_review_problems(doc):
         if not from_model and ('related_threats' in t or 'related_tests' in t):
             problems.append(f'threats: {t.get("threat_id")!r} is from the requirements and names related threats or tests')
     # 〈定義：候選測試宣告〉 (#192): the file is one group for each threat from the model that names no related test
-    uncovered = sum(t.get('source') == 'model' and not t.get('related_tests') for t in found)
+    uncovered = sum(t.get('source') == 'model' and not t.get('related_tests') and not carried_only(t) for t in found)
     proposed = (reviewed or {}).get('candidate_declarations')
     if (proposed is not None) != bool(reviewed and uncovered):
         problems.append('model_review: candidate_declarations is there exactly when a threat from the model names no related test')
@@ -415,7 +424,7 @@ def _model_review_problems(doc):
     members = lambda g: sorted(str(m.get('candidate_id')) for m in g.get('members') or [] if isinstance(m, dict))  # noqa: E731
     accepted = sorted((str(g.get('group_id')), members(g)) for g in grouped if g.get('status') == 'accepted')
     if accepted != sorted((str(t.get('group_id')), sorted(map(str, t.get('candidate_ids') or [])))
-                          for t in found if t.get('source') == 'model'):
+                          for t in found if t.get('source') == 'model' and not carried_only(t)):
         problems.append('model_review: the threats from the model are not the accepted candidate groups')
     # TK-DAT-005: every candidate that was not refused is in exactly one group, with its own decision; no
     # original is lost in a merge, and a group is accepted exactly when one of its candidates is.
@@ -540,6 +549,10 @@ def _threat_problems(doc):
     recorded = {e.get('test_id') for e in _list(doc, 'execution_records') if isinstance(e, dict) and isinstance(e.get('test_id'), str)}
     for t in found:
         mine = sorted(d for (threat, d) in converted if threat == t.get('threat_id') and isinstance(d, str))
+        if t.get('source') == 'model':  # its tests are the declarations listed for its candidate group (#194)
+            mine = sorted(c['declaration'] for c in conversions if c.get('result') == 'converted'
+                          and isinstance(c.get('candidate'), dict) and c['candidate'].get('group_id') == t.get('group_id')
+                          and isinstance(c.get('declaration'), str))
         if sorted(t.get('declarations') or []) != mine:
             problems.append(f'threats: the declarations of {t.get("threat_id")!r} are not its converted denial declarations')
         problems += [f'threats: declaration {d!r} of {t.get("threat_id")!r} has no execution record'
@@ -547,6 +560,58 @@ def _threat_problems(doc):
     stage = next((s.get('status') for s in _list(doc, 'stages') if isinstance(s, dict) and s.get('stage') == 'threat_planning'), None)
     if stage is not None and (stage == 'completed') != bool(found or conversions):
         problems.append('stages: threat_planning is completed exactly when the report has threats or conversions')
+    return problems
+
+
+def _candidate_source_problems(doc):
+    """〈定義：威脅清單與受控轉換〉 候選來源的宣告 (#194): a declaration listed for a candidate group became a test
+    only with its confirmation; its conversion, its execution record and the findings on it say the same of where
+    it came from; and the report names the two records the confirmations were checked against."""
+    if not isinstance(doc, dict):
+        return []
+    problems = []
+    conversions = [c for c in _list(doc, 'conversions') if isinstance(c, dict)]
+    said = {}
+    for c in conversions:
+        candidate = c.get('candidate')
+        confirmed = (c.get('preconditions') or {}).get('candidate_confirmed') if isinstance(c.get('preconditions'), dict) else None
+        if not isinstance(candidate, dict):
+            if confirmed is not None:
+                problems.append(f'conversions: {c.get("declaration")!r} names no candidate group and has a confirmation check')
+            continue
+        whole = all(isinstance(candidate.get(k), str) and candidate[k].strip() for k in ('run_id', 'confirmer', 'decided_at', 'reason'))
+        if c.get('result') == 'converted' and not (whole and confirmed is True):
+            problems.append(f'conversions: {c.get("declaration")!r} was listed for a candidate group and became a test '
+                            f'without its confirmation (TK-THR-004)')
+        if whole != (confirmed is True):
+            problems.append(f'conversions: {c.get("declaration")!r} names who confirmed it exactly when the confirmation check held')
+        if isinstance(c.get('declaration'), str):
+            said[c['declaration']] = candidate
+    records = [e for e in _list(doc, 'execution_records') if isinstance(e, dict)]
+    for e in records:
+        if e.get('candidate') != said.get(e.get('test_id') if isinstance(e.get('test_id'), str) else None):
+            problems.append(f'execution_records: {e.get("id")!r} and the conversion of its declaration do not say the same '
+                            f'of the candidate group it was listed for')
+    by_id = {e.get('id'): e for e in records}
+    for f in _list(doc, 'findings'):
+        if not isinstance(f, dict) or not isinstance(f.get('execution_record_ids'), list):
+            continue
+        groups = sorted({by_id[i]['candidate'].get('group_id') for i in f['execution_record_ids']
+                         if isinstance(i, str) and isinstance(by_id.get(i, {}).get('candidate'), dict)} - {None})
+        if f.get('candidate_groups', []) != groups:
+            problems.append(f'findings: {f.get("id")!r} does not name the candidate groups of its execution records')
+    refs = [doc.get(k) for k in ('candidate_declarations', 'declaration_decisions')]
+    if any(isinstance(c.get('candidate'), dict) and c.get('result') == 'converted' for c in conversions) \
+            and not all(isinstance(r, dict) for r in refs):
+        problems.append('conversions: a declaration listed for a candidate group became a test, and the report does not '
+                        'name the candidate declarations file and the confirmation record')
+    for t in _list(doc, 'threats'):
+        if isinstance(t, dict) and isinstance(t.get('carried_from'), dict):
+            if not isinstance(refs[0], dict) or (t['carried_from'].get('run_id'), t['carried_from'].get('digest')) != (
+                    refs[0].get('run_id'), refs[0].get('digest')):
+                problems.append(f'threats: {t.get("threat_id")!r} is not carried from the candidate declarations file the report names')
+            if not any(isinstance(c.get('candidate'), dict) and c['candidate'].get('group_id') == t.get('group_id') for c in conversions):
+                problems.append(f'threats: {t.get("threat_id")!r} is carried from an earlier run and no declaration of this run names its candidate group')
     return problems
 
 
@@ -994,7 +1059,8 @@ CONVERSION_LABELS = {'converted': '成功', 'unsupported': '不支援', 'precond
                      'format_error': '格式或語意錯誤'}
 PRECONDITION_LABELS = {'requirement_confirmed': '需求可用', 'target_in_scope': '目標在範圍內',
                        'identities_and_data': '身分與資料可用', 'template_applies': '範本適用',
-                       'observable': '判定器可觀測', 'limits_and_cleanup': '限制與清理策略'}
+                       'observable': '判定器可觀測', 'limits_and_cleanup': '限制與清理策略',
+                       'candidate_confirmed': '候選測試宣告已確認'}
 RESOURCE_LIMIT_LABELS = {'cpus': 'CPU {} 核', 'memory_mb': '記憶體 {} MB', 'pids': '程序數 {}', 'disk_mb': '磁碟 {} MB',
                          'seconds': '執行時間 {} 秒'}
 CLEANUP_LABELS = {'destroyed': '已銷毀（查證後無殘留）', 'destroy_failed': '銷毀失敗（平台異常，環境不再使用）'}

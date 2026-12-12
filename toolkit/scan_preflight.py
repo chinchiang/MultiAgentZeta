@@ -8,8 +8,8 @@ import os
 import re
 from pathlib import Path
 
-from toolkit import (authorization, confirmation, control, coverage, e1, environment, item_rule, policy, report,
-                     review, rust_bridge, secrets_scan)
+from toolkit import (authorization, confirmation, control, coverage, declaration_decisions, e1, environment, item_rule,
+                     policy, report, review, rust_bridge, secrets_scan)
 from toolkit.scan_common import (
     IDENTITY_KIND_GAPS,
     _Granted,
@@ -53,6 +53,9 @@ class _TestChecks:
     granted: dict
     now: datetime
     rejected: frozenset = frozenset()  # confirmation items whose relaxation the second approver rejected
+    commit: str | None = None  # the commit under test
+    proposals: dict | None = None  # the candidate declarations file the ScanManifest references, or None
+    decisions: dict | None = None  # the confirmation record of candidate declarations it references, or None
 
     @classmethod
     def of(cls, state, recipe, now, items):
@@ -62,7 +65,8 @@ class _TestChecks:
                    restorable=not (recipe and recipe['snapshot_reset'].get('reset_scope') == 'none'),
                    allowed_operations=manifest['scope']['allowed_operations'], granted=state.granted.doc, now=now,
                    rejected=frozenset(r['subject'] for r in state.relaxations
-                                      if r['kind'] == 'confirmation_item' and r['approval']['state'] == 'rejected'))
+                                      if r['kind'] == 'confirmation_item' and r['approval']['state'] == 'rejected'),
+                   commit=_commit(manifest), proposals=state.proposed.doc, decisions=state.decided.doc)
 
     def precheck(self, test):
         """The _Precheck of a test."""
@@ -91,7 +95,45 @@ class _TestChecks:
         reason = self._identity_problem(test)
         if reason:
             return _Precheck('unsupported', reason, approval, unmet='identities_and_data', **insufficient)
+        if 'candidate_group' in test:  # 候選來源的宣告 (#194): the seventh check, after the six every declaration has
+            reason, candidate = self._candidate(test)
+            if reason:
+                return _Precheck('blocked', reason, approval, unmet='candidate_confirmed', candidate=candidate, **insufficient)
+            return _Precheck(approval_id=approval, candidate=candidate)
         return _Precheck(approval_id=approval)
+
+    def _candidate(self, test):
+        """(reason, candidate) of a declaration that names the candidate group it was listed for
+        (〈定義：威脅清單與受控轉換〉 候選來源的宣告, TK-THR-004). It becomes a test only when the candidate declarations file of an
+        earlier run holds it for that group at the commit under test, and the last decision on it is an
+        acceptance. candidate is what the records say of it: the group, and with no reason the run that listed
+        it and who accepted it. Nothing the model said is read: the file and the record decide."""
+        group = test['candidate_group']
+        candidate = {'group_id': group, 'run_id': None, 'confirmer': None, 'decided_at': None, 'reason': None}
+        missing = [name for name, doc in (('candidate_declarations', self.proposals), ('declaration_decisions', self.decisions))
+                   if doc is None]
+        if missing:
+            return (f'the declaration names the candidate group {group}, and the ScanManifest references no '
+                    f'{" and no ".join(missing)}: nothing shows that the declaration was listed and accepted'), candidate
+        if self.proposals['commit'] != self.commit:
+            return (f'the candidate declarations file is of commit {self.proposals["commit"]}; this run tests '
+                    f'{self.commit}, and a confirmation holds for the commit it was made on'), candidate
+        content = {k: v for k, v in test.items() if k != 'candidate_group'}
+        digest = control.json_digest(content)
+        listed = [g for g in self.proposals['groups'] if g['group_id'] == group]
+        if not listed:
+            return f'the candidate group {group} is not in the candidate declarations file', candidate
+        if not any(g['result'] == 'listed' and entry['digest'] == digest for g in listed for entry in g['declarations']):
+            return (f'the declaration is not one the rule listed for the candidate group {group}: its content was '
+                    f'changed, or it was never listed'), candidate
+        held = declaration_decisions.last(self.decisions, self.commit, group, digest)
+        if held is None:
+            return f'nobody decided on this declaration of the candidate group {group}: it is not confirmed', candidate
+        if held['decision'] != 'accept':
+            return (f'the last decision on this declaration of the candidate group {group} is a rejection, by '
+                    f'{held["confirmer"]} at {held["decided_at"]}'), candidate
+        return None, {'group_id': group, 'run_id': self.proposals.get('run_id'), 'confirmer': held['confirmer'],
+                      'decided_at': held['decided_at'], 'reason': held['reason']}
 
     def _authorize(self, test):
         """(approval_id, reason) of 〈定義：測試授權紀錄〉: the test's method must be in the scope of the run,
@@ -294,6 +336,8 @@ def _plan_problem(test):
     for name in _typed_params(template, 'uuid'):
         if not isinstance(test.get(name), str) or not UUID.match(test[name]):
             return f'{name} must be a UUID'
+    if 'candidate_group' in test and not _nonempty_str(test['candidate_group']):
+        return 'candidate_group must be the identifier of a candidate group'
     unknown = sorted(set(test) - set(DECLARATION_FIELDS))
     if unknown:  # TK-DAT-010: an unknown field is refused, never ignored
         return f'unknown fields {unknown}: a test declaration holds only {sorted(DECLARATION_FIELDS)}'
@@ -464,6 +508,32 @@ def _load_review_record(manifest):
     return _Reviewed(doc, dict(ref)), None
 
 
+def _load_candidate_records(manifest):
+    """((proposed, decided), None) for the candidate declarations file and the confirmation record of candidate
+    declarations the ScanManifest references, each empty when it references none, or (None, problem)
+    (〈定義：候選測試宣告的確認紀錄〉). Both are read like any record of the control zone: by path and digest,
+    never from inside the source under test."""
+    found = []
+    for key, what, problem_of in (
+            ('candidate_declarations', 'candidate declarations file', declaration_decisions.proposals_problem),
+            ('declaration_decisions', declaration_decisions.WHAT, lambda doc: '; '.join(declaration_decisions.validate(doc)))):
+        if key not in manifest:
+            found.append(_Reviewed())
+            continue
+        ref = manifest[key]
+        if not _is_ref(ref):
+            return None, f'{what}: {key} must reference a control-zone record by path and digest'
+        try:
+            doc = control.read(ref['path'], ref['digest'], manifest['target']['project'], what)
+        except control.RecordUnusable as e:
+            return None, f'{what} unusable: {e}'
+        problem = problem_of(doc)
+        if problem:
+            return None, f'{what} unusable: {problem}'
+        found.append(_Reviewed(doc, dict(ref)))
+    return tuple(found), None
+
+
 def _load_secret_salt(manifest, required):
     """(salt_bytes, None) when present and valid, (None, None) when optional and absent, or (None, problem)
     (〈定義：機密掃描與遮罩〉 佔位符, TK-SEC-003, TK-SEC-005)."""
@@ -588,6 +658,10 @@ def _preflight(state, now):
     if problem:
         return f'nothing was started: {problem}'
     state.reviewed = reviewed
+    records, problem = _load_candidate_records(manifest)
+    if problem:
+        return f'nothing was started: {problem}'
+    state.proposed, state.decided = records
     salt, problem = _load_secret_salt(manifest, required=state.model is not None and state.scanner is None)
     if problem:
         return f'nothing was started: {problem}'
@@ -630,6 +704,8 @@ def _preflight(state, now):
         prechecks = [_TestChecks.of(state, recipe, now, items=state.listed.items).precheck(t)
                      for t in manifest['tests']]
     state.prechecks = prechecks
+    state.candidates = {t['test_id']: p.candidate for t, p in zip(manifest['tests'], prechecks)
+                        if p.candidate and isinstance(t, dict) and isinstance(t.get('test_id'), str)}
     if not runnable:
         return 'no test in the ScanManifest can run; nothing was started'
     return None

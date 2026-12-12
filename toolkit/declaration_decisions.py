@@ -4,9 +4,11 @@ TK-THR-004).
 Interface:
   validate(record) -> the problems of a record, [] when it can be used
   last(record, commit, group_id, digest) -> the decision that holds for a declaration, or None
+  proposals_problem(doc) -> why a candidate declarations file is not one, or None
   listed(proposals) -> the declarations of a candidate declarations file a person may decide on
   decide(record, proposals, test_ids, decision, confirmer, reason, now) -> the record with the decisions added
   decide_file(...) -> the same on the record in the control zone; returns its digest
+  accepted(proposals, record) -> the accepted declarations as a ScanManifest takes them
   main(argv, out, err) -> the command line of toolkit/tools/declaration_decisions.py
 
 A rule lists candidate test declarations (toolkit.candidate_declarations); none of them is used until a person
@@ -32,6 +34,10 @@ SCHEMA = json.loads((Path(__file__).parent / 'schemas' / 'declaration-decisions-
 _VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
 
 
+# what a group with declarations says of its threat, for the run that uses one of them (threats.carried)
+_OF_THE_THREAT = ('threat_id', 'requirement_id', 'resource', 'candidate_id', 'checklist_item', 'weakness', 'rule')
+
+
 class Refused(Exception):
     """A decision the tool does not write: nothing was written or changed."""
 
@@ -53,17 +59,20 @@ def last(record, commit, group_id, digest):
     return found[-1] if found else None
 
 
-def _proposals_problem(doc):
+def proposals_problem(doc):
     """Why a candidate declarations file is not one this tool decides on, or None."""
     if not isinstance(doc, dict) or doc.get('rule') != candidate_declarations.RULE:
         return f'it is not a candidate declarations file of the rule {candidate_declarations.RULE}'
-    if not control.nonempty_str(doc.get('commit')) or not isinstance(doc.get('groups'), list):
-        return 'it has no commit or no groups'
+    if not all(control.nonempty_str(doc.get(k)) for k in ('commit', 'run_id')) or not isinstance(doc.get('groups'), list):
+        return 'it has no commit, no run_id or no groups'
     seen = set()
     for g in doc['groups']:
         if not (isinstance(g, dict) and control.nonempty_str(g.get('group_id')) and isinstance(g.get('declarations'), list)
                 and g.get('result') in candidate_declarations.RESULTS):
             return 'one of its groups has no group_id, no result or no declarations'
+        if g['declarations'] and not (all(control.nonempty_str(g.get(k)) for k in _OF_THE_THREAT)
+                                      and isinstance(g.get('candidate_ids'), list)):
+            return f'the group {g["group_id"]} does not say which threat and candidates it was listed for'
         for entry in g['declarations']:
             said = entry.get('declaration') if isinstance(entry, dict) else None
             if not isinstance(said, dict) or not control.nonempty_str(said.get('test_id')):
@@ -80,7 +89,7 @@ def _proposals_problem(doc):
 def listed(proposals):
     """The declarations of a candidate declarations file that a person may decide on, by test_id:
     {'group_id', 'result', 'declaration', 'digest'}. Refused when the file is not one, or was changed."""
-    problem = _proposals_problem(proposals)
+    problem = proposals_problem(proposals)
     if problem:
         raise Refused(f'the candidate declarations file is not used: {problem}')
     return {entry['declaration']['test_id']: {'group_id': g['group_id'], 'result': g['result'],
@@ -164,12 +173,12 @@ def _parser():
         prog='python3 -I toolkit/tools/declaration_decisions.py',
         description='Accept or reject candidate test declarations (〈定義：候選測試宣告的確認紀錄〉).')
     actions = parser.add_subparsers(dest='action', required=True)
-    for name in (*DECISIONS, 'list'):
+    for name in (*DECISIONS, 'list', 'export'):
         p = actions.add_parser(name)
         p.add_argument('--proposals', required=True, help=f'the {candidate_declarations.FILE} of a sealed report directory')
         p.add_argument('--record', required=True, help='the confirmation record, in the control zone')
         p.add_argument('--project', required=True, help='the sample source, which the record must stay out of')
-        if name == 'list':
+        if name in ('list', 'export'):
             continue
         p.add_argument('--declaration', action='append', default=[], metavar='TEST_ID',
                        help='the test_id of a declaration to decide on; give it once for each declaration')
@@ -191,14 +200,33 @@ def _list(proposals, record, out):
               f'{said.get("resource_ref")}\t{state}', file=out)
 
 
+def accepted(proposals, record):
+    """The declarations of the file whose decision that holds is an acceptance, each with the candidate_group
+    field a ScanManifest gives it (〈定義：威脅清單與受控轉換〉 候選來源的宣告), in the order of the file."""
+    return [{**entry['declaration'], 'candidate_group': entry['group_id']} for entry in listed(proposals).values()
+            if (last(record, proposals['commit'], entry['group_id'], entry['digest']) or {}).get('decision') == 'accept']
+
+
+def _export(proposals_path, proposals, record_path, record, out):
+    """What a ScanManifest takes to use the accepted declarations: the two references and the declarations."""
+    json.dump({'candidate_declarations': {'path': str(Path(proposals_path).resolve()), 'digest': control.file_digest(proposals_path)},
+               'declaration_decisions': {'path': str(Path(record_path).resolve()), 'digest': control.file_digest(record_path)},
+               'tests': accepted(proposals, record)}, out, ensure_ascii=False, indent=2)
+    out.write('\n')
+
+
 def main(argv, out, err=None, now=None):
     """The command line. accept and reject write one decision for each --declaration and print the record's new
-    digest on out, for the ScanManifest; list prints the declarations and what holds for each. Why nothing was
+    digest on out, for the ScanManifest; list prints the declarations and what holds for each; export prints the
+    two references and the accepted declarations as a ScanManifest takes them. Why nothing was
     done goes to err (out when none is given). Returns the exit status: 0, or 1 when nothing was written."""
     err = out if err is None else err
     args = _parser().parse_args(argv)
     try:
         proposals = _proposals_file(args.proposals)
+        if args.action == 'export':  # read only: what to put in the ScanManifest of the run that uses them
+            _export(args.proposals, proposals, args.record, _current(args.record, args.project), out)
+            return 0
         if args.action == 'list':
             control.outside_source(args.record, args.project, WHAT)
             _list(proposals, _current(args.record, args.project) if Path(args.record).exists() else None, out)

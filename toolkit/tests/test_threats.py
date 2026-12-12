@@ -198,9 +198,12 @@ class ControlledConversion(unittest.TestCase):
         self.assertEqual((c['result'], c['reason'], c['template_id'], c['rule'], c['case_kind']),
                          ('converted', None, 'cross-user-read-v1', 'threat-authz-v1', 'denial'))
         self.assertEqual(c['threat_id'], f'THR:{TENANT_ITEM}:documents:read')
-        self.assertEqual(set(c['preconditions'].values()), {True})
+        # the six checks every declaration has held; the seventh is of a declaration listed for a candidate (#194)
         self.assertEqual(list(c['preconditions']), ['requirement_confirmed', 'target_in_scope', 'identities_and_data',
-                                                    'template_applies', 'observable', 'limits_and_cleanup'])
+                                                    'template_applies', 'observable', 'limits_and_cleanup',
+                                                    'candidate_confirmed'])
+        self.assertEqual(list(c['preconditions'].values()), [True] * 6 + [None])
+        self.assertNotIn('candidate', c)
         self.assertRegex(c['input_digest'], r'^sha256:[0-9a-f]{64}$')
         self.assertRegex(c['output_digest'], r'^sha256:[0-9a-f]{64}$')
         self.assertNotEqual(c['input_digest'], conversions['S1']['input_digest'])
@@ -284,7 +287,8 @@ class ControlledConversion(unittest.TestCase):
 
     def test_the_declaration_fields_are_the_ones_the_templates_and_the_run_read(self):
         used = {'test_id', 'requirement_id', 'template_id', 'actor_ref', 'owner_ref', 'observation_ref', 'resource_ref',
-                'control_ref', 'claimed_owner_id', 'tenant_id', 'api_key', 'limits', 'fault', 'fault_api_key'}
+                'control_ref', 'claimed_owner_id', 'tenant_id', 'api_key', 'limits', 'fault', 'fault_api_key',
+                'candidate_group'}  # the last: the candidate group a declaration was listed for (#194)
         self.assertEqual(set(scan.DECLARATION_FIELDS), used)
         for t in manifest('vulnerable')['tests']:
             self.assertFalse(set(t) - used, t['test_id'])

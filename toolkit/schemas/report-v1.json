@@ -129,6 +129,16 @@
                        "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"}
       }
     },
+    "candidate_declarations": {
+      "description": "候選來源的宣告 (#194): the candidate declarations file of an earlier run that this run checked its candidate declarations against, by path and digest, with the run that wrote it.",
+      "type": "object", "required": ["path", "digest", "run_id"], "additionalProperties": false,
+      "properties": {"path": {"$ref": "#/$defs/text"}, "digest": {"$ref": "#/$defs/text"}, "run_id": {"$ref": "#/$defs/text"}}
+    },
+    "declaration_decisions": {
+      "description": "〈定義：候選測試宣告的確認紀錄〉: the confirmation record this run read, by path and digest.",
+      "type": "object", "required": ["path", "digest"], "additionalProperties": false,
+      "properties": {"path": {"$ref": "#/$defs/text"}, "digest": {"$ref": "#/$defs/text"}}
+    },
     "review_record": {
       "description": "〈定義：覆核紀錄〉: the review record this run used, in the control zone, by path and digest; null when the run used none (the ScanManifest referenced none, or the run stopped before reading it), so every finding is pending.",
       "anyOf": [
@@ -330,6 +340,8 @@
           "threat_id": {"$ref": "#/$defs/text"}, "source": {"enum": ["requirement", "model"]}, "rule": {"$ref": "#/$defs/text"},
           "candidate_id": {"$ref": "#/$defs/text"}, "checklist_item": {"$ref": "#/$defs/text"}, "group_id": {"$ref": "#/$defs/text"}, "candidate_ids": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}},
           "related_threats": {"type": "array", "items": {"$ref": "#/$defs/text"}}, "related_tests": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+          "carried_from": {"type": "object", "additionalProperties": false, "required": ["run_id", "digest"],
+                           "properties": {"run_id": {"$ref": "#/$defs/text"}, "digest": {"$ref": "#/$defs/text"}}},
           "requirement_id": {"$ref": "#/$defs/text"}, "requirement_version": {"type": "integer", "minimum": 1},
           "requirement_status": {"enum": ["pending", "accepted", "modified", "not_applicable"]},
           "resource": {"$ref": "#/$defs/text"}, "operation": {"enum": ["read", "create", "update", "delete", null]},
@@ -342,7 +354,10 @@
           "declarations": {"type": "array", "items": {"$ref": "#/$defs/text"}}
         },
         "if": {"properties": {"state": {"const": "scheduled"}}},
-        "then": {"properties": {"declarations": {"minItems": 1}, "reason": {"type": "null"}}},
+        "then": {"properties": {"declarations": {"minItems": 1}},
+                 "if": {"properties": {"source": {"const": "model"}}},
+                 "then": {"properties": {"reason": {"type": "string", "minLength": 1}}},
+                 "else": {"properties": {"reason": {"type": "null"}}}},
         "else": {"properties": {"declarations": {"maxItems": 0}, "reason": {"type": "string", "minLength": 1}}}
       }
     },
@@ -597,11 +612,12 @@
             "patternProperties": {"^.*$": {"type": ["boolean", "null"]}}
           },
           "input_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
-          "output_digest": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"}
+          "output_digest": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
+          "candidate": {"$ref": "#/$defs/candidate_source"}
         },
         "if": {"properties": {"result": {"const": "converted"}}},
         "then": {"properties": {"reason": {"type": "null"}, "template_id": {"type": "string"}, "output_digest": {"type": "string"},
-                                "preconditions": {"patternProperties": {"^.*$": {"const": true}}}}},
+                                "preconditions": {"patternProperties": {"^(?!candidate_confirmed$).*$": {"const": true}, "^candidate_confirmed$": {"enum": [true, null]}}}}},
         "else": {"properties": {"reason": {"type": "string", "minLength": 1}, "template_id": {"type": "null"}, "output_digest": {"type": "null"}}}
       }
     },
@@ -719,6 +735,9 @@
     "coverage": {"$ref": "#/$defs/coverage"}
   },
   "$defs": {
+    "candidate_source": {"type": "object", "additionalProperties": false, "required": ["group_id", "run_id", "confirmer", "decided_at", "reason"],
+                        "properties": {"group_id": {"$ref": "#/$defs/text"}, "run_id": {"type": ["string", "null"]}, "confirmer": {"type": ["string", "null"]},
+                                       "decided_at": {"type": ["string", "null"]}, "reason": {"type": ["string", "null"]}}},
     "text": {"type": "string", "minLength": 1},
     "attempts": {
       "description": "〈定義：環境建置的量測〉: how often a part was attempted and how often it completed.",
@@ -839,6 +858,7 @@
           "properties": {"run_id": {"$ref": "#/$defs/text"}, "execution_id": {"$ref": "#/$defs/text"},
                          "execution_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}
         },
+        "candidate": {"$ref": "#/$defs/candidate_source"},
         "approval_id": {
           "description": "〈定義：測試授權紀錄〉: the extra approval that let the test past the authorization; it is one of authorization.extra_approvals (TK-ENV-001).",
           "$ref": "#/$defs/text"
@@ -956,6 +976,8 @@
                    "regression_passed"]
         },
         "evidence_type": {"$ref": "#/$defs/text"},
+        "candidate_groups": {"description": "候選來源的宣告 (#194): the candidate groups whose confirmed declarations are among the tests the finding rests on; each traces to the run that raised the candidate and to who confirmed the declaration through the execution records.",
+                             "type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/text"}},
         "execution_record_ids": {
           "description": "The execution records the finding rests on, in the order they ran; report.validate() requires each to be a record of this report.",
           "type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/text"}

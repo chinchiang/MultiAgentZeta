@@ -376,6 +376,13 @@ def _threats_section(doc):
                            for d in t.get('related_tests') or [])
             detail = (f'同一個需求與資源有測試：{ran}。這不表示候選主張的路徑被測過，候選不因此排除' if ran
                       else '沒有任何測試宣告涵蓋這個需求與資源')
+            origin = f'由執行 {_tcode(t["carried_from"]["run_id"])} 的模型審查提出；' if t.get('carried_from') else ''
+            if t['declarations']:  # #194: declarations listed for the candidate, confirmed by a person, became tests
+                own = '、'.join(f'{_tcode(d)}（{RESULT_LABELS[results[d]]}）' if d in results else _tcode(d) for d in t['declarations'])
+                detail = (f'{origin}為這個候選列出並經人確認的宣告已成為測試：{own}。這些測試以測試資料對照表的資料列與身分'
+                          '嘗試這個需求；候選主張的若是對照表與範本表達不了的路徑，不算被測過')
+            elif t.get('carried_from'):
+                detail = f'{origin}為它列出的宣告沒有一筆成為測試：{_cell(t["reason"])}'
         operation = THREAT_OPERATION_LABELS[t['operation']] if t['operation'] else f'（{THREAT_SOURCE_LABELS[t["source"]]}）'
         lines.append(f'| {_tcode(t["threat_id"])} | {_tcode(t["requirement_id"])} v{t["requirement_version"]} | {_tcode(t["resource"])} | '
                      f'{operation} | {THREAT_STATE_LABELS[t["state"]]} | {detail} |')
@@ -386,6 +393,29 @@ def _threats_section(doc):
         unmet = next((PRECONDITION_LABELS[name] for name, held in c['preconditions'].items() if held is False), None)
         lines.append(f'  - {_code(c["declaration"])}：{CONVERSION_LABELS[c["result"]]}' + (f'（{unmet}）' if unmet else '')
                      + f'；{_inline(c["reason"])}')
+    return lines + _candidate_source_lines(doc)
+
+
+def _candidate_source_lines(doc):
+    """〈定義：威脅清單與受控轉換〉 候選來源的宣告 (#194): each declaration listed for a candidate group, with the
+    run that listed it and who confirmed it, and the two records the run checked them against."""
+    listed = [c for c in doc.get('conversions') or [] if c.get('candidate')]
+    if not listed:
+        return []
+    used = sum(c['result'] == 'converted' for c in listed)
+    lines = ['', f'- **候選來源的宣告（TK-THR-004）**：{len(listed)} 筆宣告是規則為模型的候選列出的，其中 {used} 筆經人確認後成為測試。'
+             '沒有確認、確認的是另一個提交，或內容與確認時不同的宣告不產生測試，也不送出任何請求。'
+             '確認者是確認紀錄中宣告的名稱，工具沒有向平台查證身分。']
+    for key, label in (('candidate_declarations', '候選測試宣告檔'), ('declaration_decisions', '確認紀錄')):
+        ref = doc.get(key)
+        if ref:
+            lines.append(f'  - {label}：{_code(ref["path"])}（{_code(ref["digest"])}）'
+                         + (f'，由執行 {_code(ref["run_id"])} 產生' if ref.get('run_id') else ''))
+    for c in listed:
+        a = c['candidate']
+        lines.append(f'  - {_code(c["declaration"])}：候選組 {_code(a["group_id"])}；'
+                     + (f'由 {_inline(a["confirmer"])} 於 {_inline(a["decided_at"])} 接受，理由：{_inline(a["reason"])}'
+                        if a.get('confirmer') else '沒有可用的確認，未成為測試'))
     return lines
 
 
@@ -795,6 +825,10 @@ def render_markdown(doc):
                          f'| {_cell(f["root_cause"])} | {_tcode(f["fingerprint"])}（{_cell(f["fingerprint_version"])}） |')
     else:
         lines.append('本次計畫內的測試未產生問題紀錄；這只代表上列測試的結果，不涵蓋計畫以外的範圍。')
+    for f in doc['findings']:
+        if f.get('candidate_groups'):  # #194: the finding traces back to the candidate a model raised
+            lines.append(f'- {_code(f["id"])} 所依據的測試中，有為候選組 {_codes(f["candidate_groups"])} 列出並經人確認的宣告；'
+                         '提出候選的執行、審查組合版本與確認者見「威脅清單與測試規劃」。')
 
     lines += _review_section(doc)
 
