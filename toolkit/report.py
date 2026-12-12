@@ -12,7 +12,7 @@ from pathlib import Path
 
 import jsonschema
 
-from toolkit import authorization, control, item_rule, policy
+from toolkit import authorization, control, item_rule, policy, threats
 
 SCHEMA = json.loads((Path(__file__).parent / 'schemas' / 'report-v1.json').read_text(encoding='utf-8'))
 _VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
@@ -393,6 +393,12 @@ def _model_review_problems(doc):
             problems.append(f'threats: {t.get("threat_id")!r} is from the model: it names its candidate, no extracted entry, and is not scheduled')
         if not from_model and ('candidate_id' in t or 'checklist_item' in t):
             problems.append(f'threats: {t.get("threat_id")!r} is from the requirements and carries model fields')
+        # 模型威脅與測試的連結 (#190): what a threat from the model says ran around it is what the list holds
+        if from_model and (t.get('related_threats'), t.get('related_tests')) != threats.related(t, found):
+            problems.append(f'threats: {t.get("threat_id")!r} does not name the threats of its requirement and '
+                            f'resource and the tests converted for them (related_threats, related_tests)')
+        if not from_model and ('related_threats' in t or 'related_tests' in t):
+            problems.append(f'threats: {t.get("threat_id")!r} is from the requirements and names related threats or tests')
     candidates = [c for c in (reviewed or {}).get('candidates') or [] if isinstance(c, dict)]
     grouped = [g for g in (reviewed or {}).get('groups') or [] if isinstance(g, dict)]
     members = lambda g: sorted(str(m.get('candidate_id')) for m in g.get('members') or [] if isinstance(m, dict))  # noqa: E731

@@ -611,8 +611,6 @@ NO_MODEL = 'no model adapter was given to this run; nothing was sent to a model'
 # #186: a run that is blocked has no dynamic result a review could be read against, and a review costs money
 REVIEW_NOT_SENT_BLOCKED = 'the run is blocked ({reason}); nothing was sent to a model'
 REVIEW_NOT_SENT_UNREAD = 'the confirmation list or the project files were not read; nothing was sent to a model'
-MODEL_THREAT_REASON = ('raised by the model review: a candidate, not a result; no test declaration is linked to a '
-                       'model candidate in this version')
 
 
 def _model_review(state, inv):
@@ -651,9 +649,11 @@ def _model_review(state, inv):
     return found
 
 
-def _model_threats(state, reviewed):
+def _model_threats(state, reviewed, settled):
     """The candidates that passed the gate, as threats (TK-REV-020). They say they come from the model and carry
-    nothing of the extraction; the claim is kept for people and decides nothing (TK-PIJ-002, TK-DAT-007)."""
+    nothing of the extraction; the claim is kept for people and decides nothing (TK-PIJ-002, TK-DAT-007).
+    settled is the threats from the requirements with their states: each threat from the model names those of
+    its item and table and the tests that ran for them, and stays untested (#190)."""
     out = []
     by_id = {c['candidate_id']: c for c in (reviewed or {}).get('candidates', [])}
     for group in (reviewed or {}).get('groups', []):  # one threat for each deduplicated group (TK-DAT-005)
@@ -665,9 +665,13 @@ def _model_threats(state, reviewed):
                     'requirement_id': c['requirement_id'], 'requirement_version': item['version'],
                     'requirement_status': item['status'], 'resource': c['object_ref'], 'operation': None,
                     'weakness': c['root_cause'], 'stride': [], 'entries': [], 'state': 'untested',
-                    'reason': MODEL_THREAT_REASON, 'templates': [], 'declarations': [],
+                    'reason': None, 'templates': [], 'declarations': [],
                     'candidate_id': c['candidate_id'], 'checklist_item': c['checklist_item'],
                     'group_id': group['group_id'], 'candidate_ids': [m['candidate_id'] for m in group['members']]})
+    for threat in out:
+        threat['related_threats'], threat['related_tests'] = threats.related(threat, settled)
+        threat['reason'] = (threats.RELATED_TESTED.format(n=len(threat['related_tests'])) if threat['related_tests']
+                            else threats.RELATED_NONE)
     return out
 
 
@@ -751,7 +755,7 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
                                    else REVIEW_NOT_SENT_UNREAD)
     doc['limits'] = _limits_report(state)  # the time the review took is part of what the run used
     if doc['model_review']:
-        doc['threats'] = doc['threats'] + _model_threats(state, doc['model_review'])
+        doc['threats'] = doc['threats'] + _model_threats(state, doc['model_review'], doc['threats'])
         blocked = [t['task_id'] for t in doc['model_review']['tasks'] if t['coverage'] != model_review.FULL]
         aborted_tasks = [t['task_id'] for t in doc['model_review']['tasks']
                          if str(t.get('detail') or '').startswith('aborted:')]
