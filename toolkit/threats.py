@@ -107,5 +107,34 @@ def settle(threats, conversions, templates):
     return out
 
 
+def table_of(resource):
+    """The table a resource names: a name without a schema is of the schema the data API exposes, as the
+    inventory reads it (inventory.covers)."""
+    return resource if '.' in resource else f'{inventory_module.DEFAULT_SCHEMA}.{resource}'
+
+
+# 〈定義：威脅清單與受控轉換〉 模型威脅與測試的連結 (#190): what a threat from the model says of the tests around it.
+RELATED_TESTED = ('raised by the model review: a candidate, not a result. {n} test(s) of the same requirement on the '
+                  'same resource ran (their results are with each test); that does not show that the path the '
+                  'candidate claims was tried, and the candidate is not ruled out by them')
+RELATED_NONE = ('raised by the model review: a candidate, not a result. No test declaration covers this requirement '
+                'on this resource')
+
+
+def related(threat, threats):
+    """(related_threats, related_tests) of a threat from the model, among the settled threats of the run: the
+    threats from the requirements of the same confirmation item on the same table, in the order of the list, and
+    the declarations that were converted for them. Only the item and the table decide: the candidate has no
+    operation, and nothing the model says of it (claim, confidence, suggested template) is read here
+    (TK-PIJ-002). A threat whose resource or item cannot be read is related to none."""
+    resource, item = threat.get('resource'), threat.get('requirement_id')
+    if not isinstance(resource, str) or not isinstance(item, str):
+        return [], []
+    mine = [t for t in threats if isinstance(t, dict) and t.get('source') == SOURCE and t.get('requirement_id') == item
+            and isinstance(t.get('resource'), str) and table_of(t['resource']) == table_of(resource)]
+    tests = {d for t in mine for d in (t.get('declarations') or []) if isinstance(d, str)}
+    return [t.get('threat_id') for t in mine], sorted(tests)
+
+
 def summary(threats):
     return {'total': len(threats), **{state: sum(t['state'] == state for t in threats) for state in STATES}}

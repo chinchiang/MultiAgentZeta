@@ -336,5 +336,41 @@ class TheReportIsCheckedAgainstItsThreatList(unittest.TestCase):
         self.refused(lambda d: next(t for t in d['threats'] if t['state'] == 'scheduled').update(declarations=[]), 'threats')
 
 
+class WhatAThreatFromTheModelIsRelatedTo(unittest.TestCase):
+    """#190: threats.related() reads the confirmation item and the table, and nothing else."""
+
+    def settled(self, *specs):
+        return [{'threat_id': f'THR:{item_id}:{resource}:{op}', 'source': 'requirement', 'requirement_id': item_id,
+                 'resource': resource, 'operation': op, 'declarations': list(tests)}
+                for item_id, resource, op, tests in specs]
+
+    def test_a_name_with_and_without_its_schema_is_one_table(self):
+        listed = self.settled(('R1', 'documents', 'read', ['A']), ('R1', 'public.documents', 'update', ['B', 'A']),
+                              ('R1', 'archive.documents', 'read', ['C']), ('R1', 'notes', 'read', ['D']),
+                              ('R2', 'documents', 'read', ['E']))
+        for resource in ('public.documents', 'documents'):
+            with self.subTest(resource=resource):
+                got = threats.related({'source': 'model', 'requirement_id': 'R1', 'resource': resource}, listed)
+                self.assertEqual(got, (['THR:R1:documents:read', 'THR:R1:public.documents:update'], ['A', 'B']))
+        self.assertEqual(threats.related({'source': 'model', 'requirement_id': 'R1', 'resource': 'archive.documents'}, listed),
+                         (['THR:R1:archive.documents:read'], ['C']))
+
+    def test_another_item_another_table_or_another_threat_from_the_model_is_not_related(self):
+        listed = self.settled(('R1', 'documents', 'read', ['A'])) + [
+            {'threat_id': 'THR-M:x', 'source': 'model', 'requirement_id': 'R1', 'resource': 'documents', 'declarations': ['Z']}]
+        for item_id, resource in (('R9', 'documents'), ('R1', 'notes'), ('R1', 'Documents')):
+            with self.subTest(item_id=item_id, resource=resource):
+                self.assertEqual(threats.related({'requirement_id': item_id, 'resource': resource}, listed), ([], []))
+        self.assertEqual(threats.related({'requirement_id': 'R1', 'resource': 'documents'}, listed),
+                         (['THR:R1:documents:read'], ['A']))  # the other threat from the model and its Z are not read
+
+    def test_a_threat_that_cannot_be_read_is_related_to_none(self):
+        listed = self.settled(('R1', 'documents', 'read', ['A']))
+        for threat in ({}, {'requirement_id': 'R1'}, {'requirement_id': 'R1', 'resource': None},
+                       {'requirement_id': ['R1'], 'resource': 'documents'}):
+            with self.subTest(threat=threat):
+                self.assertEqual(threats.related(threat, listed + [None, 'x', {'source': 'requirement'}]), ([], []))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -329,6 +329,7 @@
         "properties": {
           "threat_id": {"$ref": "#/$defs/text"}, "source": {"enum": ["requirement", "model"]}, "rule": {"$ref": "#/$defs/text"},
           "candidate_id": {"$ref": "#/$defs/text"}, "checklist_item": {"$ref": "#/$defs/text"}, "group_id": {"$ref": "#/$defs/text"}, "candidate_ids": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}},
+          "related_threats": {"type": "array", "items": {"$ref": "#/$defs/text"}}, "related_tests": {"type": "array", "items": {"$ref": "#/$defs/text"}},
           "requirement_id": {"$ref": "#/$defs/text"}, "requirement_version": {"type": "integer", "minimum": 1},
           "requirement_status": {"enum": ["pending", "accepted", "modified", "not_applicable"]},
           "resource": {"$ref": "#/$defs/text"}, "operation": {"enum": ["read", "create", "update", "delete", null]},

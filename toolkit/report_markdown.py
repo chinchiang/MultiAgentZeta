@@ -358,8 +358,15 @@ def _threats_section(doc):
               f'不支援 {counts["unsupported"]}。威脅由確認項目與盤點產生，不依賴模型告警（TK-THR-003）；'
               f'已排程只表示有測試，結果見各測試；未測試與不支援都不代表安全（TK-THR-005、TK-RUN-007）。', '',
               '| 威脅 | 需求 | 資源 | 操作 | 狀態 | 測試或原因 |', '| :--- | :--- | :--- | :--- | :--- | :--- |']
+    results = {e['test_id']: e['result'] for e in doc.get('execution_records') or []
+               if isinstance(e.get('test_id'), str)}  # a declaration whose id is not text has a record all the same
     for t in found:
         detail = _codes(t['declarations'], cell=True) if t['state'] == 'scheduled' else _cell(t['reason'])
+        if t['source'] == 'model':  # #190: the tests of its requirement and resource, and what they do not show
+            ran = '、'.join(f'{_tcode(d)}（{RESULT_LABELS[results[d]]}）' if d in results else _tcode(d)
+                           for d in t.get('related_tests') or [])
+            detail = (f'同一個需求與資源有測試：{ran}。這不表示候選主張的路徑被測過，候選不因此排除' if ran
+                      else '沒有任何測試宣告涵蓋這個需求與資源')
         operation = THREAT_OPERATION_LABELS[t['operation']] if t['operation'] else f'（{THREAT_SOURCE_LABELS[t["source"]]}）'
         lines.append(f'| {_tcode(t["threat_id"])} | {_tcode(t["requirement_id"])} v{t["requirement_version"]} | {_tcode(t["resource"])} | '
                      f'{operation} | {THREAT_STATE_LABELS[t["state"]]} | {detail} |')
