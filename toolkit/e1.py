@@ -31,7 +31,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from toolkit import forward, sandbox, transport
+from toolkit import declaration_map, forward, sandbox, transport
 
 RECIPE_FILE = 'build-recipe.json'
 SUPPORT_MATRIX = Path(__file__).with_name('support-matrix.json')
@@ -318,7 +318,7 @@ def load_recipe(project_dir):
     problem = deployment_problem(recipe)
     if problem:
         return None, Blocked('recipe', problem)
-    problem = test_data_problem(project_dir, recipe)
+    problem = test_data_problem(project_dir, recipe) or declaration_map.problem(recipe)
     if problem:
         return None, Blocked('test_data', problem)
     return recipe, None
@@ -987,6 +987,8 @@ def _profile(env, tools, matrix, health):
         'test_data': {'synthetic_statement': {f: env.recipe['test_data']['synthetic_statement'][f] for f in STATEMENT_FIELDS},
                       'domain_exceptions': [{f: e[f] for f in EXCEPTION_FIELDS}
                                             for e in env.recipe['test_data'].get('domain_exceptions', [])]},
+        # 測試資料對照表 (#192): what a rule makes candidate test declarations from; None when the recipe has none
+        'declaration_map': declaration_map.of(env.recipe),
         'unsupported': unsupported,
         'deployment': {'environment_variables': list(env.recipe['deployment']['environment_variables']),
                        'test_substitutes': [{f: s[f] for f in SUBSTITUTE_FIELDS}

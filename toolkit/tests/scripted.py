@@ -132,8 +132,9 @@ DEFAULT_DIFFERENCES = (
 
 
 def prepare_with(world, api_keys=None, reset_fails=False, unsupported=(), known_differences=DEFAULT_DIFFERENCES,
-                 leftovers=()):
-    """A `prepare` for scan.run(): a ready stack whose transport is the world. Returns it and its lifecycle."""
+                 leftovers=(), declaration_map=None):
+    """A `prepare` for scan.run(): a ready stack whose transport is the world. Returns it and its lifecycle.
+    declaration_map is the recipe's test data map as the profile of a real stack carries it (declaration_map.of)."""
     lifecycle = Lifecycle(reset_fails, leftovers, world)
     profile = {'mode': 'E1',
                'identities': {n: {'login': 'ok', 'path': 'scripted'} for n in [*EMAILS, 'anonymous']},
@@ -145,7 +146,7 @@ def prepare_with(world, api_keys=None, reset_fails=False, unsupported=(), known_
                              'host_access': ['127.0.0.1:54321 -> kong:8000'], 'containers_checked': ['db', 'kong'],
                              'resource_limits': {'cpus': 2, 'memory_mb': 2048, 'pids': 1024},
                              'limits': ['containers share the host kernel']},
-               'build_sandbox': None,
+               'build_sandbox': None, 'declaration_map': declaration_map,
                'test_data': {'synthetic_statement': {'method': 'scripted', 'confirmed_by': 'tests',
                                                      'confirmed_at': '2026-11-04T00:00:00Z'},
                              'domain_exceptions': []}}

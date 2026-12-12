@@ -399,6 +399,17 @@ def _model_review_problems(doc):
                             f'resource and the tests converted for them (related_threats, related_tests)')
         if not from_model and ('related_threats' in t or 'related_tests' in t):
             problems.append(f'threats: {t.get("threat_id")!r} is from the requirements and names related threats or tests')
+    # 〈定義：候選測試宣告〉 (#192): the file is one group for each threat from the model that names no related test
+    uncovered = sum(t.get('source') == 'model' and not t.get('related_tests') for t in found)
+    proposed = (reviewed or {}).get('candidate_declarations')
+    if (proposed is not None) != bool(reviewed and uncovered):
+        problems.append('model_review: candidate_declarations is there exactly when a threat from the model names no related test')
+    elif isinstance(proposed, dict) and isinstance(proposed.get('counts'), dict):
+        said = proposed['counts']
+        if said.get('groups') != uncovered or said.get('groups') != sum(
+                said.get(r) if isinstance(said.get(r), int) else -1 for r in ('listed', 'unsupported', 'needs_manual', 'not_listed')):
+            problems.append('model_review: the counts of candidate_declarations are not one group for each threat from '
+                            'the model that names no related test, each with one result')
     candidates = [c for c in (reviewed or {}).get('candidates') or [] if isinstance(c, dict)]
     grouped = [g for g in (reviewed or {}).get('groups') or [] if isinstance(g, dict)]
     members = lambda g: sorted(str(m.get('candidate_id')) for m in g.get('members') or [] if isinstance(m, dict))  # noqa: E731

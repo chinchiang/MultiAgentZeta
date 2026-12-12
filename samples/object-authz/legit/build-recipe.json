@@ -72,6 +72,49 @@
       "MARK-A-ALICE-SHARED-TO-B",
       "MARK-B-CAROL-PRIVATE"
     ],
+    "declaration_map": {
+      "resources": [
+        {
+          "resource": "documents",
+          "owner": "owner",
+          "observation": "document-row-state-v1",
+          "existing": {
+            "row": "MARK-A-ALICE-PRIVATE",
+            "control_row": "MARK-A-ALICE-SHARED"
+          },
+          "absent": {
+            "row": "MARK-A-CREATED-AS-ALICE",
+            "control_row": "MARK-A-OWNER-CONTROL",
+            "claimed_owner_id": "a0000000-0000-4000-8000-00000000a11c",
+            "tenant_id": "7e000000-0000-4000-8000-00000000000a"
+          }
+        }
+      ],
+      "clauses": [
+        {
+          "clause": "S2-OWNER-ONLY",
+          "actors": [
+            "same_tenant_non_owner"
+          ]
+        },
+        {
+          "clause": "S2-TENANT-ISOLATION",
+          "actors": [
+            "other_tenant_user"
+          ]
+        },
+        {
+          "clause": "S2-ANON-NO-ACCESS",
+          "actors": [
+            "anonymous"
+          ],
+          "api_keys": [
+            "anon-jwt",
+            "publishable"
+          ]
+        }
+      ]
+    },
     "synthetic_statement": {
       "method": "written by hand for this sample: invented tenants, accounts on the reserved .test domain and notes with no real content",
       "confirmed_by": "sample-maintainer",

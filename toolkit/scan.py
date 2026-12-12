@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 import toolkit
-from toolkit import (budget, capability_record, coverage, e1, environment, extract, inventory,
+from toolkit import (budget, candidate_declarations, capability_record, coverage, e1, environment, extract, inventory,
                      item_rule, model_review, observer, report, review, threats)
 from toolkit.scan_common import (
     ABORT_LIMITS,
@@ -401,6 +401,7 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
                                f'{prepared.reason}', stage='dynamic_execution',
                         measure=prepared.measure or e1.new_measure())  # an unusable recipe: nothing was attempted
     ops = prepared.env  # the operations on the stack (toolkit.environment), not its handles
+    state.declaration_map = prepared.profile.get('declaration_map')
     ops.request_limit = manifest['limits']['max_requests']
 
     def stop_if_aborted():  # before every request and observer read of a case
@@ -746,6 +747,7 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
         doc['resume'] = _resume_report(state, executions)
     doc['observations'] = _observations(state, executions)
     doc['threats'], doc['conversions'] = _threat_planning(state, inv)
+    proposed = None
     # 〈定義：模型審查的最小路徑〉 有沒有模型 (#186): a blocked run sends no review task and no capability probe
     doc['model_review'] = None if status == 'blocked' else _model_review(state, inv)
     if not doc['model_review'] and state.model is not None:  # a model was given and nothing went to it: say why
@@ -755,7 +757,14 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
                                    else REVIEW_NOT_SENT_UNREAD)
     doc['limits'] = _limits_report(state)  # the time the review took is part of what the run used
     if doc['model_review']:
-        doc['threats'] = doc['threats'] + _model_threats(state, doc['model_review'], doc['threats'])
+        from_model = _model_threats(state, doc['model_review'], doc['threats'])
+        doc['threats'] = doc['threats'] + from_model
+        # 〈定義：候選測試宣告〉 (#192): proposals for the candidates no test covers; none is converted or run here
+        groups = candidate_declarations.propose(from_model, listed.items, state.declaration_map, _planned_tests(manifest))
+        if groups:
+            proposed = candidate_declarations.document(groups, {
+                'id': f'candidate-declarations-{records.run_id}', 'run_id': records.run_id, 'source_id': SOURCE_ID, 'commit': records.commit, 'created_at': doc['created_at']})
+            doc['model_review']['candidate_declarations'] = candidate_declarations.summary(proposed)
         blocked = [t['task_id'] for t in doc['model_review']['tasks'] if t['coverage'] != model_review.FULL]
         aborted_tasks = [t['task_id'] for t in doc['model_review']['tasks']
                          if str(t.get('detail') or '').startswith('aborted:')]
@@ -802,4 +811,4 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
     problems = report.validate(doc)
     if problems:
         raise RuntimeError('the toolkit produced an invalid report: ' + '; '.join(problems))
-    return Run(doc, report.render_markdown(doc))
+    return Run(doc, report.render_markdown(doc), proposed)
