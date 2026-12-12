@@ -250,11 +250,14 @@ def _threat_planning(state, inv):
         elif precheck.unmet:  # the checks run in order: the ones before the unmet one held
             at = order.index(precheck.unmet)
             held = {name: (True if i < at else False if i == at else None) for i, name in enumerate(order)}
+        if not precheck.candidate:  # the seventh check is of a declaration listed for a candidate; of no other
+            held['candidate_confirmed'] = None
         test_ir = {**test, 'threat_id': about, 'rule': threats.RULE} if precheck.conversion == 'converted' else None
         conversions.append(threats.conversion(test, precheck.conversion,
                                               None if precheck.conversion == 'converted' else precheck.reason,
-                                              about, test_ir, held, kind))
-    return threats.settle(found, conversions, _threat_templates()), conversions
+                                              about, test_ir, held, kind, candidate=precheck.candidate))
+    settled = threats.settle(found, conversions, _threat_templates())
+    return settled + threats.carried(state.proposed.doc, state.proposed.ref, conversions, state.listed.items, settled), conversions
 
 def _run_inputs(state):
     """〈定義：續跑〉 沿用條件: everything a result of this run depends on besides the test itself."""
@@ -264,6 +267,9 @@ def _run_inputs(state):
             'build_recipe': _file_digest(Path(manifest['target']['project']) / e1.RECIPE_FILE),
             'confirmation_list': {'list_version': ref.get('list_version'), 'digest': ref.get('digest')} if ref else None,
             'support_matrix': _file_digest(e1.SUPPORT_MATRIX),
+            # 候選來源的宣告 (#194): a result that rests on a confirmation is not carried past another record
+            **{key: ref.get('digest') for key, ref in (('candidate_declarations', state.proposed.ref),
+                                                       ('declaration_decisions', state.decided.ref)) if ref},
             'toolkit_version': toolkit.__version__}
 
 
@@ -586,6 +592,9 @@ def _execution(state, test, started, result, error=None, approval_id=None):
                            result=result, error=error, evidence=[])
     if approval_id:  # the extra approval a test that ran was let past 〈定義：測試授權紀錄〉 by (TK-ENV-001)
         ex['approval_id'] = approval_id
+    candidate = state.candidates.get(test.get('test_id')) if isinstance(test.get('test_id'), str) else None
+    if candidate:  # 候選來源的宣告 (#194): the candidate group the test was listed for, and who confirmed it
+        ex['candidate'] = dict(candidate)
     test_id = test.get('test_id')
     if isinstance(test_id, str) and test_id in state.jobs:  # TK-RUN-003; a run blocked before its inputs has no jobs
         ex['job'] = dict(state.jobs[test_id])
@@ -747,6 +756,9 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
         doc['resume'] = _resume_report(state, executions)
     doc['observations'] = _observations(state, executions)
     doc['threats'], doc['conversions'] = _threat_planning(state, inv)
+    for key, held in (('candidate_declarations', state.proposed), ('declaration_decisions', state.decided)):
+        if held.ref:  # 候選來源的宣告 (#194): the records the run's candidate declarations were checked against
+            doc[key] = {**held.ref, **({'run_id': held.doc['run_id']} if key == 'candidate_declarations' else {})}
     proposed = None
     # 〈定義：模型審查的最小路徑〉 有沒有模型 (#186): a blocked run sends no review task and no capability probe
     doc['model_review'] = None if status == 'blocked' else _model_review(state, inv)
@@ -757,7 +769,14 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
                                    else REVIEW_NOT_SENT_UNREAD)
     doc['limits'] = _limits_report(state)  # the time the review took is part of what the run used
     if doc['model_review']:
-        from_model = _model_threats(state, doc['model_review'], doc['threats'])
+        from_model = _model_threats(state, doc['model_review'], [t for t in doc['threats'] if t['source'] != 'model'])
+        # a candidate group an earlier run raised and this review raises again is one threat, with its tests (#194)
+        again = {t['group_id']: t for t in doc['threats'] if t.get('carried_from')}
+        for threat in from_model:
+            earlier = again.get(threat['group_id'])
+            if earlier:
+                threat.update({k: earlier[k] for k in ('state', 'reason', 'declarations', 'carried_from')})
+                doc['threats'].remove(earlier)
         doc['threats'] = doc['threats'] + from_model
         # 〈定義：候選測試宣告〉 (#192): proposals for the candidates no test covers; none is converted or run here
         groups = candidate_declarations.propose(from_model, listed.items, state.declaration_map, _planned_tests(manifest))

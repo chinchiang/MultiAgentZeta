@@ -274,12 +274,20 @@ def _record_finding(state, findings, test, ex, proven):
             f['execution_record_ids'].append(ex['id'])
             if proven:
                 f['status'] = status
+            _trace_candidate(f, ex)
             return
     findings.append(state.records.new('finding', fingerprint=fingerprint, fingerprint_version=FINGERPRINT_VERSION,
                                       requirement_id=test['requirement_id'], requirement_version=version,
                                       root_cause='object-ownership-not-enforced',
                                       status=status,
                                       evidence_type='dynamic', execution_record_ids=[ex['id']]))
+    _trace_candidate(findings[-1], ex)
+
+
+def _trace_candidate(finding, ex):
+    """候選來源的宣告 (#194): a finding names the candidate groups whose confirmed declarations are among its tests."""
+    if ex.get('candidate'):
+        finding['candidate_groups'] = sorted({*finding.get('candidate_groups', []), ex['candidate']['group_id']})
 
 def _authorization_matrix(prepared):
     """Identities and how their credentials travel, as confirmed in the BuildRecipe (TK-IDN-003)."""
@@ -340,12 +348,13 @@ def _plan(manifest):
 # 〈定義：威脅清單與受控轉換〉: the fields a test declaration may hold (TK-DAT-010 拒絕未知欄位).
 DECLARATION_FIELDS = ('test_id', 'requirement_id', 'template_id', 'actor_ref', 'owner_ref', 'observation_ref',
                       'resource_ref', 'control_ref', 'claimed_owner_id', 'tenant_id', 'api_key', 'limits',
-                      'fault', 'fault_api_key')
+                      'fault', 'fault_api_key', 'candidate_group')
 OPERATION_OF_METHOD = {'GET': 'read', 'POST': 'create', 'PATCH': 'update', 'DELETE': 'delete'}
 # The order _TestChecks.precheck checks the preconditions of TK-DAT-010 in: the template and its observation
-# with the format, then the requirement, the scope, the clean-up and the identities.
+# with the format, then the requirement, the scope, the clean-up and the identities; last, for a declaration that names the
+# candidate group it was listed for, the confirmation of that candidate declaration (#194).
 CHECK_ORDER = ('template_applies', 'observable', 'requirement_confirmed', 'target_in_scope', 'limits_and_cleanup',
-               'identities_and_data')
+               'identities_and_data', 'candidate_confirmed')
 
 # The SQL command a test's HTTP method exercises, for the inventory items it covers (inventory.covers).
 COMMAND_OF_METHOD = {'GET': 'select', 'POST': 'insert', 'PATCH': 'update', 'DELETE': 'delete'}

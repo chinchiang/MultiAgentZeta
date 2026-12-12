@@ -29,7 +29,7 @@ WEAKNESS = 'object-level-authorization'
 SOURCE = 'requirement'  # where a threat of this version comes from; a model's candidate would say so
 # TK-DAT-010: the preconditions of a conversion, and its outcomes.
 PRECONDITIONS = ('requirement_confirmed', 'target_in_scope', 'identities_and_data', 'template_applies',
-                 'observable', 'limits_and_cleanup')
+                 'observable', 'limits_and_cleanup', 'candidate_confirmed')
 RESULTS = ('converted', 'unsupported', 'precondition_insufficient', 'format_error')
 STATES = ('scheduled', 'untested', 'unsupported')
 
@@ -65,16 +65,18 @@ def generate(items, inventory):
     return found
 
 
-def conversion(declaration, result, reason, threat, test_ir, preconditions, case_kind=None):
+def conversion(declaration, result, reason, threat, test_ir, preconditions, case_kind=None, candidate=None):
     """The record of one conversion (TK-DAT-010): the declaration as given, what it came to and why, the threat
     it is about, and the digests of what went in and of the test that came out. preconditions maps each name of
-    PRECONDITIONS to True, False or None (not reached)."""
+    PRECONDITIONS to True, False or None (not reached). candidate is what a declaration listed for a candidate
+    group rests on (〈定義：威脅清單與受控轉換〉 候選來源的宣告): the group, and who confirmed it when somebody did."""
     assert result in RESULTS, result
     return {'declaration': declaration.get('test_id') if isinstance(declaration, dict) else None, 'rule': RULE,
             'threat_id': threat, 'case_kind': case_kind, 'result': result, 'reason': reason,
             'template_id': declaration.get('template_id') if isinstance(declaration, dict) and result == 'converted' else None,
             'preconditions': {name: preconditions.get(name) for name in PRECONDITIONS},
-            'input_digest': _digest(declaration), 'output_digest': _digest(test_ir) if result == 'converted' else None}
+            'input_digest': _digest(declaration), 'output_digest': _digest(test_ir) if result == 'converted' else None,
+            **({'candidate': dict(candidate)} if candidate else {})}
 
 
 def settle(threats, conversions, templates):
@@ -119,6 +121,52 @@ RELATED_TESTED = ('raised by the model review: a candidate, not a result. {n} te
                   'candidate claims was tried, and the candidate is not ruled out by them')
 RELATED_NONE = ('raised by the model review: a candidate, not a result. No test declaration covers this requirement '
                 'on this resource')
+
+
+# 候選來源的宣告 (#194): what a threat from the model says once declarations listed for it were confirmed.
+CARRIED_TESTED = ('raised by the model review of run {run}: a candidate, not a result. {n} declaration(s) the rule listed '
+                  'for it were confirmed and became tests (their results are with each test). They try the requirement '
+                  'on this resource with the rows and identities of the test data map; a path the candidate claims '
+                  'that those cannot express is not tried by them')
+CARRIED_NONE = ('raised by the model review of run {run}: a candidate, not a result. No declaration listed for it '
+                'became a test: {why}')
+
+
+def candidate_tests(group_id, conversions):
+    """(the declarations listed for a candidate group that became tests, why the others did not), from the
+    conversion records of the run."""
+    mine = [c for c in conversions if (c.get('candidate') or {}).get('group_id') == group_id]
+    return (sorted(c['declaration'] for c in mine if c['result'] == 'converted'),
+            [f'{c["declaration"]}: {c["reason"]}' for c in mine if c['result'] != 'converted'])
+
+
+def carried(proposals, ref, conversions, items, settled):
+    """The threats from the model that an earlier run raised and this run has declarations for
+    (〈定義：威脅清單與受控轉換〉 候選來源的宣告): one for each candidate group of the candidate declarations file that a declaration
+    of this run names. proposals is that file and ref its reference, conversions the run's conversion records,
+    items the confirmation items by id, settled the threats from the requirements. A threat is scheduled when one
+    of its declarations became a test, and untested, with why, when none did. A group whose confirmation item
+    the list no longer holds gets no threat: its declarations were refused for that, and say so."""
+    out = []
+    for group in (proposals or {}).get('groups', []):
+        converted, refused = candidate_tests(group['group_id'], conversions)
+        item = items.get(group['requirement_id'])
+        if not (converted or refused) or item is None:
+            continue
+        threat = {'threat_id': group['threat_id'], 'source': 'model', 'rule': group['rule'],
+                  'requirement_id': group['requirement_id'], 'requirement_version': item['version'],
+                  'requirement_status': item['status'], 'resource': group['resource'], 'operation': None,
+                  'weakness': group['weakness'], 'stride': [], 'entries': [],
+                  'state': 'scheduled' if converted else 'untested',
+                  'reason': (CARRIED_TESTED.format(run=proposals['run_id'], n=len(converted)) if converted
+                             else CARRIED_NONE.format(run=proposals['run_id'], why='; '.join(refused))),
+                  'templates': [], 'declarations': converted,
+                  'candidate_id': group['candidate_id'], 'checklist_item': group['checklist_item'],
+                  'group_id': group['group_id'], 'candidate_ids': list(group['candidate_ids']),
+                  'carried_from': {'run_id': proposals['run_id'], 'digest': ref['digest']}}
+        threat['related_threats'], threat['related_tests'] = related(threat, settled)
+        out.append(threat)
+    return out
 
 
 def related(threat, threats):

@@ -105,6 +105,9 @@ class _Precheck:
     # precondition that did not hold
     conversion: str = 'converted'
     unmet: str | None = None
+    # 候選來源的宣告 (#194): for a declaration that names a candidate group, the group and, once the seventh check
+    # held, the run that listed it and who accepted it
+    candidate: dict | None = None
 
     @property
     def runnable(self):
@@ -134,6 +137,7 @@ class _RunState:
     listed: _Listed = field(default_factory=_Listed)
     granted: _Granted = field(default_factory=_Granted)
     prechecks: list = field(default_factory=list)  # one _Precheck per planned test, in plan order
+    candidates: dict = field(default_factory=dict)  # test_id -> what a declaration listed for a candidate rests on
     reviewed: _Reviewed = field(default_factory=_Reviewed)
     # 測試身分: the kinds of identity no v0.1 run has, then the identities the BuildRecipe cannot provide
     gaps: list = field(default_factory=lambda: [dict(g) for g in IDENTITY_KIND_GAPS])
@@ -150,6 +154,9 @@ class _RunState:
     salt: bytes | None = None  # 〈定義：機密掃描與遮罩〉 鹽值: project-level salt from the control zone
     capability_record: object = None  # path of the control zone's capability verification record, or None
     abort: object = None  # the run's Abort: once requested, nothing more is sent to the model either
+    # 候選來源的宣告 (#194): the candidate declarations file and the confirmation record the ScanManifest references
+    proposed: _Reviewed = field(default_factory=_Reviewed)
+    decided: _Reviewed = field(default_factory=_Reviewed)
     declaration_map: dict | None = None  # 測試資料對照表 of the recipe the environment was built from, or None
     inputs: dict = field(default_factory=dict)
     jobs: dict = field(default_factory=dict)  # test_id -> {'job_id', 'input_digest'}
