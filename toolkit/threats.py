@@ -140,6 +140,23 @@ def candidate_tests(group_id, conversions):
             [f'{c["declaration"]}: {c["reason"]}' for c in mine if c['result'] != 'converted'])
 
 
+def not_reproduced(proposals, conversions, executions):
+    """The candidate groups whose attempt was made and showed nothing (〈定義：問題狀態〉 本次未重現, TK-HRV-002):
+    every declaration listed for the group and named in this run became a test, every one of those tests was
+    judged, and every one passed. Returns (group, the execution records of its tests) for each, in the order
+    of the candidate declarations file. A group with a test that failed has its finding already; one with a
+    declaration that did not become a test, or a test that was not judged, was not tried to the end, and the
+    run does not say of it that nothing was reproduced."""
+    by_test = {e.get('test_id'): e for e in executions if isinstance(e.get('test_id'), str)}
+    out = []
+    for group in (proposals or {}).get('groups', []):
+        converted, refused = candidate_tests(group['group_id'], conversions)
+        records = [by_test.get(test_id) for test_id in converted]
+        if converted and not refused and all(r is not None and r['result'] == 'passed' for r in records):
+            out.append((group, records))
+    return out
+
+
 def carried(proposals, ref, conversions, items, settled):
     """The threats from the model that an earlier run raised and this run has declarations for
     (〈定義：威脅清單與受控轉換〉 候選來源的宣告): one for each candidate group of the candidate declarations file that a declaration

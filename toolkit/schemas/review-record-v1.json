@@ -70,7 +70,11 @@
             "approve",
             "reject",
             "evidence_pending",
-            "propose"
+            "propose",
+            "retest",
+            "keep",
+            "exclude",
+            "approve_exclusion"
           ]
         },
         "by": {
@@ -107,6 +111,14 @@
                 "updated_at"
               ]
             }
+          },
+          "counter_evidence": {
+            "description": "On a decision to exclude: the counter-evidence it rests on.",
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/evidence"
+            }
           }
         }
       }
@@ -128,7 +140,8 @@
               "no_role",
               "no_reason",
               "no_proposal",
-              "self_approval"
+              "self_approval",
+              "no_counter_evidence"
             ]
           }
         }
@@ -150,7 +163,8 @@
       "properties": {
         "review_type": {
           "enum": [
-            "candidate_finding"
+            "candidate_finding",
+            "not_reproduced"
           ]
         },
         "fingerprint": {
@@ -195,9 +209,16 @@
         },
         "rejected": {
           "$ref": "#/$defs/rejected"
+        },
+        "counter_evidence": {
+          "description": "未重現問題處置 only: the counter-evidence registered for the item; it only grows.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidence"
+          }
         }
       },
-      "description": "候選問題覆核: one finding, by fingerprint, fingerprint version and requirement version."
+      "description": "候選問題覆核 (candidate_finding) or 未重現問題處置 (not_reproduced, TK-HRV-002): one finding, by fingerprint, fingerprint version and requirement version. toolkit.review checks which options and fields go with which."
     },
     "relaxation_item": {
       "description": "〈定義：第二人核准〉 (TK-REQ-014): one relaxation, by its kind, subject, version and the digest of its content. A relaxation whose content changed is another item.",
@@ -261,6 +282,28 @@
           "$ref": "#/$defs/relaxation_item"
         }
       ]
+    },
+    "evidence": {
+      "description": "未重現問題處置 反證檔 (TK-HRV-002): a file of the control zone given as counter-evidence, by path and digest.",
+      "type": "object",
+      "required": [
+        "path",
+        "digest",
+        "added_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/text"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "added_at": {
+          "$ref": "#/$defs/text"
+        }
+      }
     }
   }
 }

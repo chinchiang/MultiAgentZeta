@@ -664,19 +664,28 @@ class StatesAndOptionsAgreeWithSchemas(unittest.TestCase):
     def test_review_states(self):
         states = list(report.FINDING_REVIEW_STATES)
         self.assertEqual(states, ['pending', 'overdue', 'approved', 'rejected', 'evidence_pending'])  # spec order
-        self.assertEqual(report.SCHEMA['$defs']['finding_review']['properties']['state']['enum'], states)
+        # the states only a finding that was not reproduced can be in (TK-HRV-002, #195): counted when there is one
+        disposed = list(report.DISPOSITION_STATES)
+        self.assertEqual(disposed, ['retest', 'kept', 'exclusion_proposed', 'excluded'])
+        self.assertEqual(report.SCHEMA['$defs']['finding_review']['properties']['state']['enum'], states + disposed)
         self.assertEqual(report.SCHEMA['properties']['review_summary']['required'], states)
-        self.assertEqual(list(report.FINDING_REVIEW_LABELS), states)
+        self.assertEqual(list(report.SCHEMA['properties']['review_summary']['properties']), states + disposed)
+        self.assertEqual(list(report.FINDING_REVIEW_LABELS), states + disposed)
 
     def test_options(self):
+        reviewed = ['approve', 'reject', 'evidence_pending']  # 核准、退回、轉證據待補
+        disposed = ['retest', 'keep', 'exclude', 'approve_exclusion']  # 未重現問題處置 (TK-HRV-002, #195)
         options = list(report.DECISION_STATES)
-        self.assertEqual(options, ['approve', 'reject', 'evidence_pending'])  # 核准、退回、轉證據待補
+        self.assertEqual(options, reviewed + disposed)
         decision = report.SCHEMA['$defs']['finding_review']['properties']['decision']['properties']
         self.assertEqual(decision['option']['enum'], options)
         # the review record also holds the proposal of a relaxation (〈定義：第二人核准〉)
-        self.assertEqual(review.SCHEMA['$defs']['attempt']['properties']['option']['enum'], options + ['propose'])
+        self.assertEqual(review.SCHEMA['$defs']['attempt']['properties']['option']['enum'], reviewed + ['propose'] + disposed)
         self.assertEqual(list(report.OPTION_LABELS), options)
-        self.assertEqual(list(review.OPTION_OF_LABEL.values()), options)
+        self.assertEqual(list(review.OPTION_OF_LABEL.values()), reviewed)
+        # the four options of TK-HRV-002, and the approval an exclusion needs
+        self.assertEqual(list(review.NOT_REPRODUCED_OPTION_OF_LABEL.values()),
+                         ['retest', 'evidence_pending', 'exclude', 'keep', 'approve_exclusion'])
 
 
 if __name__ == '__main__':

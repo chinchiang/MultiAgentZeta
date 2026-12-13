@@ -22,6 +22,7 @@ from toolkit.scan_common import (
     ABORT_NOT_COVERED,
     ABORT_STEPS,
     Abort,
+    CANDIDATE_FINGERPRINT_VERSION,
     FINGERPRINT_VERSION,
     IDENTITY_KIND_GAPS,
     IDENTITY_KINDS_NOT_IN_V01,
@@ -756,6 +757,18 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
         doc['resume'] = _resume_report(state, executions)
     doc['observations'] = _observations(state, executions)
     doc['threats'], doc['conversions'] = _threat_planning(state, inv)
+    # 〈定義：問題狀態〉 本次未重現 (TK-HRV-002, #195): a candidate whose confirmed tests all passed is a finding that
+    # waits for a disposition; that nothing was reproduced does not rule the candidate out
+    for group, records in threats.not_reproduced(state.proposed.doc, doc['conversions'], executions):
+        item = listed.items.get(group['requirement_id'])
+        if item is not None:
+            findings.append(state.records.new(
+                'finding', fingerprint=_digest({'group_id': group['group_id'], 'requirement_id': group['requirement_id'],
+                                                'algorithm': CANDIDATE_FINGERPRINT_VERSION}),
+                fingerprint_version=CANDIDATE_FINGERPRINT_VERSION, requirement_id=group['requirement_id'],
+                requirement_version=item['version'], root_cause=group['weakness'], status='not_reproduced',
+                evidence_type='dynamic', execution_record_ids=[r['id'] for r in records],
+                candidate_groups=[group['group_id']]))
     for key, held in (('candidate_declarations', state.proposed), ('declaration_decisions', state.decided)):
         if held.ref:  # 候選來源的宣告 (#194): the records the run's candidate declarations were checked against
             doc[key] = {**held.ref, **({'run_id': held.doc['run_id']} if key == 'candidate_declarations' else {})}
@@ -825,7 +838,8 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
     if scope:
         doc['scope'] = scope
     # Each finding's review state, as of when the report is made (TK-HRV-010).
-    doc = review.apply(doc, state.reviewed.doc, state.reviewed.ref, doc['created_at'])
+    doc = review.apply(doc, state.reviewed.doc, state.reviewed.ref, doc['created_at'],
+                       source_root=(manifest.get('target') or {}).get('project') if isinstance(manifest.get('target'), dict) else None)
     doc['evidence_package'] = report.evidence_package(doc)  # TK-EVD-001: last, from everything above
     problems = report.validate(doc)
     if problems:

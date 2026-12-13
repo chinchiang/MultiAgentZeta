@@ -11,6 +11,9 @@ from toolkit import control, report
 
 SOURCE_ID = 'toolkit.scan'
 FINGERPRINT_VERSION = 'fp-authz-v1'
+# 〈定義：問題狀態〉 本次未重現 (TK-HRV-002, #195): the fingerprint of a candidate whose confirmed tests all passed.
+# It names the candidate group and the confirmation item, so a later run meets the same review item.
+CANDIDATE_FINGERPRINT_VERSION = 'fp-candidate-v1'
 
 
 @dataclass(frozen=True)

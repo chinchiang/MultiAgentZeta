@@ -4,8 +4,13 @@
         --project SAMPLE [--new]
     python3 -I toolkit/tools/review_record.py sync --record PATH --roles PATH --roles-digest DIGEST \
         --repo OWNER/NAME --project SAMPLE
+    python3 -I toolkit/tools/review_record.py counter-evidence --record PATH --project SAMPLE --issue N \
+        --evidence FILE
 
-The GitHub token comes from MAZ_REVIEW_GITHUB_TOKEN; it is never printed or written. Both print the new
+counter-evidence registers a file of the control zone as counter-evidence of the not-reproduced finding reviewed on
+issue N (TK-HRV-002); it asks nothing of GitHub and needs no token.
+
+The GitHub token comes from MAZ_REVIEW_GITHUB_TOKEN; it is never printed or written. Each action prints the new
 digest of the record on standard output, for the ScanManifest's review_record; a failure is reported on
 standard error. The work is toolkit.review.main(); this file
 only puts the repository on the path (-I leaves the working directory off it) and hands it GitHub.

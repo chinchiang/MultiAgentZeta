@@ -37,7 +37,19 @@ RELAXATION = 'relaxation'
 RELAXATION_OPTION_OF_LABEL = {'relaxation:propose': 'propose', 'relaxation:approve': 'approve', 'relaxation:reject': 'reject'}
 RELAXATION_ROLES = {'propose': {'app_owner'}, 'approve': {'security', 'second_approver'},
                     'reject': {'security', 'second_approver'}}
-LABELS_OF = {'candidate_finding': OPTION_OF_LABEL, RELAXATION: RELAXATION_OPTION_OF_LABEL}
+# 〈定義：覆核紀錄〉 未重現問題處置 (TK-HRV-002, #195): what is done with a finding that was not reproduced. The four
+# options of the requirement, and the second person's approval that an exclusion needs.
+NOT_REPRODUCED = 'not_reproduced'
+NOT_REPRODUCED_OPTION_OF_LABEL = {
+    'not-reproduced:retest': 'retest', 'not-reproduced:evidence-pending': 'evidence_pending',
+    'not-reproduced:exclude': 'exclude', 'not-reproduced:keep': 'keep',
+    'not-reproduced:approve-exclusion': 'approve_exclusion'}
+NOT_REPRODUCED_ROLES = {**{option: {'security'} for option in ('retest', 'evidence_pending', 'exclude', 'keep')},
+                        'approve_exclusion': {'security', 'second_approver'}}
+DEADLINES[NOT_REPRODUCED] = timedelta(days=7)  # as 候選問題覆核, until measured (TK-HRV-008)
+CANDIDATE_FINGERPRINT_VERSION = 'fp-candidate-v1'  # scan_common's: the findings this review type is of
+LABELS_OF = {'candidate_finding': OPTION_OF_LABEL, RELAXATION: RELAXATION_OPTION_OF_LABEL,
+             NOT_REPRODUCED: NOT_REPRODUCED_OPTION_OF_LABEL}
 # 定期覆核: how long a relaxation may stay approved by one person before the report marks it overdue.
 PERIODIC_REVIEW = timedelta(days=30)
 
@@ -88,11 +100,12 @@ def _decision_problems(record):
     is refused, not applied, so a run is blocked in preflight instead of failing half way."""
     problems = []
     for i, item in enumerate(record['items']):
-        options = set(LABELS_OF[RELAXATION if item['review_type'] == RELAXATION else 'candidate_finding'].values())
+        options = set(LABELS_OF[item['review_type']].values())
         for kind in ('decisions', 'rejected'):
             problems += [f'items/{i}/{kind}/{n}: option {e["option"]!r} is not one of a {item["review_type"]} review'
                          for n, e in enumerate(item[kind]) if e['option'] not in options]
         if item['review_type'] != RELAXATION:
+            problems += _not_reproduced_problems(i, item)
             continue
         def when(e):  # the order the platform reported the events in
             return control.utc_time(e['at']), e['event_id']
@@ -112,6 +125,36 @@ def _decision_problems(record):
     return problems
 
 
+def _not_reproduced_problems(i, item):
+    """What the toolkit could never have written of a finding's review: the review type that does not go with the
+    kind of finding; counter-evidence on a 候選問題覆核; an exclusion proposed without counter-evidence the item
+    holds; an exclusion approved when the decision before it is no proposal, or is the approver's own."""
+    of_candidate = item['fingerprint_version'] == CANDIDATE_FINGERPRINT_VERSION
+    if (item['review_type'] == NOT_REPRODUCED) != of_candidate:
+        return [f'items/{i}: review type {item["review_type"]} does not go with a finding of fingerprint version '
+                f'{item["fingerprint_version"]}']
+    if item['review_type'] != NOT_REPRODUCED:
+        return ([f'items/{i}: counter-evidence belongs to a not_reproduced review'] if 'counter_evidence' in item else []) + [
+            f'items/{i}/decisions/{n}: counter-evidence belongs to a decision to exclude'
+            for n, d in enumerate(item['decisions']) if 'counter_evidence' in d]
+    problems, held = [], item.get('counter_evidence', [])
+    for n, d in enumerate(item['decisions']):
+        if (d['option'] == 'exclude') != ('counter_evidence' in d):
+            problems.append(f'items/{i}/decisions/{n}: a decision names counter-evidence exactly when it proposes an '
+                            f'exclusion (TK-HRV-002)')
+        elif d['option'] == 'exclude' and any(e not in held for e in d['counter_evidence']):
+            problems.append(f'items/{i}/decisions/{n}: the exclusion rests on counter-evidence the item does not hold')
+        if d['option'] != 'approve_exclusion':
+            continue
+        before = item['decisions'][n - 1] if n else None
+        if before is None or before['option'] != 'exclude':
+            problems.append(f'items/{i}/decisions/{n}: an exclusion is approved only right after it was proposed')
+        elif before['by']['id'] == d['by']['id']:
+            problems.append(f'items/{i}/decisions/{n}: account {d["by"]["id"]} proposed this exclusion and cannot approve '
+                            f'it (TK-HRV-002)')
+    return problems
+
+
 def validate(record):
     """Problems of a review record (〈定義：覆核紀錄〉): its schema, then its times, which deadlines and the order of
     decisions are computed from (ISO 8601 UTC), then what the toolkit could not have written (_decision_problems).
@@ -127,6 +170,8 @@ def validate(record):
         for n, d in enumerate(item['decisions']):
             times += [(f'items/{i}/decisions/{n}/reason_comments/{k}/updated_at', c.get('updated_at'))
                       for k, c in enumerate(d['reason_comments'])]
+        times += [(f'items/{i}/counter_evidence/{n}/added_at', e['added_at'])
+                  for n, e in enumerate(item.get('counter_evidence', []))]
     problems = [f'{where}: {value!r} is not an ISO 8601 UTC time' for where, value in times
                 if control.utc_time(value) is None]
     return problems or _decision_problems(record)  # its order checks read the times, so they come after
@@ -209,7 +254,8 @@ def _sync_item(item, roles, platform):
             continue  # recorded by an earlier sync; the record only grows
         entry = {'event_id': event.id, 'option': option,
                  'by': {'id': event.actor_id, 'login': event.actor_login}, 'at': event.at}
-        allowed = RELAXATION_ROLES[option] if relaxation else {ROLE_FOR[item['review_type']]}
+        allowed = (RELAXATION_ROLES[option] if relaxation else NOT_REPRODUCED_ROLES[option]
+                   if item['review_type'] == NOT_REPRODUCED else {ROLE_FOR[item['review_type']]})
         if not allowed & _roles_of(roles, event.actor_id):
             item['rejected'].append({**entry, 'problem': 'no_role'})
             continue
@@ -223,6 +269,19 @@ def _sync_item(item, roles, platform):
             if event.actor_id in (deciders if option == 'propose' else proposers):
                 item['rejected'].append({**entry, 'problem': 'self_approval'})
                 continue
+        if item['review_type'] == NOT_REPRODUCED:  # TK-HRV-002: no exclusion without counter-evidence and a second person
+            current = item['decisions'][-1] if item['decisions'] else None
+            if option == 'exclude' and not item.get('counter_evidence'):
+                item['rejected'].append({**entry, 'problem': 'no_counter_evidence'})
+                continue
+            if option == 'approve_exclusion' and (current is None or current['option'] != 'exclude'):
+                item['rejected'].append({**entry, 'problem': 'no_proposal'})
+                continue
+            if option == 'approve_exclusion' and current['by']['id'] == event.actor_id:
+                item['rejected'].append({**entry, 'problem': 'self_approval'})
+                continue
+            if option == 'exclude':  # what the proposal rests on, as registered when it was made
+                entry['counter_evidence'] = copy.deepcopy(item['counter_evidence'])
         at = _platform_time(event.at)
         # A comment of nothing but white space gives no reason (〈定義：覆核紀錄〉 理由).
         reasons = [c for t, c in comments if c.author_id == event.actor_id and (since is None or t > since) and t <= at
@@ -316,10 +375,11 @@ def _publish_finding(record, finding, report_doc, platform, now):
     """Open the issue and add the item of a finding the record has no item for (〈定義：覆核紀錄〉 項目, 工單)."""
     if _item_for(record, finding):
         return  # already under review; its item and issue carry on
-    title, body = report.render_review_issue(finding, report_doc, OPTION_OF_LABEL)
+    kind = NOT_REPRODUCED if finding['fingerprint_version'] == CANDIDATE_FINGERPRINT_VERSION else 'candidate_finding'
+    title, body = report.render_review_issue(finding, report_doc, LABELS_OF[kind], kind)
     number = platform.create_issue(title, body)
     record['items'].append({
-        'review_type': 'candidate_finding', 'fingerprint': finding['fingerprint'],
+        'review_type': kind, 'fingerprint': finding['fingerprint'],
         'fingerprint_version': finding['fingerprint_version'], 'issue': number, 'opened_at': now,
         'versions': {'requirement_id': finding['requirement_id'],
                      'requirement_version': finding['requirement_version'],
@@ -387,9 +447,27 @@ def publish_file(path, report_doc, platform, now, source_root, new=None):
     return digest
 
 
-def _review_of(item, now):
+def _evidence_problem(evidence, source_root):
+    """Why the counter-evidence an exclusion rests on can no longer be used, or None: each file is where the
+    record says, outside the sample source, with the digest it was registered with."""
+    for e in evidence:
+        try:
+            path = control.outside_source(e['path'], source_root, 'counter-evidence') if source_root else Path(e['path'])
+            actual = control.file_digest(path)
+        except control.RecordUnusable as err:
+            return str(err)
+        except OSError as err:
+            return f'the counter-evidence {e["path"]} cannot be read: {err.strerror or err}'
+        if actual != e['digest']:
+            return f'the counter-evidence {e["path"]} was changed after it was registered'
+    return None
+
+
+def _review_of(item, now, source_root=None):
     """A finding's review as the report shows it: its state, and the current decision when there is one.
-    Past its deadline an undecided review is overdue; that changes nothing else (TK-HRV-007)."""
+    Past its deadline an undecided review is overdue; that changes nothing else (TK-HRV-007). An exclusion
+    counts only with its second approval and with counter-evidence that is still what was registered
+    (TK-HRV-002); otherwise it stays proposed, and the review says why."""
     if item is None:
         return {'state': 'pending'}
     shown = {'opened_at': item['opened_at']}
@@ -397,25 +475,66 @@ def _review_of(item, now):
         late = control.utc_time(now) > control.utc_time(item['opened_at']) + DEADLINES[item['review_type']]
         return {'state': 'overdue' if late else 'pending', **shown}
     d = item['decisions'][-1]
-    return {'state': report.DECISION_STATES[d['option']], **shown,
+    state = report.DECISION_STATES[d['option']]
+    if d['option'] in ('exclude', 'approve_exclusion'):
+        proposal = d if d['option'] == 'exclude' else item['decisions'][-2]
+        shown['exclusion'] = {'proposed_by': proposal['by'], 'proposed_at': proposal['at'], 'reason': proposal['reason'],
+                              'counter_evidence': [{'path': e['path'], 'digest': e['digest']} for e in proposal['counter_evidence']]}
+        problem = _evidence_problem(proposal['counter_evidence'], source_root)
+        if problem:  # it does not take effect: the finding stays as it was
+            state, shown['problem'] = 'exclusion_proposed', problem
+    return {'state': state, **shown,
             'decision': {'option': d['option'], 'by': d['by'], 'at': d['at'], 'reason': d['reason']}}
 
 
-def apply(report_doc, record, ref, now):
+def apply(report_doc, record, ref, now, source_root=None):
     """The report with each finding's review state and current decision from the review record at ref
     ({path, digest}); without a record every finding waits for review. A decision only ever makes the status
-    more cautious: evidence_pending lowers confirmed to evidence_pending (〈定義：覆核紀錄〉 目前的決定).
+    more cautious: evidence_pending lowers confirmed to evidence_pending (〈定義：覆核紀錄〉 目前的決定). A finding
+    that was not reproduced becomes what its disposition says: evidence pending, or excluded once the exclusion
+    has counter-evidence and a second person's approval; anything else leaves it not reproduced (TK-HRV-002).
+    source_root is the sample source, which counter-evidence must stay out of.
     Past its deadline an undecided review is overdue (期限與逾期)."""
     doc = copy.deepcopy(report_doc)
     for finding in doc['findings']:
         item = _item_for(record, finding) if record else None
-        finding['review'] = _review_of(item, now)
+        finding['review'] = _review_of(item, now, source_root)
         if finding['review']['state'] == 'evidence_pending' and finding['status'] == 'confirmed':
             finding['status'] = 'evidence_pending'  # a decision only ever makes the status more cautious
+        if finding['status'] == 'not_reproduced':  # 未重現問題處置 (TK-HRV-002): the disposition decides what it becomes
+            finding['status'] = {'evidence_pending': 'evidence_pending', 'excluded': 'excluded'}.get(
+                finding['review']['state'], 'not_reproduced')
     doc['review_record'] = dict(ref) if ref else None  # null: this run used no review record
     states = [f['review']['state'] for f in doc['findings']]
-    doc['review_summary'] = {s: states.count(s) for s in report.FINDING_REVIEW_STATES}
+    doc['review_summary'] = {**{s: states.count(s) for s in report.FINDING_REVIEW_STATES},
+                             **{s: states.count(s) for s in report.DISPOSITION_STATES if s in states}}
     return doc
+
+
+def counter_evidence_file(path, issue, evidence, now, source_root):
+    """Register a file of the control zone as counter-evidence of the not-reproduced finding reviewed on issue
+    (〈定義：覆核紀錄〉 反證檔, TK-HRV-002). The file is outside the sample source and is no output of a run: a
+    directory that holds a seal is a report directory, and the records of the tests that reproduced nothing are
+    no evidence that there is nothing to reproduce. What the file says is for the people who propose and approve
+    the exclusion to judge; this only keeps where it is and its digest. Returns the record's digest."""
+    from toolkit import scan_cli  # not at the top: scan_cli reads the scan, which reads this module
+    record = _current(path, source_root)
+    item = next((i for i in record['items'] if i['issue'] == issue), None)
+    if item is None or item['review_type'] != NOT_REPRODUCED:
+        raise control.RecordUnusable(f'issue {issue} is not the review of a finding that was not reproduced; '
+                                     f'counter-evidence is registered for those only')
+    file = control.outside_source(evidence, source_root, 'counter-evidence')
+    if not file.is_file():
+        raise control.RecordUnusable(f'{file} is not a file')
+    if (file.parent / scan_cli.SEAL).exists():
+        raise control.RecordUnusable(f'{file} is in a report directory: the output of a run is not counter-evidence '
+                                     f'(TK-HRV-002)')
+    entry = {'path': str(file), 'digest': control.file_digest(file), 'added_at': now}
+    held = item.setdefault('counter_evidence', [])
+    if any((e['path'], e['digest']) == (entry['path'], entry['digest']) for e in held):
+        raise control.RecordUnusable(f'{file} is registered for issue {issue} already')
+    held.append(entry)
+    return _write(path, record, source_root)
 
 
 TOKEN_VARIABLE = 'MAZ_REVIEW_GITHUB_TOKEN'
@@ -436,6 +555,11 @@ def _parser():
     sync = actions.choices['sync']
     sync.add_argument('--roles', required=True, help='the review roles record, in the control zone')
     sync.add_argument('--roles-digest', required=True, help='its digest')
+    evidence = actions.add_parser('counter-evidence')
+    evidence.add_argument('--record', required=True, help='the review record, in the control zone')
+    evidence.add_argument('--project', required=True, help='the sample source, which the records must stay out of')
+    evidence.add_argument('--issue', required=True, type=int, help='the issue the not-reproduced finding is reviewed on')
+    evidence.add_argument('--evidence', required=True, help='the counter-evidence file, in the control zone')
     return parser
 
 
@@ -454,6 +578,15 @@ def main(argv, environ, platform_factory, out, err=None):
     failed, goes to err (out when none is given). Returns the exit status."""
     err = out if err is None else err
     args = _parser().parse_args(argv)
+    if args.action == 'counter-evidence':  # a record of the control zone only: nothing is asked of the platform
+        try:
+            digest = counter_evidence_file(args.record, args.issue, args.evidence,
+                                           control.utc_text(datetime.now(timezone.utc)), args.project)
+        except control.RecordUnusable as e:
+            print(f'counter-evidence failed: {e}', file=err)
+            return 1
+        print(f'review record {args.record}: {digest}', file=out)
+        return 0
     token = environ.get(TOKEN_VARIABLE)
     if not token:
         print(f'{TOKEN_VARIABLE} is not set: nothing was {args.action}ed and nothing was written', file=err)

@@ -885,6 +885,8 @@ def _review_problems(doc):
                   if isinstance(f, dict) and isinstance(f.get('review'), dict)]
         problems += [f'review_summary: {s} is {n}, but {states.count(s)} findings are in that review state '
                      f'(〈定義：覆核紀錄〉 報告)' for s, n in summary.items() if isinstance(n, int) and n != states.count(s)]
+        problems += [f'review_summary: findings are in the review state {s}, which it does not count (〈定義：覆核紀錄〉 報告)'
+                     for s in sorted({s for s in states if isinstance(s, str)} - set(summary))]
 
     for i, f in enumerate(_list(doc, 'findings')):
         review = f.get('review') if isinstance(f, dict) else None
@@ -898,12 +900,16 @@ def _review_problems(doc):
         elif state in WAITING_STATES and decision:
             problems.append(f'findings/{i}: review state {state} has a decision; a decided review is in the '
                             f'state its decision leaves (〈定義：覆核紀錄〉)')
+        elif state == 'exclusion_proposed' and option == 'approve_exclusion' and review.get('problem'):
+            pass  # approved, and the counter-evidence can no longer be used: the exclusion does not take effect
         elif state in DECISION_STATES.values() and DECISION_STATES.get(option) != state:
             problems.append(f'findings/{i}: review state {state} does not match its decision {option!r} '
                             f'(〈定義：覆核紀錄〉)')
         problems += [f'findings/{i}: review {where} {value!r} is not an ISO 8601 UTC time (〈定義：覆核紀錄〉)'
                      for where, value in (('opened_at', review.get('opened_at')), ('decision at', decision.get('at')))
                      if value is not None and control.utc_time(value) is None]
+
+    problems += _disposition_problems(doc)
 
     def sent_back(f):
         decision = f.get('review', {}).get('decision') if isinstance(f.get('review'), dict) else None
@@ -912,6 +918,51 @@ def _review_problems(doc):
                        f'evidence_pending, not confirmed (〈定義：覆核紀錄〉)'
                        for i, f in enumerate(_list(doc, 'findings'))
                        if isinstance(f, dict) and f.get('status') == 'confirmed' and sent_back(f)]
+
+
+CANDIDATE_FINGERPRINT_VERSION = 'fp-candidate-v1'  # scan_common's: a candidate whose confirmed tests all passed
+STATUS_OF_DISPOSITION = {'evidence_pending': 'evidence_pending', 'excluded': 'excluded'}  # any other: not_reproduced
+
+
+def _disposition_problems(doc):
+    """〈定義：覆核紀錄〉 未重現問題處置 (TK-HRV-002, #195). A finding that was not reproduced rests on tests of a
+    candidate that all passed, and is what its disposition makes it: not reproduced, evidence pending, or
+    excluded. Excluded takes a proposal with counter-evidence and the approval of another account; that nothing
+    was reproduced, however often, never excludes a finding. No other finding is in any of these states."""
+    problems = []
+    results = {r.get('id'): r.get('result') for r in _list(doc, 'execution_records') if isinstance(r, dict)}
+    for i, f in enumerate(_list(doc, 'findings')):
+        if not isinstance(f, dict):
+            continue
+        review = f.get('review') if isinstance(f.get('review'), dict) else {}
+        state, status = review.get('state'), f.get('status')
+        of_candidate = f.get('fingerprint_version') == CANDIDATE_FINGERPRINT_VERSION
+        if not of_candidate:
+            if status in ('not_reproduced', 'excluded') or state in DISPOSITION_STATES or 'exclusion' in review:
+                problems.append(f'findings/{i}: only a candidate whose confirmed tests all passed is not reproduced, and '
+                                f'only such a finding is disposed of or excluded (TK-HRV-002)')
+            continue
+        ids = f.get('execution_record_ids') if isinstance(f.get('execution_record_ids'), list) else []
+        if not f.get('candidate_groups') or not ids or any(results.get(x) != 'passed' for x in ids if isinstance(x, str)):
+            problems.append(f'findings/{i}: a finding that was not reproduced names its candidate group and rests on tests '
+                            f'that all passed')
+        if state in ('approved', 'rejected'):
+            problems.append(f'findings/{i}: review state {state} is not a disposition of a finding that was not reproduced')
+        if status != STATUS_OF_DISPOSITION.get(state, 'not_reproduced'):
+            problems.append(f'findings/{i}: status {status!r} is not what its disposition {state!r} makes of a finding '
+                            f'that was not reproduced (TK-HRV-002)')
+        exclusion, decision = review.get('exclusion'), review.get('decision') if isinstance(review.get('decision'), dict) else {}
+        if (state in ('exclusion_proposed', 'excluded')) != isinstance(exclusion, dict):
+            problems.append(f'findings/{i}: the review names the proposal and its counter-evidence exactly when an '
+                            f'exclusion was proposed')
+        elif state == 'excluded':
+            proposer = exclusion.get('proposed_by') if isinstance(exclusion.get('proposed_by'), dict) else {}
+            approver = decision.get('by') if isinstance(decision.get('by'), dict) else {}
+            if not exclusion.get('counter_evidence') or decision.get('option') != 'approve_exclusion' \
+                    or proposer.get('id') is None or proposer.get('id') == approver.get('id') or review.get('problem'):
+                problems.append(f'findings/{i}: an excluded finding needs counter-evidence that still holds and the '
+                                f'approval of an account other than the one that proposed the exclusion (TK-HRV-002)')
+    return problems
 
 
 RAN = ('passed', 'failed', 'error')  # the results of a test that was sent (〈定義：測試授權紀錄〉 報告)
@@ -1021,13 +1072,19 @@ FINDING_LABELS = {'confirmed': '已確認', 'evidence_pending': '證據待補', 
                   'excluded': '已排除', 'fixed_pending_regression': '已修復待回歸', 'regression_passed': '回歸通過'}
 COMPLETED_NOTE = ('「完整完成」表示計畫內的測試都取得明確結果；只對本次範圍與條件有效，'
                   '不代表應用沒有漏洞（TK-RUN-002）。')
-DECISION_STATES = {'approve': 'approved', 'reject': 'rejected', 'evidence_pending': 'evidence_pending'}
+DECISION_STATES = {'approve': 'approved', 'reject': 'rejected', 'evidence_pending': 'evidence_pending',
+                   # 未重現問題處置 (TK-HRV-002): an exclusion is only proposed until a second person approves it
+                   'retest': 'retest', 'keep': 'kept', 'exclude': 'exclusion_proposed', 'approve_exclusion': 'excluded'}
 WAITING_STATES = ('pending', 'overdue')
-FINDING_REVIEW_STATES = WAITING_STATES + tuple(DECISION_STATES.values())  # in the report's order
+FINDING_REVIEW_STATES = WAITING_STATES + ('approved', 'rejected', 'evidence_pending')  # in the report's order
+# the states only a not-reproduced finding can be in; the summary counts one of them when a finding is in it
+DISPOSITION_STATES = ('retest', 'kept', 'exclusion_proposed', 'excluded')
 FINDING_REVIEW_LABELS = {'pending': '待覆核', 'overdue': '逾期覆核', 'approved': '已核准', 'rejected': '已退回',
-                       'evidence_pending': '已轉證據待補'}
-OPTION_LABELS = {'approve': '核准', 'reject': '退回', 'evidence_pending': '轉證據待補'}
-REVIEW_TYPE_LABELS = {'candidate_finding': '候選問題覆核'}  # 〈定義：覆核類型〉
+                       'evidence_pending': '已轉證據待補', 'retest': '待重測', 'kept': '維持未重現',
+                       'exclusion_proposed': '已提出排除、待第二人核准', 'excluded': '已排除（經第二人核准）'}
+OPTION_LABELS = {'approve': '核准', 'reject': '退回', 'evidence_pending': '轉證據待補', 'retest': '調整條件後重測',
+                 'keep': '維持本次未重現', 'exclude': '提出改為已排除', 'approve_exclusion': '核准排除'}
+REVIEW_TYPE_LABELS = {'candidate_finding': '候選問題覆核', 'not_reproduced': '未重現問題處置'}  # 〈定義：覆核類型〉
 OUTBOUND_LABELS = {'blocked': '已阻擋'}
 ISOLATION_METHOD_LABELS = {'internal-network': '內部網路：不與其他網路互通，不解析外部名稱，不發布連接埠'}
 APPROVAL_LABELS = {'single_approval': '單人核准，尚無第二人核准', 'approved': '第二人已核准', 'rejected': '第二人已退回，不套用'}
