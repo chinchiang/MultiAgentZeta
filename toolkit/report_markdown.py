@@ -162,15 +162,24 @@ def _authorization_section(doc):
 # 〈定義：覆核紀錄〉 報告: 覆核狀態 and the options of 候選問題覆核.
 
 
-def render_review_issue(finding, doc, option_of_label):
+def render_review_issue(finding, doc, option_of_label, kind='candidate_finding'):
     """Title and body of the issue a finding's review is made on (〈定義：覆核紀錄〉 工單). option_of_label maps
-    each predefined platform label to its option. The fingerprint is shown to people, never searched."""
-    title = f'{REVIEW_TYPE_LABELS["candidate_finding"]}：{_inline(finding["requirement_id"])}'
+    each predefined platform label to its option; kind is the review type. The fingerprint is shown to people,
+    never searched."""
+    title = f'{REVIEW_TYPE_LABELS[kind]}：{_inline(finding["requirement_id"])}'
     options = '、'.join(f'`{label}`（{OPTION_LABELS[option]}）' for label, option in option_of_label.items())
     body = (f'- 指紋：{_code(finding["fingerprint"])}（{_inline(finding["fingerprint_version"])}）\n'
             f'- 需求：{_code(finding["requirement_id"])} 第 {finding["requirement_version"]} 版\n'
             f'- 提交：{_code(doc["commit"])}，執行：{_code(doc["run_id"])}\n\n'
             f'決定方式：先留言寫下理由，再加上其中一個標籤：{options}。留言本身不算決定。')
+    if kind == 'not_reproduced':  # TK-HRV-002: what each option asks for, and what an exclusion takes
+        tests = '、'.join(_code(x) for x in finding['execution_record_ids'])
+        body = (f'- 候選組：{_codes(finding.get("candidate_groups") or [])}；這次嘗試的執行紀錄：{tests}（全部通過）\n' + body + '\n\n'
+                '「本次未重現」不是終點，也不表示候選已排除：這些測試只以測試資料對照表表達得了的資料列與身分嘗試這個需求。'
+                '理由請寫明：調整條件後重測要調整什麼；轉證據待補要怎麼補證；維持未重現時下次重測的觸發條件。\n\n'
+                '改為已排除須有具體反證，不得只因未重現：先以 `review_record.py counter-evidence` 登記控制區中的反證檔'
+                '（某次執行的輸出不算反證），再加上提出排除的標籤；由提出者以外、具資安人員或指定第二人角色的帳號'
+                '加上核准排除的標籤後才生效。')
     return title, body
 
 
@@ -637,12 +646,22 @@ def _review_section(doc):
              '- **數量**：' + '、'.join(f'{FINDING_REVIEW_LABELS[k]} {n}' for k, n in doc['review_summary'].items())]
     if not doc['findings']:
         return lines
+    if any(f['fingerprint_version'] == 'fp-candidate-v1' for f in doc['findings']):
+        lines.append('- **未重現問題的處置（TK-HRV-002）**：「本次未重現」表示為候選列出並經確認的測試全部通過，不表示候選已排除；'
+                     '須由資安人員擇一處置並寫下理由。改為已排除須有登記的反證檔與提出者以外的第二人核准；'
+                     '工具只核對反證檔的位置與摘要，內容是否成立由提出者與核准者負責。')
     lines += ['', '| 問題 | 覆核狀態 | 開始覆核 | 目前的決定 |', '| :--- | :--- | :--- | :--- |']
     for f in sorted(doc['findings'], key=_waiting_first):
         r = f['review']
         d = r.get('decision')
         decided = (f'{OPTION_LABELS[d["option"]]}：{_cell(d["by"]["login"])}（帳號 {_cell(d["by"]["id"])}）{_cell(d["at"])}；'
                    f'理由：{_cell(d["reason"])}' if d else '—')
+        x = r.get('exclusion')
+        if x:  # TK-HRV-002: who proposed the exclusion and what it rests on
+            decided += (f'；排除由 {_cell(x["proposed_by"]["login"])}（帳號 {_cell(x["proposed_by"]["id"])}）於 {_cell(x["proposed_at"])} 提出，'
+                        '反證檔：' + '、'.join(f'{_tcode(e["path"])}（{_tcode(e["digest"])}）' for e in x['counter_evidence']))
+        if r.get('problem'):
+            decided += f'；排除未生效：{_cell(r["problem"])}'
         lines.append(f'| {_tcode(f["id"])} | {FINDING_REVIEW_LABELS[r["state"]]} | {_cell(r.get("opened_at", "—"))} '
                      f'| {decided} |')
     return lines

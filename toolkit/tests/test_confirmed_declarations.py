@@ -23,7 +23,10 @@ LEAKED = (200, [{'title': 'MARK-A-ALICE-PRIVATE', 'body': 'b'}])
 ACTOR = 'Bearer token-same_tenant_non_owner'  # the identity of every declaration the rule listed for the candidate
 
 
-class TwoRuns(unittest.TestCase):
+class Setup:
+    """The first run, its candidate declarations and the tool that decides on them; and the run that uses them.
+    Mixed into a TestCase."""
+
     @classmethod
     def setUpClass(cls):
         cls.made = tempfile.TemporaryDirectory()
@@ -93,6 +96,8 @@ class TwoRuns(unittest.TestCase):
         self.assertEqual(len(found), 1)
         return found[0]
 
+
+class TwoRuns(Setup, unittest.TestCase):
     # --- the way through --------------------------------------------------------------------------------------
 
     def test_an_accepted_declaration_runs_in_the_next_run_and_the_report_says_where_it_came_from(self):
@@ -129,7 +134,9 @@ class TwoRuns(unittest.TestCase):
         self.assertIn('a path the candidate claims that those cannot express is not tried', t['reason'])
         self.assertEqual(rep['candidate_declarations'], {**m['candidate_declarations'], 'run_id': self.file['run_id']})
         self.assertEqual(rep['declaration_decisions'], m['declaration_decisions'])
-        self.assertEqual(rep['findings'], [])
+        # the test passed: that is a finding that was not reproduced, not a candidate ruled out (TK-HRV-002, #195)
+        self.assertEqual([(f['status'], f['candidate_groups'], f['execution_record_ids']) for f in rep['findings']],
+                         [('not_reproduced', [self.group['group_id']], [ex['id']])])
         text = report.render_markdown(rep)
         row = next(line for line in text.splitlines() if line.startswith(f'| `{t["threat_id"]}`'))
         self.assertIn('| 已排程 |', row)

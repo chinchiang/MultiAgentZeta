@@ -161,7 +161,9 @@
         "overdue": {"type": "integer", "minimum": 0},
         "approved": {"type": "integer", "minimum": 0},
         "rejected": {"type": "integer", "minimum": 0},
-        "evidence_pending": {"type": "integer", "minimum": 0}
+        "evidence_pending": {"type": "integer", "minimum": 0},
+        "retest": {"type": "integer", "minimum": 1}, "kept": {"type": "integer", "minimum": 1},
+        "exclusion_proposed": {"type": "integer", "minimum": 1}, "excluded": {"type": "integer", "minimum": 1}
       }
     },
     "source_changes": {
@@ -996,14 +998,27 @@
       "required": ["state"],
       "additionalProperties": false,
       "properties": {
-        "state": {"enum": ["pending", "overdue", "approved", "rejected", "evidence_pending"]},
+        "state": {"enum": ["pending", "overdue", "approved", "rejected", "evidence_pending", "retest", "kept", "exclusion_proposed", "excluded"]},
+        "problem": {"description": "未重現問題處置 (TK-HRV-002): why an approved exclusion does not take effect: its counter-evidence can no longer be used.", "$ref": "#/$defs/text"},
+        "exclusion": {
+          "description": "未重現問題處置 (TK-HRV-002): the proposal to exclude the finding and the counter-evidence it rests on, by path and digest. The finding is excluded only once another account approved it.",
+          "type": "object", "required": ["proposed_by", "proposed_at", "reason", "counter_evidence"], "additionalProperties": false,
+          "properties": {
+            "proposed_by": {"type": "object", "required": ["id", "login"], "additionalProperties": false,
+                            "properties": {"id": {"type": "integer"}, "login": {"$ref": "#/$defs/text"}}},
+            "proposed_at": {"$ref": "#/$defs/text"}, "reason": {"$ref": "#/$defs/text"},
+            "counter_evidence": {"type": "array", "minItems": 1,
+                                 "items": {"type": "object", "required": ["path", "digest"], "additionalProperties": false,
+                                           "properties": {"path": {"$ref": "#/$defs/text"}, "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}}}
+          }
+        },
         "opened_at": {"$ref": "#/$defs/text"},
         "decision": {
           "type": "object",
           "required": ["option", "by", "at", "reason"],
           "additionalProperties": false,
           "properties": {
-            "option": {"enum": ["approve", "reject", "evidence_pending"]},
+            "option": {"enum": ["approve", "reject", "evidence_pending", "retest", "keep", "exclude", "approve_exclusion"]},
             "by": {
               "type": "object",
               "required": ["id", "login"],
