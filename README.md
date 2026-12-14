@@ -38,10 +38,11 @@ SQL 盤點與 E1 回送連線統一由 Python（`toolkit/extract.py`、`toolkit/
 快速測試需要 Python 3.12 以上、鎖定的相依套件，以及建置好的 Rust 元件：有模型審查的執行以 `maz-secrets` 遮罩，沒有它的執行檔就受阻。Rust 工具鏈由 `rust-toolchain.toml` 指定。E1 掃描與環境測試另需 Docker 和支援矩陣指定的 Supabase CLI。
 
 ```sh
-# 安裝相依套件（雜湊鎖定），並可選擇安裝本工具包的命令列入口（maz-scan、maz-init、maz-confirmation 等）
+# 安裝相依套件（雜湊鎖定）；工具列腳本可直接用 .venv/bin/python -I 執行，不一定要做可編輯安裝
 python3 -m venv .venv
 .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r toolkit/requirements.lock
-.venv/bin/python -m pip install --no-build-isolation --no-deps -e .
+# 若要安裝 maz-scan、maz-init 等命令列入口（-e），Python 3.12+ 虛擬環境預設不含 setuptools，需先有 setuptools>=68：
+#   .venv/bin/python -m pip install --no-deps -e .
 # 只支援從簽出的倉庫做可編輯安裝（-e）：工具包還會讀取套件以外的內容（CI 設定、樣本、rust/target 下的 maz-secrets）
 
 # 建置 Rust 元件（Cargo.lock 照原樣使用）

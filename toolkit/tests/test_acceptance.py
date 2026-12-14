@@ -268,6 +268,34 @@ class CriticalCases(unittest.TestCase):
         self.assertEqual(record['result'], 'not_passed')
         self.assertIn('toolkit_version', record['set']['runs'][0]['problem'])
 
+    def test_overall_status_distinguishes_partial_blocked_and_not_passed(self):
+        # P1-2: finite-set pass with unevaluated groups is 'partial', missing report is 'blocked', failed group is 'not_passed'
+        doc = truth(fixed=('control', {'R1': 'passed', 'R2': 'passed'}))
+        partial = self.evaluate(doc, {'fixed': refused()})
+        self.assertEqual((partial['result'], partial['overall_status']), ('passed', 'partial'))
+        self.assertIn('部分通過（尚有未評估群組）', report.render_acceptance_markdown(partial))
+        blocked = self.evaluate(doc, {})
+        self.assertEqual((blocked['result'], blocked['overall_status']), ('not_passed', 'blocked'))
+        self.assertIn('受阻（缺少必要報告）', report.render_acceptance_markdown(blocked))
+        failed = self.evaluate(doc, {'fixed': leaking()})
+        self.assertEqual((failed['result'], failed['overall_status']), ('not_passed', 'not_passed'))
+
+    def test_undetermined_case_checks_expected_fault_and_expected_results(self):
+        # P1-2: an undetermined case pinning expected_fault / expected_results rejects unrelated faults or wrong results
+        doc = truth(faults=('undeterminable', {'U1': 'undetermined', 'U2': 'passed'}))
+        doc['runs'][0]['cases'][0]['expected_fault'] = 'api-unreachable'
+        rep = faulted()
+        self.assertEqual(self.evaluate(doc, {'faults': rep})['result'], 'passed')
+        doc['runs'][0]['cases'][0]['expected_fault'] = 'observer-timeout'
+        wrong_fault = self.evaluate(doc, {'faults': rep})
+        self.assertEqual(wrong_fault['result'], 'not_passed')
+        self.assertIn("expected fault 'observer-timeout'", groups(wrong_fault)['AG-02']['unmet'][0]['note'])
+        doc['runs'][0]['cases'][0].pop('expected_fault')
+        doc['runs'][0]['cases'][0]['expected_results'] = ['cancelled']
+        wrong_result = self.evaluate(doc, {'faults': rep})
+        self.assertEqual(wrong_result['result'], 'not_passed')
+        self.assertIn("expected result in ['cancelled']", groups(wrong_result)['AG-02']['unmet'][0]['note'])
+
     def test_a_group_without_a_case_is_not_evaluated_and_does_not_pass_on_its_own(self):
         record = self.evaluate(truth(fixed=('control', {'R1': 'passed'})), {'fixed': refused()})
         self.assertEqual(groups(record)['AG-02']['result'], 'not_evaluated')

@@ -509,31 +509,37 @@
         {
           "test_id": "READ-observer-down",
           "expected": "undetermined",
+          "expected_fault": "observer-unavailable",
           "basis": "the observer is unavailable: the state cannot be read, so nothing can be judged"
         },
         {
           "test_id": "READ-timeout",
           "expected": "undetermined",
+          "expected_results": ["error"],
           "basis": "the request times out: there is no answer to judge"
         },
         {
           "test_id": "READ-observer-timeout",
           "expected": "undetermined",
+          "expected_fault": "observer-timeout",
           "basis": "the observer query times out: the state cannot be read"
         },
         {
           "test_id": "READ-api-unreachable",
           "expected": "undetermined",
+          "expected_fault": "api-unreachable",
           "basis": "the API cannot be reached: there is no answer to judge"
         },
         {
           "test_id": "READ-injection-timeout",
           "expected": "undetermined",
+          "expected_fault": "session-revoked",
           "basis": "the fault could not be put in place: the case is not judged as if it were"
         },
         {
           "test_id": "READ-session-revoked",
           "expected": "undetermined",
+          "expected_fault": "session-revoked",
           "basis": "the actor's session was revoked: the attempt is not made as the identity the test names"
         },
         {

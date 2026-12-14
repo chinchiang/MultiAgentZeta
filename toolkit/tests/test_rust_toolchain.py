@@ -208,7 +208,7 @@ class WhatTheRepositoryPins(unittest.TestCase):
         workflow = (REPO / '.github' / 'workflows' / 'docs-check.yml').read_text(encoding='utf-8')
         self.assertLess(workflow.index('check_rust_toolchain.py'), workflow.index('cargo test'))
         cargo = re.findall(r'^\s*(cargo (?:test|build)\b.*)$', workflow, re.M)
-        self.assertEqual(len(cargo), 2)
+        self.assertEqual(len(cargo), 4)
         for command in cargo:
             self.assertIn('--locked', command)
 

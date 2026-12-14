@@ -26,6 +26,7 @@ import toolkit
 from toolkit import control, e1, extract, model_review, policy, protection, report, scan
 
 EXPECTED = ('passed', 'failed', 'undetermined')
+NON_VERDICT_RESULTS = ('blocked', 'error', 'untested', 'cancelled', 'unsupported')
 SOURCE_FIELDS = ('method', 'evidence', 'labelled_by', 'labelled_at')
 CASE_GROUPS = {'control': 'AG-01', 'undeterminable': 'AG-02'}  # the group an expected verdict is counted in
 SUPPLY_CHAIN = 'AG-17'
@@ -96,6 +97,12 @@ def ground_truth_problems(doc):
             seen.add(case['test_id'])
             if case.get('expected') not in EXPECTED:
                 problems.append(f'{where}: case {case["test_id"]!r} expects one of {list(EXPECTED)}')
+            if 'expected_fault' in case and not _texts(case['expected_fault']):
+                problems.append(f'{where}: case {case["test_id"]!r} expected_fault must be a non-empty text')
+            if 'expected_results' in case:
+                er = case['expected_results']
+                if not isinstance(er, list) or not er or not all(r in NON_VERDICT_RESULTS for r in er):
+                    problems.append(f'{where}: case {case["test_id"]!r} expected_results must list non-verdict results from {list(NON_VERDICT_RESULTS)}')
             if not _texts(case.get('basis')):
                 problems.append(f'{where}: case {case["test_id"]!r} must state the basis of its expected result')
     return problems
@@ -310,18 +317,24 @@ def _case(run, case, doc, problem):
     record = records.get(case['test_id'])
     actual = record.get('result') if record else None
     expected = case['expected']
+    note = problem or ('no record of this case in the report' if record is None else None)
     if problem or record is None:
         met = False
     elif expected == 'undetermined':  # TK-VAL-001: a case that cannot be judged is never a verdict
         met = actual not in ('passed', 'failed') and doc.get('status') != 'completed'
+        if met and 'expected_fault' in case and record.get('fault') != case['expected_fault']:
+            met = False
+            note = f"expected fault {case['expected_fault']!r}, got {record.get('fault')!r}"
+        if met and 'expected_results' in case and actual not in case['expected_results']:
+            met = False
+            note = f"expected result in {case['expected_results']!r}, got {actual!r}"
     elif expected == 'failed':  # found, and reported as a finding
         met = actual == 'failed' and any(record.get('id') in (f.get('execution_record_ids') or [])
                                          for f in doc.get('findings', []))
     else:
         met = actual == 'passed'
     return {'run': run['run'], 'sample_version': run['sample_version'], 'test_id': case['test_id'],
-            'expected': expected, 'actual': actual, 'met': met,
-            'note': problem or ('no record of this case in the report' if record is None else None)}
+            'expected': expected, 'actual': actual, 'met': met, 'note': note}
 
 
 def _model_names(model):
@@ -404,9 +417,22 @@ def evaluate(ground_truth, reports, found, changes, now=None, checks=None, kinds
     reviewed = _texts(source.get('reviewed_by'))
     open_items = [] if reviewed else ['ground_truth_not_reviewed']
     evaluated = [g for g in groups if g['result'] != 'not_evaluated']
+    finite_result = 'passed' if evaluated and all(g['result'] == 'passed' for g in evaluated) else 'not_passed'
+    missing_reports = any(r['problem'] == 'no report of this run' for r in runs)
+    not_evaluated = [dict(n) for n in NOT_EVALUATED]
+    if missing_reports:
+        overall_status = 'blocked'
+    elif finite_result != 'passed':
+        overall_status = 'not_passed'
+    elif not_evaluated:
+        overall_status = 'partial'
+    elif open_items:
+        overall_status = 'pending_review'
+    else:
+        overall_status = 'passed'
     return {'acceptance_version': '1', 'created_at': now or control.utc_text(datetime.now(timezone.utc)),
             'toolkit_version': toolkit.__version__,
-            'result': 'passed' if evaluated and all(g['result'] == 'passed' for g in evaluated) else 'not_passed',
+            'result': finite_result, 'overall_status': overall_status,
             'set': {'sample': ground_truth.get('sample'), 'runs': runs, 'cases': len(cases),
                     'protection_cases': len(protected)},
             'groups': groups,
@@ -415,7 +441,7 @@ def evaluate(ground_truth, reports, found, changes, now=None, checks=None, kinds
                 'method': source['method'], 'evidence': source['evidence'], 'labelled_by': source['labelled_by'],
                 'labelled_at': source['labelled_at'], 'reviewed_by': source.get('reviewed_by'),
                 'reviewed_at': source.get('reviewed_at'), 'model_outputs': [], 'evaluated_models': evaluated_models},
-            'components': found, 'open_items': open_items, 'not_evaluated': [dict(n) for n in NOT_EVALUATED]}
+            'components': found, 'open_items': open_items, 'not_evaluated': not_evaluated}
 
 
 # --- command line ----------------------------------------------------------------------------------------------------

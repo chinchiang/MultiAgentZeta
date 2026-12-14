@@ -201,7 +201,8 @@ class GeminiAdapter:
         if answer.outcome != 'answered':
             raise ProbeUndetermined(f'the probe got no final content: {answer.outcome}')
         try:
-            structured = isinstance(json.loads(answer.content), dict)
+            parsed = json.loads(answer.content)
+            structured = isinstance(parsed, dict) and parsed.get('ok') is True
         except (ValueError, RecursionError):
             structured = False
         return {'account_available': True, 'model_exists': True, 'structured_output': structured,

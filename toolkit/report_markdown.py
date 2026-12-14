@@ -61,6 +61,7 @@ from toolkit.report import (
     PACKAGE_STATUS_LABELS,
     PACKAGE_ITEM_LABELS,
     INCOMPLETE_NOTE,
+    ACCEPTANCE_OVERALL_LABELS,
     ACCEPTANCE_RESULT_LABELS,
     ACCEPTANCE_GROUP_LABELS,
     ACCEPTANCE_EXPECTED_LABELS,
@@ -867,6 +868,7 @@ def render_acceptance_markdown(record):
     has, which case was not met, and what a pass does not mean. No ratio is shown: the groups are finite sets."""
     lines = ['# 工具包驗收紀錄', '',
              f'- **整體結果**：{ACCEPTANCE_RESULT_LABELS[record["result"]]}',
+             *([f'- **階段驗收狀態**：{ACCEPTANCE_OVERALL_LABELS[record["overall_status"]]}'] if 'overall_status' in record else []),
              f'- **工具包版本**：{_code(record["toolkit_version"])}，產生時間 {_code(record["created_at"])}',
              '', '> 本紀錄只說明下列驗收集合的結果。集合全部通過，表示這些案例通過，'
              '不表示對集合以外的未知漏洞有任何偵測率（TK-VAL-003）。各群組是有限案例集合：'

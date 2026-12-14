@@ -102,7 +102,7 @@ class Resuming(unittest.TestCase):
         head = entries[0]
         self.assertEqual(head['run_id'], doc['run_id'])
         self.assertEqual(sorted(head['inputs']), ['build_recipe', 'commit', 'confirmation_list', 'source_digest',
-                                                  'support_matrix', 'toolkit_version'])
+                                                  'support_matrix', 'toolkit_build', 'toolkit_version'])
         self.assertEqual(head['inputs']['toolkit_version'], toolkit.__version__)
         self.assertEqual(head['inputs']['commit'], m['commit'])
         self.assertEqual(head['inputs']['source_digest'], m['target']['source_digest'])
@@ -485,6 +485,14 @@ class Resuming(unittest.TestCase):
         _, by_id = self.report('second')
         self.assertIn('carried_from', by_id[cand_id])
         self.assertIn('candidate', by_id[cand_id])
+
+    def test_changed_toolkit_build_digest_refuses_resume_even_with_same_version(self):
+        # P1-1: judging/rule code change must invalidate resume even when toolkit.__version__ stays '0.1.0a0'
+        import toolkit
+        m = three_reads()
+        self.assertEqual(self.main(m, 'first')[0], 0)
+        with mock.patch.object(toolkit, 'build_digest', return_value='sha256:' + 'f' * 64):
+            self.refused(m, 'toolkit_build differs')
 
     # --- what cannot be relied on is not resumed from: nothing is started, nothing is written ----------------
 

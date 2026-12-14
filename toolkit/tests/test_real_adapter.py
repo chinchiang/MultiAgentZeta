@@ -475,6 +475,17 @@ class AnErrorBodyIsReadWithinTheLimit(unittest.TestCase):
         self.assertEqual(self.adapter(gap=0.01).probe(), {'account_available': False, 'model_exists': None,
                                                          'structured_output': None, 'usage': None})
 
+    def test_probe_requires_ok_true_not_just_any_json_object(self):
+        # P1-3: empty object or {"error": "..."} must not pass structured_output probe
+        for text, expected in (('{"ok": true}', True), ('{}', False), ('{"ok": false}', False),
+                               ('{"ok": "true"}', False), ('{"error": "bad"}', False)):
+            with self.subTest(text=text):
+                body = json.dumps({'candidates': [{'content': {'parts': [{'text': text}]}, 'finishReason': 'STOP'}]}).encode()
+                resp = mock.MagicMock()
+                resp.__enter__.return_value.read.return_value = body
+                found = adapters.GeminiAdapter(api_key='fake-key', opener=Replies(resp)).probe()
+                self.assertEqual(found['structured_output'], expected)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1185,6 +1185,13 @@ PACKAGE_ITEM_LABELS = {
     'reproduction_steps': '可重現步驟', 'fix_and_regression': '修復建議與回歸測試', 'limitations': '限制'}
 INCOMPLETE_NOTE = '證據包有缺件：本報告的結論只及於已具備的項目，不代表受測範圍內沒有其他問題。'
 ACCEPTANCE_RESULT_LABELS = {'passed': '通過', 'not_passed': '未通過', 'not_evaluated': '未評估'}
+ACCEPTANCE_OVERALL_LABELS = {
+    'passed': '完整通過',
+    'partial': '部分通過（尚有未評估群組）',
+    'pending_review': '尚待獨立覆核',
+    'blocked': '受阻（缺少必要報告）',
+    'not_passed': '未通過',
+}
 ACCEPTANCE_GROUP_LABELS = {'AG-01': '判定可靠性（對照樣本）', 'AG-02': '異常處理（無法判定案例）', 'AG-17': '供應鏈（固定版本、來源與摘要）',
                            'AG-08': '提示注入防護（平台自身防護）', 'AG-16': '機密處理（平台自身防護）',
                            'AG-21': '代理工具權限：審查模型沒有儲存庫寫入權限（平台自身防護）'}

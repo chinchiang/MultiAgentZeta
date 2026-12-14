@@ -42,6 +42,22 @@ class EnvTestsTriggerOnRustChanges(unittest.TestCase):
             self.assertIn("'rust/**'", line)
             self.assertIn("'rust-toolchain.toml'", line)
 
+    def test_docs_check_tests_both_locked_python_versions_has_timeout_and_tests_rust_release(self):
+        text = (WORKFLOWS / 'docs-check.yml').read_text(encoding='utf-8')
+        self.assertIn('timeout-minutes:', text)
+        self.assertIn("'3.12'", text)
+        self.assertIn("'3.14'", text)
+        self.assertIn('cargo test --locked --release', text)
+
+    def test_rtm_tool_covers_all_v01_must_do_requirements(self):
+        from toolkit.tools import rtm
+        rows = rtm.collect()
+        self.assertEqual(len(rows), 141)
+        self.assertEqual(sum('v0.1a' in r['v01'] for r in rows), 81)
+        self.assertEqual(sum('v0.1b' in r['v01'] for r in rows), 60)
+        self.assertTrue(all(r['group'].startswith('AG-') for r in rows))
+        self.assertTrue(all(r['status'] in rtm.STATUS_LABELS for r in rows))
+
 
 if __name__ == '__main__':
     unittest.main()

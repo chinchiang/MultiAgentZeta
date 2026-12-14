@@ -271,7 +271,8 @@ def _run_inputs(state):
             # 候選來源的宣告 (#194): a result that rests on a confirmation is not carried past another record
             **{key: ref.get('digest') for key, ref in (('candidate_declarations', state.proposed.ref),
                                                        ('declaration_decisions', state.decided.ref)) if ref},
-            'toolkit_version': toolkit.__version__}
+            'toolkit_version': toolkit.__version__,
+            'toolkit_build': toolkit.build_digest()}
 
 
 def _job(test, inputs):
