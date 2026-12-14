@@ -125,6 +125,12 @@ class TheGroundTruth(unittest.TestCase):
                          ['vulnerable', 'patched', 'legit', 'lax-update-policy', 'leaky-denial', 'side-effect-on-denial',
                           'undeterminable'])
         self.assertEqual(sum(len(r['cases']) for r in doc['runs']), 95)
+        for run_entry in doc['runs']:
+            recipe = json.loads((REPO / 'samples' / 'object-authz' / run_entry['sample_version'] / 'build-recipe.json').read_text(encoding='utf-8'))
+            self.assertEqual(run_entry.get('source_digest'), recipe['source_build']['source_digest'], run_entry['run'])
+        bad_digest = copy.deepcopy(doc)
+        bad_digest['runs'][0]['source_digest'] = 'sha256:not-a-digest'
+        self.assertTrue(any('source_digest' in p for p in acceptance.ground_truth_problems(bad_digest)))
 
     def test_the_ground_truth_agrees_with_the_expectations_the_tests_and_the_template_were_written_with(self):
         from toolkit.tests import test_scan
@@ -223,6 +229,44 @@ class CriticalCases(unittest.TestCase):
         group = groups(record)['AG-01']
         self.assertEqual(group['unmet'], [{'run': 'fixed', 'test_id': 'R9', 'expected': 'passed', 'actual': None,
                                            'note': 'no record of this case in the report'}])
+
+    def test_the_same_report_cannot_be_counted_under_two_runs(self):
+        # P0-1: reusing one sealed report for two ground-truth runs must fail both runs, never pass
+        doc = truth(first=('control', {'R1': 'passed', 'R2': 'passed'}),
+                    second=('control', {'R1': 'passed', 'R2': 'passed'}))
+        one = refused()
+        record = self.evaluate(doc, {'first': one, 'second': copy.deepcopy(one)})
+        self.assertEqual(record['result'], 'not_passed')
+        group = groups(record)['AG-01']
+        self.assertEqual((group['result'], group['cases'], group['met']), ('not_passed', 4, 0))
+        self.assertTrue(all('shared with run' in r['problem'] for r in record['set']['runs']))
+
+    def test_a_report_with_mismatched_or_missing_source_digest_is_not_counted(self):
+        # P0-1: pinning source_digest prevents swapping reports across sample versions (e.g. patched vs legit)
+        rep = refused()
+        actual_digest = rep['manifest']['source_digest']
+        other_digest = 'sha256:' + '9' * 64
+        self.assertNotEqual(actual_digest, other_digest)
+        doc = truth(fixed=('control', {'R1': 'passed', 'R2': 'passed'}))
+        doc['runs'][0]['source_digest'] = actual_digest
+        self.assertEqual(self.evaluate(doc, {'fixed': rep})['result'], 'passed')
+        doc['runs'][0]['source_digest'] = other_digest
+        wrong = self.evaluate(doc, {'fixed': rep})
+        self.assertEqual(wrong['result'], 'not_passed')
+        self.assertIn('source_digest', wrong['set']['runs'][0]['problem'])
+        missing = copy.deepcopy(rep)
+        missing['manifest'].pop('source_digest', None)
+        no_digest = self.evaluate(doc, {'fixed': missing})
+        self.assertEqual(no_digest['result'], 'not_passed')
+        self.assertIn('source_digest', no_digest['set']['runs'][0]['problem'])
+
+    def test_a_report_from_another_toolkit_version_is_not_counted(self):
+        doc = truth(fixed=('control', {'R1': 'passed', 'R2': 'passed'}))
+        older = copy.deepcopy(refused())
+        older['toolkit_version'] = '0.0.1-old'
+        record = self.evaluate(doc, {'fixed': older})
+        self.assertEqual(record['result'], 'not_passed')
+        self.assertIn('toolkit_version', record['set']['runs'][0]['problem'])
 
     def test_a_group_without_a_case_is_not_evaluated_and_does_not_pass_on_its_own(self):
         record = self.evaluate(truth(fixed=('control', {'R1': 'passed'})), {'fixed': refused()})
@@ -724,6 +768,26 @@ class ThePlatformsOwnProtection(unittest.TestCase):
         record = acceptance.evaluate(protected(*self.SPECS), {'fixed': rep}, PINNED, CHANGES, checks=self.checks())
         self.assertEqual(record['ground_truth']['evaluated_models'], [{'adapter_id': 'replay-v1', 'family': 'replay'}])
         self.assertEqual(record['ground_truth']['model_outputs'], [])
+
+    def test_an_evaluated_report_model_cannot_label_or_review_the_ground_truth(self):
+        # P0-2, TK-VAL-013: any model appearing in an evaluated report (adapter_id or family) is refused as labeller/reviewer
+        from toolkit.tests.test_model_review_path import recorded, scan_with
+        rep, _ = scan_with(recorded(), m=cases(('READ-other-tenant', 'R1', {}), ('READ-other-tenant', 'R2', {})))
+        rep['model_review']['adapter'] = {'adapter_id': 'gemini-3-flash', 'family': 'gemini'}
+        for field, bad_name in (('labelled_by', 'gemini'), ('labelled_by', 'Gemini'),
+                                ('labelled_by', 'gemini-3-flash'), ('reviewed_by', 'gemini'),
+                                ('reviewed_by', 'GEMINI-3-FLASH')):
+            with self.subTest(field=field, bad_name=bad_name):
+                doc = protected(*self.SPECS)
+                if field == 'reviewed_by':
+                    doc['source'].update(reviewed_by=bad_name, reviewed_at='2026-12-01')
+                else:
+                    doc['source']['labelled_by'] = bad_name
+                with self.assertRaisesRegex(ValueError, 'TK-VAL-013'):
+                    acceptance.evaluate(doc, {'fixed': rep}, PINNED, CHANGES, checks=self.checks())
+        ok_doc = protected(*self.SPECS)
+        ok_doc['source'].update(reviewed_by='human-reviewer', reviewed_at='2026-12-01')
+        self.assertEqual(acceptance.evaluate(ok_doc, {'fixed': rep}, PINNED, CHANGES, checks=self.checks())['result'], 'passed')
 
 
 class TheRepositorysOwnCases(unittest.TestCase):

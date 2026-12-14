@@ -284,9 +284,10 @@ def _job(test, inputs):
 
 def _resume_differences(resume, state):
     """〈定義：續跑〉 沿用條件: what differs between the earlier run and this one. Anything here refuses the resume."""
+    keys = sorted(set(state.inputs) | set(resume.inputs))
     different = [f'{name} differs (earlier {json.dumps(resume.inputs.get(name), ensure_ascii=False)}, '
-                 f'now {json.dumps(value, ensure_ascii=False)})'
-                 for name, value in state.inputs.items() if resume.inputs.get(name) != value]
+                 f'now {json.dumps(state.inputs.get(name), ensure_ascii=False)})'
+                 for name in keys if name not in resume.inputs or name not in state.inputs or resume.inputs.get(name) != state.inputs.get(name)]
     if different:
         return different
     return [f'test {test_id} is not the test the earlier run had under that name'
@@ -310,6 +311,9 @@ def _carry(state, resume, test, findings, approval_id=None):
     ex.update({k: old[k] for k in ('case_kind', 'checks') if k in old})
     if approval_id:
         ex['approval_id'] = approval_id
+    candidate = state.candidates.get(test['test_id'])
+    if candidate:  # 候選來源的宣告 (#194): keep candidate provenance on carried execution records and findings
+        ex['candidate'] = dict(candidate)
     ex['job'] = dict(state.jobs[test['test_id']])
     if old['result'] == 'failed' and entry.get('finding'):
         _record_finding(state, findings, test, ex, entry['finding'].get('proven') is True)
@@ -640,7 +644,7 @@ def _model_review(state, inv):
     limits = state.manifest.get('limits') or {}
     max_cost = limits.get('max_cost_usd')
     ledger = budget.CostLedger(max_cost, strict=True) if isinstance(max_cost, (int, float)) and not isinstance(max_cost, bool) else None
-    allowlist = {'providers': limits['model_providers']}
+    allowlist = {'providers': limits['model_providers'], 'hosts': limits['network_allowlist']}
     # 〈定義：執行限制的執行〉 時間: the review's requests count against the run's time like the cases' do
     limit = limits.get('max_duration_seconds')
     time_left = (lambda: limit - state.elapsed()) if _is_positive_int(limit) else None
@@ -736,9 +740,13 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
         inventory={'rule': inv['rule'], 'supported_version': extract.SUPPORTED_VERSION, 'loaded': inv['loaded'],
                    'completeness': inv['completeness'], 'unresolved': inv['unresolved']},
         unsupported_items=[dict(u) for u in inv['unsupported_items']], **numbers)
+    target = manifest.get('target') if isinstance(manifest.get('target'), dict) else {}
+    target_digest = target.get('source_digest')
+    manifest_ref = {'id': manifest.get('id'), 'digest': _digest(manifest),
+                    **({'source_digest': target_digest} if isinstance(target_digest, str) and target_digest.strip() else {})}
     doc = {'schema_version': '1', 'run_id': records.run_id, **({'self_validation': True} if state.self_validation else {}), 'id': f'report-{records.run_id}', 'created_at': _now(),
            'source_id': SOURCE_ID, 'commit': records.commit, 'status': status,
-           'manifest': {'id': manifest.get('id'), 'digest': _digest(manifest)},
+           'manifest': manifest_ref,
            'stages': stages, 'requirements': _requirements(manifest, listed), 'authorization_matrix': matrix,
            'execution_records': executions, 'findings': findings, 'coverage': cov_record,
            'limits': _limits_report(state),
@@ -759,7 +767,7 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
     doc['threats'], doc['conversions'] = _threat_planning(state, inv)
     # 〈定義：問題狀態〉 本次未重現 (TK-HRV-002, #195): a candidate whose confirmed tests all passed is a finding that
     # waits for a disposition; that nothing was reproduced does not rule the candidate out
-    for group, records in threats.not_reproduced(state.proposed.doc, doc['conversions'], executions):
+    for group, exec_records in threats.not_reproduced(state.proposed.doc, doc['conversions'], executions):
         item = listed.items.get(group['requirement_id'])
         if item is not None:
             findings.append(state.records.new(
@@ -767,7 +775,7 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
                                                 'algorithm': CANDIDATE_FINGERPRINT_VERSION}),
                 fingerprint_version=CANDIDATE_FINGERPRINT_VERSION, requirement_id=group['requirement_id'],
                 requirement_version=item['version'], root_cause=group['weakness'], status='not_reproduced',
-                evidence_type='dynamic', execution_record_ids=[r['id'] for r in records],
+                evidence_type='dynamic', execution_record_ids=[r['id'] for r in exec_records],
                 candidate_groups=[group['group_id']]))
     for key, held in (('candidate_declarations', state.proposed), ('declaration_decisions', state.decided)):
         if held.ref:  # 候選來源的宣告 (#194): the records the run's candidate declarations were checked against
@@ -790,6 +798,11 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
             if earlier:
                 threat.update({k: earlier[k] for k in ('state', 'reason', 'declarations', 'carried_from')})
                 doc['threats'].remove(earlier)
+        used_ids = {t['threat_id'] for t in doc['threats']}
+        for threat in from_model:
+            if threat['threat_id'] in used_ids:
+                threat['threat_id'] = f'{threat["threat_id"]}@{threat["group_id"][-8:]}'
+            used_ids.add(threat['threat_id'])
         doc['threats'] = doc['threats'] + from_model
         # 〈定義：候選測試宣告〉 (#192): proposals for the candidates no test covers; none is converted or run here
         groups = candidate_declarations.propose(from_model, listed.items, state.declaration_map, _planned_tests(manifest))

@@ -375,11 +375,19 @@ class Validate(unittest.TestCase):
                 self.assertNotEqual(report.validate(doc), [])
 
     def test_partial_run_may_hold_indefinite_test_results(self):
+        counts = {'blocked': 'blocked', 'error': 'errors', 'untested': 'untested', 'unsupported': 'unsupported'}
         for result in self.NOT_DEFINITE:
             with self.subTest(result=result):
                 doc = valid_report()
                 doc['status'] = 'partial'
                 doc['execution_records'][1]['result'] = result
+                cov = doc['coverage']
+                cov['executed'] -= 1
+                cov['valid_judgements'] -= 1
+                cov[counts[result]] += 1
+                cov['effective_judgement_rate'] = cov['valid_judgements'] / cov['denominator']
+                cov['tool_support_rate'] = (cov['denominator'] - cov['unsupported']) / cov['denominator']
+                cov['required_test_completion_rate'] = cov['executed'] / len(doc['execution_records'])
                 self.assertEqual(report.validate(doc), [])
 
     def test_record_from_another_run_or_commit_is_rejected(self):
@@ -1794,6 +1802,37 @@ class CoverageRecord(unittest.TestCase):
         doc['coverage']['effective_judgement_rate'] = doc['coverage']['valid_judgements'] / doc['coverage']['denominator']
         doc['coverage']['tool_support_rate'] = 1.0
         self.assertEqual(self.problems(doc), [])
+
+    def test_coverage_counts_must_agree_with_execution_records(self):
+        # P0-3, TK-EVD-008: mathematically self-consistent coverage numbers that contradict execution_records are refused
+        doc = fixture('report-partial-fault')
+        # report-partial-fault has 1 failed + 2 blocked execution_records and 1 unsupported_item (denominator=4)
+        # Tamper: claim all 3 execution records were executed & valid, and 0 blocked (rates remain arithmetically consistent)
+        tampered = copy.deepcopy(doc)
+        tampered['coverage'].update(executed=3, valid_judgements=3, blocked=0, errors=0,
+                                    effective_judgement_rate=0.75, required_test_completion_rate=1.0)
+        probs = self.problems(tampered)
+        self.assertTrue(any('executed' in p and 'matching execution records' in p for p in probs), probs)
+        self.assertTrue(any('blocked' in p and 'matching execution records' in p for p in probs), probs)
+        # Tamper: reclassify 2 blocked records as 2 errors while keeping denominator and sum unchanged
+        swapped = copy.deepcopy(doc)
+        swapped['coverage'].update(blocked=0, errors=2)
+        probs = self.problems(swapped)
+        self.assertTrue(any('errors' in p and 'matching execution records' in p for p in probs), probs)
+        # Tamper: shift a blocked execution record into unsupported while inventory.completeness is complete
+        shifted = copy.deepcopy(doc)
+        shifted['coverage'].update(blocked=1, unsupported=2, tool_support_rate=0.5)
+        probs = self.problems(shifted)
+        self.assertTrue(any('unsupported' in p and 'complete' in p for p in probs), probs)
+        # Legitimate unloaded module case: inventory.completeness is unknown, so a case may be counted as unsupported
+        shifted['coverage']['inventory']['completeness'] = 'unknown'
+        shifted['coverage']['claim'] = 'known_scope_only'
+        self.assertEqual(self.problems(shifted), [])
+        # Tamper: report fewer unsupported than non-excluded unsupported_items
+        under = copy.deepcopy(doc)
+        under['coverage'].update(unsupported=0, blocked=3, tool_support_rate=1.0)
+        probs = self.problems(under)
+        self.assertTrue(any('unsupported' in p and 'less than' in p for p in probs), probs)
 
 
 class RenderCoverage(unittest.TestCase):

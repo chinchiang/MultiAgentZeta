@@ -402,6 +402,20 @@ class WiredPipelineGovernanceTests(unittest.TestCase):
         self.assertEqual(code, scan_cli.EXIT_REFUSED)
         self.assertIn('not in toolkit/model-registry.json', err.getvalue())
 
+    def test_maz_secrets_rejects_malformed_surrogate_and_unknown_op(self):
+        # P0-B: malformed surrogate pair must exit 2 cleanly (no debug panic), and unknown op must exit 2 (fail-closed)
+        import subprocess
+        binary = rust_bridge.find_binary('maz-secrets')
+        self.assertIsNotNone(binary)
+        for label, payload in (
+            ('malformed-surrogate', '{"op":"mask","salt_hex":"00","text":"\\uD800\\u0041"}'),
+            ('unknown-op', '{"op":"bogus","salt_hex":"00","text":"hello"}'),
+        ):
+            with self.subTest(label=label):
+                proc = subprocess.run([str(binary)], input=payload, text=True, capture_output=True, timeout=10)
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertNotIn('panicked', proc.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

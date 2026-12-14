@@ -42,9 +42,10 @@
       }
     },
     "manifest": {
-      "description": "The ScanManifest the run was given: its identifier as given (any JSON value when the run was blocked for it, 〈定義：必要輸入〉) and the digest of its content.",
+      "description": "The ScanManifest the run was given: its identifier as given (any JSON value when the run was blocked for it, 〈定義：必要輸入〉), the digest of its content, and the target's source_digest when given.",
       "type": "object", "required": ["id", "digest"], "additionalProperties": false,
-      "properties": {"id": {}, "digest": {"$ref": "#/$defs/text"}}
+      "properties": {"id": {}, "digest": {"$ref": "#/$defs/text"},
+                     "source_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}
     },
     "authorization_matrix": {
       "description": "TK-IDN-003: the identities of the run and how each one's credentials travel, as confirmed in the BuildRecipe; empty when no environment was prepared.",

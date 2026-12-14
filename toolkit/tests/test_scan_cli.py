@@ -88,7 +88,8 @@ class CommandLine(unittest.TestCase):
                 m.pop('data_context', None)
                 if classification is not None:
                     m['data_context'] = classification
-                m['limits'].update(model_providers=providers, max_cost_usd=budget_limit)
+                m['limits'].update(model_providers=providers, max_cost_usd=budget_limit,
+                                   network_allowlist=['127.0.0.1', 'generativelanguage.googleapis.com'])
                 args = ['--manifest', str(self.manifest_file(m)), '--out', str(self.work / name),
                         '--model', 'gemini-flash']
                 prepare, _ = scripted.prepare_with(world)
@@ -138,7 +139,8 @@ class CommandLine(unittest.TestCase):
             with self.subTest(name=name):
                 m, world = passing_read()
                 entry['context_limit'] = 4000 if name == 'payload-too-large' else 100_000
-                m['limits'].update(model_providers=['google-gemini'], max_cost_usd=limit)
+                m['limits'].update(model_providers=['google-gemini'], max_cost_usd=limit,
+                                   network_allowlist=['127.0.0.1', 'generativelanguage.googleapis.com'])
                 prepare, _ = scripted.prepare_with(world)
                 args = ['--model', 'gemini-flash', '--manifest', str(self.manifest_file(m)),
                         '--out', str(self.work / name)]

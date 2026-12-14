@@ -294,7 +294,8 @@ class TheCommandLine(Workspace):
 
     def run_cli(self, name, *more, key='test-only', change=None):
         m, world = passing_read()
-        m['limits'].update(model_providers=['google-gemini'], max_cost_usd=1)
+        m['limits'].update(model_providers=['google-gemini'], max_cost_usd=1,
+                           network_allowlist=['127.0.0.1', 'generativelanguage.googleapis.com'])
         if change:
             change(m)
         manifest = self.work / f'{name}.json'

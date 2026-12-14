@@ -177,7 +177,8 @@ class GeminiAdapter:
             headers={'Content-Type': 'application/json', 'x-goog-api-key': self._api_key}, method='POST')
         try:
             with self._exchange(req) as resp:
-                body = json.loads(resp.read().decode('utf-8'))
+                raw = transport.read_bounded(resp)
+            body = json.loads(raw.decode('utf-8'))
         except urllib.error.HTTPError as e:
             with e:
                 try:
@@ -273,7 +274,8 @@ class GeminiAdapter:
         )
         try:
             with self._exchange(req) as resp:
-                body = json.loads(resp.read().decode('utf-8'))
+                raw = transport.read_bounded(resp)
+            body = json.loads(raw.decode('utf-8'))
             return replace(self.parse_provider_response(body), usage=self._usage(body))
         except urllib.error.HTTPError as e:
             with e:

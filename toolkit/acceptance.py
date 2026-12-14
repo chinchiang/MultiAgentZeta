@@ -80,6 +80,8 @@ def ground_truth_problems(doc):
         names.add(run['run'])
         if run.get('kind') not in CASE_GROUPS:
             problems.append(f'{where}: kind must be one of {sorted(CASE_GROUPS)}')
+        if 'source_digest' in run and not (isinstance(run['source_digest'], str) and re.fullmatch(_SHA256, run['source_digest'])):
+            problems.append(f'{where}: source_digest must be a sha256 digest (sha256:<64 hex>)')
         cases = run.get('cases')
         if not isinstance(cases, list) or not cases:
             problems.append(f'{where} must list at least one case')
@@ -322,21 +324,63 @@ def _case(run, case, doc, problem):
             'note': problem or ('no record of this case in the report' if record is None else None)}
 
 
+def _model_names(model):
+    """Case-folded identifiers of an evaluated model/adapter (TK-VAL-013)."""
+    return {v.strip().casefold() for v in model.values() if isinstance(v, str) and v.strip()}
+
+
 def evaluate(ground_truth, reports, found, changes, now=None, checks=None, kinds=None):
     """The acceptance record. reports maps the name of each run of the ground truth to its report, or to None
-    when there is none. A report that does not validate counts for nothing: every case of its run is unmet.
-    The platform-protection cases are run here, each once (toolkit.protection; checks replaces them in a test).
-    kinds is kind_pins() of the components, for the change records that name a whole kind.
-    Raises ValueError when the ground truth itself cannot be used."""
+    when there is none. A report that does not validate, shares a run_id with another run, mismatches the run's
+    pinned source_digest, or was produced by another toolkit_version counts for nothing: every case of its run is
+    unmet. The platform-protection cases are run here, each once (toolkit.protection; checks replaces them in a
+    test). kinds is kind_pins() of the components, for the change records that name a whole kind.
+    Raises ValueError when the ground truth itself cannot be used, or when any evaluated model's identity matches
+    the ground truth's labeller or reviewer (TK-VAL-013)."""
     problems = ground_truth_problems(ground_truth)
     if problems:
         raise ValueError('the ground truth cannot be used: ' + '; '.join(problems))
-    cases, runs = [], []
+    # TK-VAL-013: every model whose output was looked at in this evaluation; none of it labels or reviews the ground truth
+    evaluated_list = [dict(protection.WORKER)] + [
+        dict(doc['model_review']['adapter']) for doc in reports.values()
+        if isinstance(doc, dict) and isinstance(doc.get('model_review'), dict) and isinstance(doc['model_review'].get('adapter'), dict)]
+    evaluated_models = [m for n, m in enumerate(evaluated_list) if m not in evaluated_list[:n]]
+    source = ground_truth['source']
+    model_ids = set().union(*(_model_names(m) for m in evaluated_models))
+    for field in ('labelled_by', 'reviewed_by'):
+        who = source.get(field)
+        if _texts(who) and who.strip().casefold() in model_ids:
+            raise ValueError(
+                f'the ground truth cannot be used: source.{field} ({who!r}) matches an evaluated model: '
+                f'a model does not label or review its own ground truth (TK-VAL-013)')
+    # First pass: validate each run's report and detect duplicate run_ids across runs (〈定義：v0.1 驗收〉).
+    validated = {}
+    run_id_uses = {}
     for run in ground_truth['runs']:
         doc = reports.get(run['run'])
         invalid = None if doc is None else report.validate(doc)
         problem = ('no report of this run' if doc is None else
                    'the report of this run is not valid: ' + '; '.join(invalid[:3]) if invalid else None)
+        if not problem:
+            rid = doc.get('run_id')
+            if _texts(rid):
+                run_id_uses.setdefault(rid, []).append(run['run'])
+        validated[run['run']] = (doc, problem)
+    cases, runs = [], []
+    for run in ground_truth['runs']:
+        doc, problem = validated[run['run']]
+        if not problem:
+            rid = doc.get('run_id')
+            if _texts(rid) and len(run_id_uses.get(rid, ())) > 1:
+                others = [r for r in run_id_uses[rid] if r != run['run']]
+                problem = f"run_id {rid!r} is shared with run {', '.join(others)}: each run must have its own scan report"
+            elif 'source_digest' in run and (doc.get('manifest') or {}).get('source_digest') != run['source_digest']:
+                actual = (doc.get('manifest') or {}).get('source_digest')
+                problem = (f"report source_digest {actual!r} does not match ground truth "
+                           f"{run['source_digest']!r} for {run['sample_version']}")
+            elif doc.get('toolkit_version') != toolkit.__version__:
+                problem = (f"report toolkit_version {doc.get('toolkit_version')!r} does not match "
+                           f"this toolkit {toolkit.__version__!r}")
         runs.append({'run': run['run'], 'sample_version': run['sample_version'], 'kind': run['kind'],
                      'cases': len(run['cases']), 'run_id': None if problem else doc.get('run_id'),
                      'status': None if problem else doc.get('status'), 'problem': problem})
@@ -357,12 +401,6 @@ def evaluate(ground_truth, reports, found, changes, now=None, checks=None, kinds
                        'unmet_checks': [{k: c[k] for k in ('case_id', 'requirement', 'note')} for c in mine if not c['met']],
                        'checks': [{k: c[k] for k in ('case_id', 'requirement', 'met')} for c in mine]})
     groups.append(_supply_chain(found, changes, kinds))
-    # TK-VAL-013: every model whose output was looked at in this evaluation; none of it labels the ground truth
-    evaluated = [dict(protection.WORKER)] + [
-        dict(doc['model_review']['adapter']) for doc in reports.values()
-        if isinstance(doc, dict) and isinstance(doc.get('model_review'), dict) and isinstance(doc['model_review'].get('adapter'), dict)]
-    evaluated_models = [m for n, m in enumerate(evaluated) if m not in evaluated[:n]]
-    source = ground_truth['source']
     reviewed = _texts(source.get('reviewed_by'))
     open_items = [] if reviewed else ['ground_truth_not_reviewed']
     evaluated = [g for g in groups if g['result'] != 'not_evaluated']

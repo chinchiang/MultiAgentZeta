@@ -827,6 +827,7 @@ def _coverage_problems(doc):
     left_ids = cov.get('excluded_record_ids')
     record_ids = [r.get('id') for r in records if isinstance(r, dict)]
     cases = len(records)
+    excluded_id_set = set()
     if isinstance(left_ids, list):
         if len(set(map(str, left_ids))) != len(left_ids):
             problems.append('coverage: excluded_record_ids names an execution record more than once')
@@ -834,15 +835,47 @@ def _coverage_problems(doc):
                      for i in left_ids if i not in record_ids]
         if left_ids and not excluded:
             problems.append('coverage: execution records are left out of the denominator but nothing is excluded')
-        cases -= len({i for i in left_ids if isinstance(i, str)} & set(record_ids))
-    if den is not None and isinstance(items, list) and isinstance(excluded, list):
+        excluded_id_set = {i for i in left_ids if isinstance(i, str)} & set(record_ids)
+        cases -= len(excluded_id_set)
+    included = [r for r in records if isinstance(r, dict) and r.get('id') not in excluded_id_set]
+    actual = {
+        'executed': sum(r.get('result') in ('passed', 'failed') for r in included),
+        'blocked': sum(r.get('result') == 'blocked' for r in included),
+        'errors': sum(r.get('result') == 'error' for r in included),
+        'untested': sum(r.get('result') == 'untested' for r in included),
+        'cancelled': sum(r.get('result') == 'cancelled' for r in included),
+        'unsupported': sum(r.get('result') == 'unsupported' for r in included),
+    }
+    scopes = None
+    if isinstance(items, list) and isinstance(excluded, list):
         left_refs = {e.get('ref') for e in excluded if isinstance(e, dict)}
         scopes = sum(not (isinstance(u, dict) and u.get('scope') in left_refs) for u in items)
-        if den != cases + scopes:
+        if den is not None and den != cases + scopes:
             problems.append(f'coverage: denominator {den} is not the {cases} execution records plus the {scopes} '
                             f'unsupported scopes that are not excluded ({cases + scopes})')
-    states = cov.get('states') if isinstance(cov.get('states'), dict) else {}
+    # 〈定義：覆蓋面向〉 (TK-EVD-008): counts must agree with the non-excluded execution records, not merely sum to den.
+    inv = cov.get('inventory') if isinstance(cov.get('inventory'), dict) else {}
     unsupported = _count(cov, 'unsupported')
+    min_unsupported = scopes + actual['unsupported'] if scopes is not None else None
+    if valid is not None and valid > actual['executed']:
+        problems.append(f'coverage: valid_judgements {valid} is more than the {actual["executed"]} passed/failed execution records')
+    for field in ('executed', 'blocked', 'errors', 'untested', 'cancelled'):
+        reported = _count(cov, field)
+        if reported is not None and reported > actual[field]:
+            problems.append(f'coverage: {field} {reported} is more than the {actual[field]} matching execution records')
+    if unsupported is not None and min_unsupported is not None:
+        if unsupported < min_unsupported:
+            problems.append(f'coverage: unsupported {unsupported} is less than the {scopes} unsupported scopes plus '
+                            f'{actual["unsupported"]} unsupported execution records ({min_unsupported})')
+        elif unsupported == min_unsupported:
+            for field in ('executed', 'blocked', 'errors', 'untested', 'cancelled'):
+                reported = _count(cov, field)
+                if reported is not None and reported < actual[field]:
+                    problems.append(f'coverage: {field} {reported} does not match the {actual[field]} matching execution records')
+        elif inv.get('completeness') == 'complete':
+            problems.append(f'coverage: unsupported {unsupported} exceeds scopes plus unsupported execution records '
+                            f'({min_unsupported}) while inventory completeness is complete')
+    states = cov.get('states') if isinstance(cov.get('states'), dict) else {}
     wanted = {  # what each rate is, when it can be told: None means the report does not say
         'effective_judgement_rate': valid / den if den and valid is not None else None,
         'tool_support_rate': (den - unsupported) / den if den and unsupported is not None else None,
@@ -869,7 +902,6 @@ def _coverage_problems(doc):
             problems.append(f'coverage: {name} is {state} but has the number {rate!r}')
         elif isinstance(rate, (int, float)) and number is not None and abs(rate - number) > 1e-9:
             problems.append(f'coverage: {name} {rate!r} is not {number!r}, what its numbers give')
-    inv = cov.get('inventory') if isinstance(cov.get('inventory'), dict) else {}
     if cov.get('claim') == 'whole_scope' and inv.get('completeness') != 'complete':
         problems.append(f"coverage: claim 'whole_scope' needs a complete inventory, but it is {inv.get('completeness')!r} (TK-EVD-009)")
     return problems

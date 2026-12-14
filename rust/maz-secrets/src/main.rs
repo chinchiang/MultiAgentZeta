@@ -1045,6 +1045,9 @@ impl<'a> JsonParser<'a> {
                             {
                                 let lo_hex: String = self.chars[self.pos + 2..self.pos + 6].iter().collect();
                                 let lo = u32::from_str_radix(&lo_hex, 16).map_err(|_| "bad surrogate")?;
+                                if !(0xDC00..=0xDFFF).contains(&lo) {
+                                    return Err("invalid low surrogate".into());
+                                }
                                 self.pos += 6;
                                 let combined = 0x10000 + (((code - 0xD800) << 10) | (lo - 0xDC00));
                                 out.push(char::from_u32(combined).ok_or("invalid surrogate")?);
@@ -1191,6 +1194,10 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if op != "mask" && op != "scan" && op != "mask_batch" {
+        let _ = writeln!(io::stderr(), "unknown op: {}", op);
+        std::process::exit(2);
+    }
     if op == "mask_batch" {
         let items = match texts {
             Some(a) => a,
@@ -1384,5 +1391,11 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert!(masked.contains("正體中文測試 <SECRET:supabase_secret:fp="));
         assert!(masked.ends_with("> 結尾"));
+    }
+
+    #[test]
+    fn malformed_surrogate_pair_returns_err_without_panicking() {
+        let err = JsonParser::new(r#""\uD800\u0041""#).parse_string();
+        assert!(err.is_err());
     }
 }

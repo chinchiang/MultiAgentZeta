@@ -43,7 +43,8 @@
   "review_summary": {"pending": 1, "overdue": 0, "approved": 0, "rejected": 0, "evidence_pending": 0},
   "manifest": {
     "id": "manifest-object-authz-vulnerable",
-    "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "source_digest": "sha256:f937851802dc4ee4478d082763bd47409abd432c7032dce9384a66ef2a4e4882"
   },
   "environment": {
     "mode": "E1",

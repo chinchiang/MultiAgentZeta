@@ -6,6 +6,8 @@ Interface:
                allowlist=None, is_fallback=False, from_local=False, masked=False) -> dict
 """
 
+from urllib.parse import urlparse
+
 DATA_CONTEXTS = (
     'public_approved_sample',
     'internal_allow_external',
@@ -38,6 +40,15 @@ def check_allowlist(entry, allowlist):
     allowed_models = allowlist.get('models')
     if allowed_models is not None and entry.get('model_id') not in allowed_models and entry.get('id') not in allowed_models:
         return False, f'model {entry.get("model_id")!r} is not in allowlist'
+    allowed_hosts = allowlist.get('hosts')
+    if allowed_hosts is not None:
+        endpoint = entry.get('endpoint')
+        parsed = urlparse(endpoint) if isinstance(endpoint, str) else None
+        if parsed is None or parsed.scheme != 'local':
+            host = parsed.hostname if parsed is not None else None
+            allowed = {h.strip().lower() for h in allowed_hosts if isinstance(h, str) and h.strip()}
+            if not host or host.lower() not in allowed:
+                return False, f'endpoint host {host!r} is not in network_allowlist (TK-RTE-005)'
     return True, None
 
 

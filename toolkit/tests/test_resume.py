@@ -437,6 +437,55 @@ class Resuming(unittest.TestCase):
         doc = self.refused(changed, 'test R2 is not the test the earlier run had under that name')
         self.assertEqual(len(doc['resume']['refused']), 1)
 
+    def test_resume_refuses_when_earlier_run_had_extra_input_keys(self):
+        # P0-B: _resume_differences must compare keys present in resume.inputs even when absent in state.inputs
+        m = three_reads()
+        self.main(m, 'first')
+        entries = self.entries('first')
+        path = self.work / 'first' / journal.FILE
+        head = dict(entries[0], inputs={**entries[0]['inputs'], 'candidate_declarations': 'sha256:' + 'a' * 64})
+        for name in ('report.json', 'report.md', 'seal.json'):
+            os.chmod(self.work / 'first' / name, 0o644)
+            (self.work / 'first' / name).unlink()
+        os.chmod(path, 0o644)
+        path.unlink()
+        log = journal.Journal(self.work / 'first')
+        for e in [head] + entries[1:]:
+            log.write(e['kind'], **{k: v for k, v in e.items() if k not in ('n', 'previous', 'kind', 'at')})
+        log.close()
+        self.refused(m, 'candidate_declarations differs')
+
+    def test_resuming_a_candidate_sourced_test_preserves_candidate_provenance(self):
+        # P0-B: _carry() must copy candidate metadata onto carried ExecutionRecords so report.validate() succeeds
+        import io as _io
+        from toolkit import control, declaration_decisions as decisions
+        from toolkit.tests.test_declaration_decisions import NOW, PROJECT, sealed_report
+        from toolkit.tests.test_scripted_run import cases
+        seed = self.work / 'seed'
+        seed.mkdir()
+        sealed_report(str(seed))
+        proposals = seed / 'report' / 'candidate-declarations.json'
+        record_path = seed / 'control' / 'declaration-decisions.json'
+        file = json.loads(proposals.read_text(encoding='utf-8'))
+        group_id = file['groups'][0]['group_id']
+        entry = file['groups'][0]['declarations'][0]
+        cand_id = entry['declaration']['test_id']
+        code = decisions.main(
+            ['accept', '--proposals', str(proposals), '--record', str(record_path), '--project', str(PROJECT),
+             '--confirmer', 'alice', '--reason', 'needed', '--declaration', cand_id, '--new'],
+            _io.StringIO(), now=NOW)
+        self.assertEqual(code, 0)
+        m = cases(('READ-other-tenant', 'EXTRA-read', {}))
+        m['tests'] = [{**entry['declaration'], 'candidate_group': group_id}, *m['tests']]
+        m['candidate_declarations'] = {'path': str(proposals), 'digest': control.file_digest(proposals)}
+        m['declaration_decisions'] = {'path': str(record_path), 'digest': control.file_digest(record_path)}
+        self.assertEqual(self.main(m, 'first')[0], 0)
+        code, err, _, _ = self.main(json.loads(json.dumps(m)), 'second', resume='first')
+        self.assertEqual(code, 0, err)
+        _, by_id = self.report('second')
+        self.assertIn('carried_from', by_id[cand_id])
+        self.assertIn('candidate', by_id[cand_id])
+
     # --- what cannot be relied on is not resumed from: nothing is started, nothing is written ----------------
 
     def not_started(self, manifest, expect, resume='first', clear=None):

@@ -18,7 +18,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from http.client import HTTPConnection, HTTPException, HTTPSConnection
+from http.client import HTTPConnection, HTTPException, HTTPSConnection, IncompleteRead
 
 
 class RequestTimeout(Exception):
@@ -72,6 +72,22 @@ class _Deadline:
 
 # What an exchange reads of an error reply's body while its time limit holds: what the model adapters read of it
 ERROR_BODY_LIMIT = 4096
+RESPONSE_BODY_LIMIT = 10 * 1024 * 1024  # 10 MiB cap on HTTP response reads to prevent OOM in the control zone
+
+
+def read_bounded(stream, limit=RESPONSE_BODY_LIMIT):
+    """Read at most `limit` bytes from a response stream; raise ValueError if the body exceeds `limit`,
+    and raise IncompleteRead if a Content-Length response ends early."""
+    remaining = getattr(stream, 'length', None)
+    if isinstance(remaining, int) and remaining > limit:
+        raise ValueError(f'response body exceeded {limit} bytes')
+    data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f'response body exceeded {limit} bytes')
+    left = getattr(stream, 'length', None)
+    if isinstance(left, int) and left > 0:
+        raise IncompleteRead(data, left)
+    return data
 
 
 def _armed(connection, deadline):
@@ -120,7 +136,8 @@ def exchange(request, timeout, *handlers):
     deadline = _Deadline(timeout)
     try:
         try:
-            with _opener_until(deadline, *handlers).open(request, timeout=timeout) as response:
+            # Never follow 3xx redirects on outbound exchanges (e.g., model API calls carrying x-goog-api-key).
+            with _opener_until(deadline, _NoRedirect, *handlers).open(request, timeout=timeout) as response:
                 yield response
         except urllib.error.HTTPError as e:
             # Read here, while the time limit holds: read by the caller it was not bounded, and a body cut short
@@ -227,10 +244,10 @@ def http(method, url, headers=None, body=None, timeout=15):
         # a reply read in full at the instant the limit fell: a timeout is an error, never a verdict.
         try:
             with _opener(deadline).open(req, timeout=timeout) as r:
-                status, reply = r.status, Reply(r.read(), r.headers.get('Location'))
+                status, reply = r.status, Reply(read_bounded(r), r.headers.get('Location'))
         except urllib.error.HTTPError as e:
             with e:
-                status, reply = e.code, Reply(e.read(), e.headers.get('Location') if e.headers else None)
+                status, reply = e.code, Reply(read_bounded(e), e.headers.get('Location') if e.headers else None)
         if deadline.expired:
             raise RequestTimeout(f'{where} exceeded {timeout} s')
         return status, reply
@@ -240,7 +257,7 @@ def http(method, url, headers=None, body=None, timeout=15):
         if deadline.expired or isinstance(e.reason, (TimeoutError, socket.timeout)):
             raise RequestTimeout(f'{where} exceeded {timeout} s') from e
         raise RequestFailed(f'{where}: {e.reason}') from e
-    except (OSError, HTTPException) as e:  # e.g. the connection was reset mid-reply
+    except (OSError, HTTPException, ValueError) as e:  # e.g. connection reset mid-reply or body exceeded RESPONSE_BODY_LIMIT
         if deadline.expired:  # the deadline shut the socket: the reply did not come in time
             raise RequestTimeout(f'{where} exceeded {timeout} s') from e
         raise RequestFailed(f'{where}: {e!r}') from e

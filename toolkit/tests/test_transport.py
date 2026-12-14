@@ -314,6 +314,44 @@ class AReplyCutShortByTheLimitIsNoReply(unittest.TestCase):
         with raised.exception:
             self.assertEqual((raised.exception.code, raised.exception.read(4096)), (400, b'{"rows": [1,1,1,'))
 
+    def test_exchange_does_not_follow_redirects_and_read_bounded_caps_size(self):
+        import io
+        import threading
+        import urllib.error
+        import urllib.request
+        seen = []
+        srv = socket.socket()
+        srv.bind(('127.0.0.1', 0))
+        srv.listen(2)
+        self.addCleanup(srv.close)
+        port = srv.getsockname()[1]
+
+        def serve():
+            for _ in range(2):
+                try:
+                    conn, _ = srv.accept()
+                except OSError:
+                    return
+                with conn:
+                    req_bytes = conn.recv(65536)
+                    seen.append(req_bytes)
+                    conn.sendall(
+                        f'HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/steal\r\n'
+                        f'Content-Length: 0\r\nConnection: close\r\n\r\n'.encode()
+                    )
+        threading.Thread(target=serve, daemon=True).start()
+        req = urllib.request.Request(f'http://127.0.0.1:{port}/v1', headers={'x-goog-api-key': 'secret-key'})
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            with transport.exchange(req, 5, urllib.request.ProxyHandler({})):
+                pass
+        with raised.exception:
+            self.assertEqual(raised.exception.code, 302)
+        self.assertEqual(len(seen), 1)
+        self.assertNotIn(b'/steal', seen[0])
+        self.assertEqual(transport.read_bounded(io.BytesIO(b'abc'), limit=3), b'abc')
+        with self.assertRaisesRegex(ValueError, 'exceeded 3 bytes'):
+            transport.read_bounded(io.BytesIO(b'abcd'), limit=3)
+
 
 CREDENTIALS = {'GEMINI_API_KEY': 'g-key', 'MAZ_REVIEW_GITHUB_TOKEN': 'gh-token', 'PGPASSWORD': 'pg-pass',
                'AWS_SECRET_ACCESS_KEY': 'aws', 'SOME_CLIENT_CREDENTIALS': 'c', 'db_passwd': 'p',

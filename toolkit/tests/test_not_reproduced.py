@@ -335,6 +335,22 @@ class Disposition(Setup, unittest.TestCase):
                 self.assertTrue(any('only a candidate whose confirmed tests all passed' in p for p in report.validate(doc)),
                                 report.validate(doc))
 
+    def test_not_reproduced_and_new_candidate_declarations_in_same_run(self):
+        # P0-B: a run that both produces a not_reproduced finding and proposes new candidate declarations must not crash
+        from toolkit import adapters, scan
+        from toolkit.tests import scripted
+        from toolkit.tests.test_candidate_declarations import ANON, sample_map
+        from toolkit.tests.test_model_review_path import CANDIDATE, DOCUMENTS, blocks, output
+        other_candidate = {**CANDIDATE, 'requirement_id': ANON,
+                           'claim': 'anonymous access path on documents'}
+        adapter = adapters.Replay({DOCUMENTS: blocks(output(candidates=[other_candidate]))})
+        prepare, _ = scripted.prepare_with(scripted.World(attempt=DENIED), declaration_map=sample_map())
+        result = scan.run(copy.deepcopy(self.m), prepare=prepare, model=adapter)
+        self.assertEqual(report.validate(result.report), [])
+        self.assertTrue(any(f['status'] == 'not_reproduced' for f in result.report['findings']))
+        self.assertIsNotNone(result.candidate_declarations)
+        self.assertEqual(result.candidate_declarations['run_id'], result.report['run_id'])
+
 
 if __name__ == '__main__':
     unittest.main()

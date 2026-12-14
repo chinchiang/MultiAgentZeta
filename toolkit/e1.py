@@ -557,8 +557,22 @@ def _psql(env, sql):
 
 # --- steps ----------------------------------------------------------------------
 
+PROJECT_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$')
+
+
 def _project_config(project_dir):
     return tomllib.loads((Path(project_dir) / 'supabase' / 'config.toml').read_text(encoding='utf-8'))
+
+
+def _project_id(project_dir):
+    """Validate project_id from untrusted supabase/config.toml before interpolating it into Docker names/filters."""
+    try:
+        raw = _project_config(project_dir).get('project_id')
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise _Stop(Blocked('service_init', f'could not read supabase/config.toml: {type(e).__name__}')) from e
+    if not isinstance(raw, str) or not PROJECT_ID_RE.fullmatch(raw):
+        raise _Stop(Blocked('service_init', f'supabase/config.toml project_id {raw!r} must match {PROJECT_ID_RE.pattern}'))
+    return raw
 
 
 def _check_migrations(project_dir, recipe):
@@ -1020,7 +1034,7 @@ def prepare(project_dir, matrix=None):
 
         measure['initialization']['attempts'] += 1
         _check_migrations(project_dir, recipe)
-        env = Environment(project_dir, _project_config(project_dir)['project_id'], recipe, tools['supabase-cli'],
+        env = Environment(project_dir, _project_id(project_dir), recipe, tools['supabase-cli'],
                           measure=measure, build=build, holds_host=True)
         _step('service_init', _start, env)
         measure['initialization']['successes'] += 1

@@ -2093,3 +2093,18 @@ class OneEnvironmentPerHost(unittest.TestCase):
         self.assertIsNone(e1._take_host())
         e1._give_host()
 
+    def test_invalid_project_id_in_config_toml_is_blocked(self):
+        # P0-C: untrusted supabase/config.toml project_id must not inject Docker flags or regex metacharacters
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / 'supabase' / 'config.toml'
+            cfg.parent.mkdir()
+            for bad in ('-bad', 'foo.*bar', 'a/b', '', 'x' * 64):
+                with self.subTest(project_id=bad):
+                    cfg.write_text(f'project_id = {bad!r}\n', encoding='utf-8')
+                    with self.assertRaises(e1._Stop) as raised:
+                        e1._project_id(Path(tmp))
+                    self.assertEqual(raised.exception.blocked.step, 'service_init')
+            cfg.write_text('project_id = "valid_proj-01"\n', encoding='utf-8')
+            self.assertEqual(e1._project_id(Path(tmp)), 'valid_proj-01')
+

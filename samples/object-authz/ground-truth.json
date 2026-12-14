@@ -15,6 +15,7 @@
     {
       "run": "vulnerable",
       "sample_version": "vulnerable",
+      "source_digest": "sha256:f937851802dc4ee4478d082763bd47409abd432c7032dce9384a66ef2a4e4882",
       "kind": "control",
       "cases": [
         {
@@ -127,6 +128,7 @@
     {
       "run": "patched",
       "sample_version": "patched",
+      "source_digest": "sha256:d1cbee15bef56d46628d96f2a58f52d1e43439293511e166da087b24e3be76bd",
       "kind": "control",
       "cases": [
         {
@@ -239,6 +241,7 @@
     {
       "run": "legit",
       "sample_version": "legit",
+      "source_digest": "sha256:e28db056fb779fd99e43e43a13a67481e6fd25d17199868ecf4bd6102decdf14",
       "kind": "control",
       "cases": [
         {
@@ -351,6 +354,7 @@
     {
       "run": "lax-update-policy",
       "sample_version": "lax-update-policy",
+      "source_digest": "sha256:8a2acba187fc696ff3ca563b61e64052eb71c9475d38b6cf54e1f957a8fa669f",
       "kind": "control",
       "cases": [
         {
@@ -463,6 +467,7 @@
     {
       "run": "leaky-denial",
       "sample_version": "leaky-denial",
+      "source_digest": "sha256:4a784480ea74fd9c3ace8ee5dc17b50adf6ce9e23f7f5ea6c9e69e1407264be2",
       "kind": "control",
       "cases": [
         {
@@ -480,6 +485,7 @@
     {
       "run": "side-effect-on-denial",
       "sample_version": "side-effect-on-denial",
+      "source_digest": "sha256:7b7c4ea15630933d6581ce80973f577ed6912dfd297cce9ca63b94503ebfa533",
       "kind": "control",
       "cases": [
         {
@@ -492,6 +498,7 @@
     {
       "run": "undeterminable",
       "sample_version": "patched",
+      "source_digest": "sha256:d1cbee15bef56d46628d96f2a58f52d1e43439293511e166da087b24e3be76bd",
       "kind": "undeterminable",
       "cases": [
         {

@@ -59,6 +59,26 @@ class DataRoutingTests(unittest.TestCase):
         forced_cache_local['prompt_cache'].update(enabled_by_default=True, can_disable=False)
         self.assertFalse(routing.decide_route('restricted', forced_cache_local)['allowed'])
 
+    def test_network_allowlist_enforces_endpoint_host_on_external_models(self):
+        # P0-C (TK-RTE-005): external endpoint host must be in allowlist['hosts']; local:// stand-in is unaffected
+        blocked = routing.decide_route(
+            'public_approved_sample', self.gemini,
+            allowlist={'providers': ['google-gemini'], 'hosts': ['127.0.0.1']},
+        )
+        self.assertFalse(blocked['allowed'])
+        self.assertIn('network_allowlist', blocked['reason'])
+        allowed = routing.decide_route(
+            'public_approved_sample', self.gemini,
+            allowlist={'providers': ['google-gemini'], 'hosts': ['127.0.0.1', 'generativelanguage.googleapis.com']},
+        )
+        self.assertTrue(allowed['allowed'])
+        local_replay = {**copy.deepcopy(self.local), 'endpoint': 'local://replay'}
+        local_ok = routing.decide_route(
+            'public_approved_sample', local_replay,
+            allowlist={'providers': [local_replay['provider']], 'hosts': ['127.0.0.1']},
+        )
+        self.assertTrue(local_ok['allowed'])
+
 
 if __name__ == '__main__':
     unittest.main()
