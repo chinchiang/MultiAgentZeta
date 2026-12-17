@@ -107,12 +107,12 @@ class Replay:
 class _RestAdapter:
     """What the real provider adapters share: one bounded HTTPS request per call, the capability probe and the
     mapping of transport failures to the outcomes of TK-MOD-006. A provider adapter supplies its credential
-    variable, headers, payloads, the reading of its response and usage, and the meaning of its probe refusals.
+    variable (KEY_ENV), _headers(), _build_payload(request), probe_payload(), parse_provider_response(body),
+    _usage(body) and _probe_refusal(code, said), the meaning of a refused probe.
     Credentials come from the control zone / environment, never from the project under test."""
     repository_access = 'none'
     KEY_ENV = ''
     PROBE_MAX_OUTPUT = 1024
-    PROBE_PAYLOAD = {}
 
     def __init__(self, model_id, *, api_key=None, endpoint, timeout=60.0, opener=None):
         self.model_id = model_id
@@ -137,7 +137,7 @@ class _RestAdapter:
 
     def probe_bounds(self):
         """Each byte of the request is at most one input token (as the review reservation reckons it)."""
-        return len(json.dumps(self.PROBE_PAYLOAD).encode('utf-8')), self.PROBE_MAX_OUTPUT
+        return len(json.dumps(self.probe_payload()).encode('utf-8')), self.PROBE_MAX_OUTPUT
 
     def probe(self):
         """One minimal structured-output request (TK-MOD-011). Account, model and structured output are told
@@ -147,7 +147,7 @@ class _RestAdapter:
         if not self._api_key:  # nothing is sent, so nothing is spent
             return {**unknown, 'account_available': False, 'usage': (0, 0, 0)}
         try:
-            with self._exchange(self._request(json.dumps(self.PROBE_PAYLOAD).encode('utf-8'))) as resp:
+            with self._exchange(self._request(json.dumps(self.probe_payload()).encode('utf-8'))) as resp:
                 raw = transport.read_bounded(resp)
             body = transport.loads_bounded(raw)  # nested too deeply: RecursionError on every stack
         except urllib.error.HTTPError as e:
@@ -251,16 +251,17 @@ class GeminiAdapter(_RestAdapter):
             },
         }
 
-    # TK-MOD-011: the probe holds nothing of the project under test. The output bound leaves room for a model
-    # that thinks before it answers; the reservation before the probe is made from these bounds.
-    PROBE_PAYLOAD = {
-        'contents': [{'role': 'user', 'parts': [{'text': _PROBE_PROMPT}]}],
-        'generationConfig': {
-            'maxOutputTokens': _RestAdapter.PROBE_MAX_OUTPUT,
-            'responseMimeType': 'application/json',
-            'responseJsonSchema': _PROBE_SCHEMA,
-        },
-    }
+    def probe_payload(self):
+        """TK-MOD-011: the probe holds nothing of the project under test. The output bound leaves room for a model
+        that thinks before it answers; the reservation before the probe is made from it (probe_bounds)."""
+        return {
+            'contents': [{'role': 'user', 'parts': [{'text': _PROBE_PROMPT}]}],
+            'generationConfig': {
+                'maxOutputTokens': self.PROBE_MAX_OUTPUT,
+                'responseMimeType': 'application/json',
+                'responseJsonSchema': _PROBE_SCHEMA,
+            },
+        }
 
     @staticmethod
     def _probe_refusal(code, said):
@@ -358,8 +359,8 @@ class OpenAIAdapter(_RestAdapter):
         return self._payload(_prompt_text(request), request['max_output_tokens'], 'review_output',
                              request['output_format'])
 
-    @property
-    def PROBE_PAYLOAD(self):  # TK-MOD-011: nothing of the project under test; the model is part of the payload
+    def probe_payload(self):
+        """TK-MOD-011: nothing of the project under test; the model is part of the payload."""
         return self._payload(_PROBE_PROMPT, self.PROBE_MAX_OUTPUT, 'probe', _PROBE_SCHEMA)
 
     @staticmethod

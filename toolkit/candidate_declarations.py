@@ -2,6 +2,9 @@
 
 Interface:
   propose(model_threats, items, the_map, declared) -> the groups, one for each threat from the model that no test covers
+  declarations_for(threat, items, the_map, declared) -> (result, reason, declarations) of one threat, before the
+                             limits of a group and a run: what propose() lists for it, and bounded feedback for an
+                             observation (〈定義：有界回饋流程〉)
   document(groups, common) -> the file a run writes beside its report
   summary(doc) -> what the report says of that file
 
@@ -58,8 +61,8 @@ def _declarations(threat, resource, clause, anonymous):
     return made, lacking
 
 
-def _group(threat, items, the_map, declared):
-    """One group before the limits: (result, reason, declarations)."""
+def declarations_for(threat, items, the_map, declared):
+    """One group before the limits: (result, reason, declarations). threat needs requirement_id and resource."""
     item = items.get(threat['requirement_id']) or {}
     if the_map is None:
         return 'unsupported', 'the BuildRecipe has no test data map; without it no declaration can be made', []
@@ -94,7 +97,7 @@ def propose(model_threats, items, the_map, declared):
     for threat in model_threats:
         if threat.get('related_tests'):
             continue  # tests of its requirement and resource ran: nothing is proposed for it
-        result, reason, made = _group(threat, items, the_map, declared)
+        result, reason, made = declarations_for(threat, items, the_map, declared)
         kept = made[:min(PER_GROUP, left)]
         if result == 'listed' and not kept:
             result, reason = 'not_listed', f'the run lists at most {PER_RUN} candidate declarations; that many were listed before this group'

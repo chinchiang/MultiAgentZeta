@@ -171,6 +171,27 @@ def _state(round_num, commit, target_digest, sc_digest, cost, duration, seen):
     }
 
 
+def _observation_group(group_id, obs, norm, requirement_id, resource, result, reason, *, truncated=0, kept=()):
+    """A candidate group of the candidate declarations file for one in-scope observation (〈定義：有界回饋流程〉):
+    the fields a group from the model has (candidate_declarations.propose), with the observation in its place."""
+    return {
+        'group_id': group_id,
+        'threat_id': f'OBS:{obs["id"]}',
+        'candidate_id': obs['id'],
+        'candidate_ids': [obs['id']],
+        'checklist_item': 'observation:route',
+        'weakness': f'observed-in-scope-route:{norm}',
+        'rule': RULE,
+        'requirement_id': requirement_id,
+        'resource': resource,
+        'result': result,
+        'reason': reason,
+        'truncated': truncated,
+        'limit': candidate_declarations.LIMIT if result == 'listed' else None,
+        'declarations': [{'declaration': d, 'digest': control.json_digest(d)} for d in kept],
+    }
+
+
 def evaluate(observations, policy, *, commit, target_digest, scope, env_failed, run_cost_usd, run_duration_seconds,
              prior=None, items=None, the_map=None, declared=()):
     """Evaluate bounded feedback for a run's observations (TK-RUN-010, TK-RUN-011).
@@ -279,22 +300,8 @@ def evaluate(observations, policy, *, commit, target_digest, scope, env_failed, 
             and threats.table_of(it.get('resource') or '') == threats.table_of(resource)
         ]
         if not matching_items:
-            groups.append({
-                'group_id': f'FB-{dig[7:15]}',
-                'threat_id': f'OBS:{obs["id"]}',
-                'candidate_id': obs['id'],
-                'candidate_ids': [obs['id']],
-                'checklist_item': 'observation:route',
-                'weakness': f'observed-in-scope-route:{norm}',
-                'rule': RULE,
-                'requirement_id': 'observation:unmapped',
-                'resource': resource or norm,
-                'result': 'unsupported',
-                'reason': f'no confirmed S2 confirmation item matched observed route {norm}',
-                'truncated': 0,
-                'limit': None,
-                'declarations': [],
-            })
+            groups.append(_observation_group(f'FB-{dig[7:15]}', obs, norm, 'observation:unmapped', resource or norm,
+                                             'unsupported', f'no confirmed S2 confirmation item matched observed route {norm}'))
             seen.add(dig)
             continue
         for idx, item in enumerate(matching_items):
@@ -305,7 +312,7 @@ def evaluate(observations, policy, *, commit, target_digest, scope, env_failed, 
                 'requirement_id': item['item_id'],
                 'resource': resource,
             }
-            result, reason, made = candidate_declarations._group(pseudo_threat, items, the_map, declared)
+            result, reason, made = candidate_declarations.declarations_for(pseudo_threat, items, the_map, declared)
             kept = made[:min(candidate_declarations.PER_GROUP, left)]
             trunc = len(made) - len(kept)
             if trunc > 0:
@@ -316,22 +323,8 @@ def evaluate(observations, policy, *, commit, target_digest, scope, env_failed, 
                 result = 'not_listed'
                 reason = f'feedback round lists at most {policy["max_new_declarations"]} new declarations; cap reached'
             left -= len(kept)
-            groups.append({
-                'group_id': gid,
-                'threat_id': f'OBS:{obs["id"]}',
-                'candidate_id': obs['id'],
-                'candidate_ids': [obs['id']],
-                'checklist_item': 'observation:route',
-                'weakness': f'observed-in-scope-route:{norm}',
-                'rule': RULE,
-                'requirement_id': item['item_id'],
-                'resource': resource,
-                'result': result,
-                'reason': reason,
-                'truncated': trunc,
-                'limit': candidate_declarations.LIMIT if result == 'listed' else None,
-                'declarations': [{'declaration': d, 'digest': control.json_digest(d)} for d in kept],
-            })
+            groups.append(_observation_group(gid, obs, norm, item['item_id'], resource, result, reason,
+                                             truncated=trunc, kept=kept))
         if not obs_truncated:
             seen.add(dig)
 

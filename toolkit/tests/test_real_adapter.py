@@ -213,7 +213,7 @@ class TheCapabilityProbe(unittest.TestCase):
         got, sent = self.probe(provider_reply())
         request = sent.sent[-1]
         payload = json.loads(request.data)
-        self.assertEqual(payload, adapters.GeminiAdapter.PROBE_PAYLOAD)  # the same bytes whatever is under test
+        self.assertEqual(payload, adapters.GeminiAdapter(api_key='k').probe_payload())  # the same bytes whatever is under test
         self.assertEqual(set(payload), {'contents', 'generationConfig'})  # no tools, no tool config (TK-MOD-008)
         self.assertEqual(payload['generationConfig']['responseMimeType'], 'application/json')
         self.assertIn('responseJsonSchema', payload['generationConfig'])
@@ -265,8 +265,8 @@ class TheCapabilityProbe(unittest.TestCase):
     def test_the_bounds_cover_the_probe_as_it_is_sent(self):
         adapter = adapters.GeminiAdapter(api_key='k')
         inputs, outputs = adapter.probe_bounds()
-        self.assertEqual(inputs, len(json.dumps(adapter.PROBE_PAYLOAD).encode()))
-        self.assertEqual(outputs, adapter.PROBE_PAYLOAD['generationConfig']['maxOutputTokens'])
+        self.assertEqual(inputs, len(json.dumps(adapter.probe_payload()).encode()))
+        self.assertEqual(outputs, adapter.probe_payload()['generationConfig']['maxOutputTokens'])
 
     def test_recorded_responses_are_probed_without_a_request_or_a_cost(self):
         replay = adapters.Replay({})
@@ -294,9 +294,9 @@ class AReviewProbesBeforeItDispatches(unittest.TestCase):
         answer = provider_reply(json.dumps(output()), usage={'promptTokenCount': 900, 'candidatesTokenCount': 50,
                                                               'totalTokenCount': 950})
         rec, sent, ledger = self.review([provider_reply(), answer])
-        self.assertEqual(sent[0], adapters.GeminiAdapter.PROBE_PAYLOAD)
+        self.assertEqual(sent[0], adapters.GeminiAdapter(api_key='k').probe_payload())
         self.assertEqual(len(sent), 2)
-        self.assertNotEqual(sent[1], adapters.GeminiAdapter.PROBE_PAYLOAD)
+        self.assertNotEqual(sent[1], adapters.GeminiAdapter(api_key='k').probe_payload())
         task = rec['tasks'][0]
         self.assertEqual((task['outcome'], task['coverage']), ('answered', 'full'), task['detail'])
         check = rec['governance']['registry_check']
@@ -313,7 +313,7 @@ class AReviewProbesBeforeItDispatches(unittest.TestCase):
                                   ('rate limited', http_error(429), 'capability probe failed: ProbeUndetermined: HTTP 429')):
             with self.subTest(name):
                 rec, sent, ledger = self.review([reply])
-                self.assertEqual(sent, [adapters.GeminiAdapter.PROBE_PAYLOAD])  # the probe and nothing after it
+                self.assertEqual(sent, [adapters.GeminiAdapter(api_key='k').probe_payload()])  # the probe and nothing after it
                 task = rec['tasks'][0]
                 self.assertEqual((task['outcome'], task['coverage'], task['secrets']['sent']), ('unavailable', 'blocked', False))
                 self.assertIn('model capability check failed', task['detail'])

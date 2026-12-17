@@ -143,7 +143,7 @@ class TheCapabilityProbe(unittest.TestCase):
     def test_the_probe_is_a_fixed_request_with_nothing_of_the_project_and_no_tool(self):
         _, opener = self.probe(reply(body('{"ok": true}')))
         payload = json.loads(opener.sent[0].data)
-        self.assertEqual(payload, adapters.OpenAIAdapter(api_key='k').PROBE_PAYLOAD)
+        self.assertEqual(payload, adapters.OpenAIAdapter(api_key='k').probe_payload())
         self.assertNotIn('tools', payload)
         self.assertIs(payload['store'], False)
         self.assertEqual(len(opener.sent[0].data), adapters.OpenAIAdapter(api_key='k').probe_bounds()[0])

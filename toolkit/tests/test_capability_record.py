@@ -304,7 +304,7 @@ class TheCommandLine(Workspace):
         sent = []
 
         def reply(req, timeout):
-            probe = json.loads(req.data) == adapters.GeminiAdapter.PROBE_PAYLOAD
+            probe = json.loads(req.data) == adapters.GeminiAdapter(api_key='k').probe_payload()
             sent.append('probe' if probe else 'review')
             return io.BytesIO(json.dumps(self.PROBE_REPLY if probe else self.REVIEW_REPLY).encode())
         err = io.StringIO()
