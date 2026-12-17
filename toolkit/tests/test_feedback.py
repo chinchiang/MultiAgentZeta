@@ -240,6 +240,37 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
         rep = scan.run(m, prepare=prepare_and_change, feedback_state=record).report
         self.assertEqual(rep['feedback']['round'], 5)  # from the record as the round began, not as changed
 
+    def test_a_run_with_no_record_named_says_so_even_when_it_is_blocked(self):
+        # not 'not_read': nothing was named to read, whether the run was blocked at preflight or after it
+        from toolkit import e1
+        m = one_case('READ-other-tenant')
+        m['limits']['feedback'] = dict(POLICY)
+        for name, prepare, manifest in (
+                ('blocked after preflight', lambda project: e1.Blocked('start', 'the stack did not start'), m),
+                ('blocked at preflight', scripted.prepare_with(scripted.World(attempt=(403, None)))[0],
+                 {**m, 'target': {**m['target'], 'source_digest': 'sha256:' + '0' * 64}})):
+            with self.subTest(name):
+                rep = scan.run(manifest, prepare=prepare).report
+                self.assertEqual(rep['status'], 'blocked')
+                self.assertEqual(report.validate(rep), [])
+                fb = rep['feedback']
+                self.assertEqual((fb['state_record']['read'], fb['stop_reason']),
+                                 ('not_given', 'feedback_state_unavailable'))
+                self.assertFalse(fb['state_record']['written'])
+
+    def test_a_record_named_and_blocked_after_preflight_says_what_it_read_and_writes_nothing(self):
+        from toolkit import e1
+        record = state_record()
+        m = one_case('READ-other-tenant')
+        m['limits']['feedback'] = dict(POLICY)
+        rep = scan.run(m, prepare=lambda project: e1.Blocked('start', 'the stack did not start'),
+                       feedback_state=record).report
+        self.assertEqual(report.validate(rep), [])
+        self.assertEqual(rep['feedback']['state_record'], {'read': 'absent', 'written': False,
+                                                           'reason': 'the run was blocked: it ran no round'})
+        self.assertEqual(rep['feedback']['stop_reason'], 'environment_failed')
+        self.assertFalse(record.exists())
+
     def test_a_blocked_run_neither_reads_nor_writes_the_record(self):
         record = state_record({'round': 1, 'commit': 'abc', 'target_digest': None,
                                'scope_digest': 'sha256:' + 'a' * 64, 'total_cost_usd': 0.0,
@@ -577,6 +608,36 @@ class TheStateRecordOnTheCommandLine(unittest.TestCase):
             code, _ = self.run_cli(record)
         self.assertEqual(code, scan_cli.EXIT_TOOL_ERROR)
         self.assertFalse(record.exists())
+
+    def test_when_the_record_cannot_be_put_back_the_command_line_says_the_round_was_counted(self):
+        import io
+        from unittest import mock
+        from toolkit import scan_cli
+        real = scan_cli._write_new
+
+        def failing(directory, name, text, created):
+            if name == scan_cli.PROPOSED:
+                created.append(name)
+                raise OSError('disk full')
+            return real(directory, name, text, created)
+        record = state_record()
+        err = io.StringIO()
+        with mock.patch.object(feedback_state.StateRecord, 'restore', return_value=f'{record} cannot be restored: denied'), \
+                mock.patch.object(scan_cli, '_write_new', failing):
+            work = Path(tempfile.mkdtemp(dir=_RECORDS.name))
+            m = one_case('READ-other-tenant')
+            m['limits']['feedback'] = {**POLICY, 'max_new_declarations': 20}
+            (work / 'manifest.json').write_text(json.dumps(m), encoding='utf-8')
+            prepare, _ = scripted.prepare_with(scripted.World(attempt=(302, None), location='/rest/v1/documents/export'),
+                                               declaration_map=sample_map())
+            code = scan_cli.main(['--manifest', str(work / 'manifest.json'), '--out', str(work / 'report'),
+                                  '--feedback-state', str(record)], io.StringIO(), err, prepare=prepare,
+                                 clear=lambda project: 'absent')
+        self.assertEqual(code, scan_cli.EXIT_TOOL_ERROR)
+        said = err.getvalue()
+        self.assertIn('cannot be restored', said)
+        self.assertIn('counts a round whose report was not written', said)
+        self.assertIn(str(record), said)
 
     def test_a_round_whose_report_was_written_keeps_its_state(self):
         record = state_record()

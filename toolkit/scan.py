@@ -799,8 +799,9 @@ def _bounded_feedback(state, doc, cleanup, proposed):
         return proposed
     blocked = doc['status'] == 'blocked'  # it ran no round: the record is not written
     store, earlier = state.feedback_store, state.feedback_earlier  # read as the round began (_read_feedback_state)
-    if earlier is None:  # not read: blocked at preflight, before the round began; or no record named
-        earlier = feedback_state.Earlier(feedback_state.NOT_READ if blocked else feedback_state.NOT_GIVEN)
+    if earlier is None:  # not read: no record named (whether or not the run was blocked), or blocked at preflight
+        earlier = feedback_state.Earlier(feedback_state.NOT_GIVEN if state.feedback_state is None
+                                         else feedback_state.NOT_READ)
     target = feedback.Target(commit=records.commit, target_digest=doc['manifest'].get('source_digest'),
                              scope=manifest.get('scope') if isinstance(manifest.get('scope'), dict) else {})
     outcome = feedback.RunOutcome(
