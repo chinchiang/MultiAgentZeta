@@ -72,6 +72,27 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
         self.assertEqual(feedback.normalize_route('/rest/v1/documents/export'), '/rest/v1/documents/export')
         self.assertEqual(feedback.normalize_route('/rest/v1/documents/a1b2c3d4'), '/rest/v1/documents/<id>')
 
+    def test_any_change_of_the_scope_is_a_change_of_scope(self):
+        # the whole approved scope, not a chosen few of its fields (TK-RUN-011): exclusions too
+        scope = {'endpoints': ['/rest/v1/documents'], 'resources': ['documents'], 'allowed_operations': ['GET'],
+                 'data_scope': 'synthetic', 'exclusions': []}
+        before = feedback.scope_digest(scope)
+        for name, changed in (('exclusions', {**scope, 'exclusions': [{'scope': 'rls-views', 'reason': 'x'}]}),
+                              ('a field added later', {**scope, 'environments': ['E1']}),
+                              ('endpoints', {**scope, 'endpoints': ['/rest/v1/other']})):
+            with self.subTest(name):
+                self.assertNotEqual(feedback.scope_digest(changed), before)
+        self.assertEqual(feedback.scope_digest(dict(reversed(list(scope.items())))), before)  # not the key order
+
+    def test_the_reason_of_an_in_scope_observation_says_what_feedback_does_with_it(self):
+        res, _ = run_with_feedback('/rest/v1/documents/export', fb_policy={**POLICY, 'max_new_declarations': 20})
+        (obs,) = [o for o in res.report['observations'] if o['scope'] == 'in_scope']
+        self.assertIn('bounded feedback may list candidate declarations', obs['reason'])
+        self.assertNotIn('no step that plans a test', obs['reason'])
+        res, _ = run_with_feedback('/rest/v1/documents/export', fb_policy=None)
+        (obs,) = [o for o in res.report['observations'] if o['scope'] == 'in_scope']
+        self.assertIn('limits.feedback is not set', obs['reason'])
+
     def test_a_word_that_happens_to_be_hex_letters_is_kept(self):
         # a segment of hex letters only is a word, not an identifier: an id has a digit in it
         for word in ('cafebabe', 'deadbeef', 'facade', 'feedbacked'):
@@ -169,6 +190,22 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
         self.assertEqual(len(fb2['state']['seen_digests']), 2)
         res3, _ = run_with_feedback('/rest/v1/documents/other', fb_policy={**POLICY, 'max_rounds': 2}, record=record)
         self.assertEqual(res3.report['feedback']['stop_reason'], 'max_rounds_exceeded')
+
+    def test_after_a_change_of_scope_the_rounds_go_on_from_the_new_scope_and_are_not_reset(self):
+        record = state_record({'round': 2, 'commit': 'an-earlier-commit', 'target_digest': None,
+                               'scope_digest': 'sha256:' + 'a' * 64, 'total_cost_usd': 0.25,
+                               'total_duration_seconds': 30.0, 'seen_digests': []})
+        res1, _ = run_with_feedback('/rest/v1/documents/export', fb_policy={**POLICY, 'max_rounds': 5}, record=record)
+        fb1 = res1.report['feedback']
+        self.assertEqual((fb1['stop_reason'], fb1['round'], fb1['proposed_declarations']), ('scope_changed', 3, 0))
+        self.assertEqual(fb1['cumulative_cost_usd'], 0.25)
+        res2, _ = run_with_feedback('/rest/v1/documents/export', fb_policy={**POLICY, 'max_rounds': 5,
+                                                                            'max_new_declarations': 20}, record=record)
+        fb2 = res2.report['feedback']
+        self.assertEqual((fb2['round'], fb2['stopped']), (4, False))  # the new scope, the rounds counted on
+        self.assertGreater(fb2['proposed_declarations'], 0)
+        self.assertEqual(fb2['cumulative_cost_usd'], 0.25)  # carried on, not reset
+        self.assertGreaterEqual(fb2['cumulative_duration_seconds'], 30.0)
 
     def test_a_blocked_run_neither_reads_nor_writes_the_record(self):
         record = state_record({'round': 1, 'commit': 'abc', 'target_digest': None,

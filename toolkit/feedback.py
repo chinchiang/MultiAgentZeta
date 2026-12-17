@@ -133,14 +133,9 @@ def observation_digest(commit, target_digest, kind, normalized_subject):
 
 
 def scope_digest(scope):
-    """Digest of the approved scope fields used to detect scope changes across feedback rounds (TK-RUN-011)."""
-    scope = scope if isinstance(scope, dict) else {}
-    return control.json_digest({
-        'endpoints': scope.get('endpoints'),
-        'resources': scope.get('resources'),
-        'allowed_operations': scope.get('allowed_operations'),
-        'data_scope': scope.get('data_scope'),
-    })
+    """Digest of the whole approved scope of the ScanManifest (TK-RUN-011): a change to any of its fields, the
+    exclusions and any field a later version adds included, is a change of scope between rounds."""
+    return control.json_digest(scope if isinstance(scope, dict) else {})
 
 
 @dataclass(frozen=True)
@@ -167,7 +162,9 @@ class Target:
 
 
 def _resource_for_route(subject, scope):
-    """Match an in-scope route (e.g. /rest/v1/documents/export) to a declared resource name in scope.resources."""
+    """The resource of scope.resources an in-scope route is on (〈定義：觀測紀錄〉 列出候選宣告, TK-RUN-011): the
+    route is under an endpoint of scope.endpoints whose last segment names the resource (e.g. /rest/v1/documents/export
+    under /rest/v1/documents is on documents). None when no endpoint and resource match."""
     if not isinstance(scope, dict) or not isinstance(subject, str):
         return None
     resources = []

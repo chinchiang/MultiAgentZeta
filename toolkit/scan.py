@@ -194,12 +194,23 @@ def _in_scope(location, endpoints):
     return location.startswith('/') and any(location.startswith(e.rstrip('/') + '/') for e in endpoints)
 
 
+# 〈定義：觀測紀錄〉 處置: why an in-scope observation is unverified, with and without bounded feedback
+IN_SCOPE_FEEDBACK = ('a response pointed to a route under an endpoint of the scope that no test of the plan requests; '
+                     'nothing is run for it in this run: bounded feedback may list candidate declarations for it (the '
+                     'feedback record says whether it did), which run in a later run once a person confirms them')
+IN_SCOPE_NO_FEEDBACK = ('a response pointed to a route under an endpoint of the scope that no test of the plan '
+                        'requests; nothing is run for it, and limits.feedback is not set, so no declaration is listed '
+                        'for it')
+
+
 def _observations(state, executions):
     """〈定義：觀測紀錄〉 (TK-RUN-010): one record for each place a response pointed to that is no endpoint of the
     scope. A record only records: it adds no test and no execution. In scope it is unverified; out of scope
     its evidence is kept and nothing is expanded towards it."""
     scope = state.manifest.get('scope') if isinstance(state.manifest.get('scope'), dict) else {}
     endpoints = [e for e in scope.get('endpoints') or [] if isinstance(e, str) and e.startswith('/')]
+    limits = state.manifest.get('limits') if isinstance(state.manifest.get('limits'), dict) else {}
+    feedback_on = limits.get('feedback') is not None  # 〈定義：有界回饋流程〉
     seen = {}
     for ex in executions:
         for ev in ex.get('evidence') or []:
@@ -213,8 +224,7 @@ def _observations(state, executions):
         found.append(state.records.new(
             'observation', kind='route', subject=location, sources=sources,
             scope='in_scope' if inside else 'out_of_scope', disposition='unverified' if inside else 'held',
-            reason=('a response pointed to a route under an endpoint of the scope that no test of the plan requests; '
-                    'this version has no step that plans a test for it' if inside else
+            reason=(IN_SCOPE_FEEDBACK if inside and feedback_on else IN_SCOPE_NO_FEEDBACK if inside else
                     'a response pointed outside the endpoints of the approved scope; the evidence is kept and '
                     'nothing is sent there')))
     return found
