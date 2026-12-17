@@ -439,7 +439,7 @@ def _input_problems(manifest):
             elif not ok(limits[name]):
                 problems.append(f'limits.{name} must be {expected}, got {limits[name]!r}')
         problems += feedback.validate_policy(limits)
-    problems += feedback.validate_prior(manifest)
+    problems += feedback.manifest_problems(manifest)
     tests = manifest.get('tests')
     if not isinstance(tests, list):
         problems.append('tests must be a list of test objects')

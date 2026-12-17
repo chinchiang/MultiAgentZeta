@@ -2,13 +2,19 @@
 
 Verifies:
 - Unconfigured limits.feedback produces no observation-derived candidate declarations.
-- Malformed limits.feedback or feedback_state blocks the run at preflight.
+- Malformed limits.feedback, or a ScanManifest that carries a feedback_state, blocks the run at preflight.
+- The state across rounds is the control zone's feedback state record: read before a round, written after it;
+  without a usable record the round proposes nothing.
 - Repeated routes, infinite new IDs (UUID/int/hex), malicious out-of-scope redirects, multi-round cost/duration/round
   limits, per-round declaration caps, scope/commit changes, and environment failures all stop and record reasons.
 - In-scope observations only propose candidate declarations for human confirmation; no test is added to the current run.
 """
+import atexit
 import copy
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from toolkit import feedback, report, scan
 from toolkit.tests import scripted
@@ -24,15 +30,29 @@ POLICY = {
 }
 
 
-def run_with_feedback(location, fb_policy=POLICY, prior=None, status=302):
+# The records of the whole test process. Not addModuleCleanup: called at import, while discovery imports every
+# module, it is run when the first test module finishes, not this one.
+_RECORDS = tempfile.TemporaryDirectory()
+atexit.register(_RECORDS.cleanup)
+
+
+def state_record(prior=None):
+    """A path for a feedback state record in the control zone (outside the sample), holding prior when given."""
+    path = Path(tempfile.mkdtemp(dir=_RECORDS.name)) / 'feedback-state.json'
+    if prior is not None:
+        path.write_text(json.dumps({'schema': feedback.STATE_SCHEMA, 'state': prior}), encoding='utf-8')
+    return path
+
+
+def run_with_feedback(location, fb_policy=POLICY, prior=None, status=302, record=None):
+    """A run whose actor request is redirected to location. Its feedback state record is `record`, or a new one
+    holding `prior` (the state an earlier round left; none for a first round)."""
     m = one_case('READ-other-tenant')
     if fb_policy is not None:
         m['limits']['feedback'] = copy.deepcopy(fb_policy)
-    if prior is not None:
-        m['feedback_state'] = copy.deepcopy(prior)
     world = scripted.World(attempt=(status, None), location=location)
     prepare, _ = scripted.prepare_with(world, declaration_map=sample_map())
-    return scan.run(m, prepare=prepare), world
+    return scan.run(m, prepare=prepare, feedback_state=record or state_record(prior)), world
 
 
 class BoundedFeedbackUnitTests(unittest.TestCase):
@@ -77,22 +97,81 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
                 self.assertIn('limits.feedback', rep['status_reason'])
                 self.assertNotIn('feedback', rep)  # no round to evaluate
 
-    def test_malformed_feedback_state_blocks_preflight(self):
+    def test_a_scan_manifest_that_carries_a_feedback_state_is_blocked(self):
+        m = one_case('READ-other-tenant')
+        m['limits']['feedback'] = dict(POLICY)
+        m['feedback_state'] = {'round': 0}
+        prepare, _ = scripted.prepare_with(scripted.World(attempt=(403, None)))
+        rep = scan.run(m, prepare=prepare).report
+        self.assertEqual(rep['status'], 'blocked')
+        self.assertIn('--feedback-state', rep['status_reason'])
+        self.assertNotIn('feedback', rep)
+
+    def test_a_record_that_cannot_be_read_proposes_nothing_and_is_not_written_over(self):
         good = {'round': 1, 'commit': 'abc', 'target_digest': None, 'scope_digest': 'sha256:' + 'a' * 64,
                 'total_cost_usd': 0.0, 'total_duration_seconds': 1.0, 'seen_digests': []}
-        for name, bad in (('not an object', 'round 1'), ('missing field', {k: v for k, v in good.items() if k != 'round'}),
-                          ('extra field', {**good, 'extra': 1}), ('negative round', {**good, 'round': -1}),
-                          ('negative cost', {**good, 'total_cost_usd': -1}),
-                          ('digest not sha256', {**good, 'seen_digests': ['abc']})):
+        for name, text in (('not JSON', 'round 1'), ('not the record', json.dumps({'round': 1})),
+                           ('missing field', json.dumps({'schema': feedback.STATE_SCHEMA,
+                                                         'state': {k: v for k, v in good.items() if k != 'round'}})),
+                           ('extra field', json.dumps({'schema': feedback.STATE_SCHEMA, 'state': {**good, 'extra': 1}})),
+                           ('negative cost', json.dumps({'schema': feedback.STATE_SCHEMA, 'state': {**good, 'total_cost_usd': -1}})),
+                           ('digest not sha256', json.dumps({'schema': feedback.STATE_SCHEMA, 'state': {**good, 'seen_digests': ['abc']}}))):
             with self.subTest(name):
-                m = one_case('READ-other-tenant')
-                m['limits']['feedback'] = dict(POLICY)
-                m['feedback_state'] = bad
-                prepare, _ = scripted.prepare_with(scripted.World(attempt=(403, None)))
-                rep = scan.run(m, prepare=prepare).report
-                self.assertEqual(rep['status'], 'blocked')
-                self.assertIn('feedback_state', rep['status_reason'])
-                self.assertNotIn('feedback', rep)
+                record = state_record()
+                record.write_text(text, encoding='utf-8')
+                res, _ = run_with_feedback('/rest/v1/documents/export', record=record)
+                self.assertEqual(report.validate(res.report), [])
+                fb = res.report['feedback']
+                self.assertEqual((fb['stop_reason'], fb['proposed_declarations'], fb['enabled']),
+                                 ('feedback_state_unavailable', 0, False))
+                self.assertEqual(fb['state_record'], {'read': 'unreadable', 'written': False,
+                                                      'reason': 'it could not be read, and is not written over'})
+                self.assertIsNone(res.candidate_declarations)
+                self.assertEqual(record.read_text(encoding='utf-8'), text)
+
+    def test_without_a_record_the_round_proposes_nothing(self):
+        m = one_case('READ-other-tenant')
+        m['limits']['feedback'] = dict(POLICY)
+        world = scripted.World(attempt=(302, None), location='/rest/v1/documents/export')
+        prepare, _ = scripted.prepare_with(world, declaration_map=sample_map())
+        res = scan.run(m, prepare=prepare)
+        self.assertEqual(report.validate(res.report), [])
+        fb = res.report['feedback']
+        self.assertEqual((fb['stop_reason'], fb['proposed_declarations']), ('feedback_state_unavailable', 0))
+        self.assertEqual(fb['state_record']['read'], 'not_given')
+        self.assertIsNone(res.candidate_declarations)
+
+    def test_the_rounds_add_up_in_the_record_without_anybody_carrying_them(self):
+        record = state_record()
+        res1, _ = run_with_feedback('/rest/v1/documents/export', fb_policy={**POLICY, 'max_new_declarations': 20},
+                                    record=record)
+        self.assertEqual(res1.report['feedback']['state_record'], {'read': 'absent', 'written': True, 'reason': None})
+        written = json.loads(record.read_text(encoding='utf-8'))
+        self.assertEqual(written, {'schema': feedback.STATE_SCHEMA, 'state': res1.report['feedback']['state']})
+        res2, _ = run_with_feedback('/rest/v1/documents/archive', fb_policy={**POLICY, 'max_new_declarations': 20},
+                                    record=record)
+        fb2 = res2.report['feedback']
+        self.assertEqual((fb2['round'], fb2['state_record']['read'], fb2['in_scope_new']), (2, 'read', 1))
+        self.assertEqual(len(fb2['state']['seen_digests']), 2)
+        res3, _ = run_with_feedback('/rest/v1/documents/other', fb_policy={**POLICY, 'max_rounds': 2}, record=record)
+        self.assertEqual(res3.report['feedback']['stop_reason'], 'max_rounds_exceeded')
+
+    def test_a_blocked_run_neither_reads_nor_writes_the_record(self):
+        record = state_record({'round': 1, 'commit': 'abc', 'target_digest': None,
+                               'scope_digest': 'sha256:' + 'a' * 64, 'total_cost_usd': 0.0,
+                               'total_duration_seconds': 1.0, 'seen_digests': []})
+        before = record.read_text(encoding='utf-8')
+        m = one_case('READ-other-tenant')
+        m['limits']['feedback'] = dict(POLICY)
+        m['target']['source_digest'] = 'sha256:' + '0' * 64  # does not match the source: blocked at preflight
+        prepare, _ = scripted.prepare_with(scripted.World(attempt=(403, None)))
+        rep = scan.run(m, prepare=prepare, feedback_state=record).report
+        self.assertEqual(rep['status'], 'blocked')
+        self.assertEqual(report.validate(rep), [])
+        self.assertEqual(rep['feedback']['state_record'], {'read': 'not_read', 'written': False,
+                                                           'reason': 'the run was blocked: it ran no round'})
+        self.assertEqual(rep['feedback']['stop_reason'], 'environment_failed')
+        self.assertEqual(record.read_text(encoding='utf-8'), before)
 
     def test_an_observation_with_no_confirmation_item_is_an_unsupported_group_and_is_seen(self):
         obs = [{'id': 'obs-1', 'kind': 'route', 'subject': '/rest/v1/documents/export', 'scope': 'in_scope'}]
@@ -259,8 +338,10 @@ class AnAcceptedObservationDeclarationInTheNextRun(unittest.TestCase):
         world = scripted.World(attempt=(302, None), location='/rest/v1/documents/export')
         prepare, _ = scripted.prepare_with(world, declaration_map=sample_map())
         err = io.StringIO()
-        self.assertEqual(scan_cli.main(['--manifest', str(work / 'manifest.json'), '--out', str(work / 'report')],
+        self.assertEqual(scan_cli.main(['--manifest', str(work / 'manifest.json'), '--out', str(work / 'report'),
+                                        '--feedback-state', str(work / 'control' / 'feedback-state.json')],
                                        io.StringIO(), err, prepare=prepare, clear=lambda project: 'absent'), 0, err.getvalue())
+        self.assertTrue((work / 'control' / 'feedback-state.json').exists())
         proposals = work / 'report' / 'candidate-declarations.json'
         group = next(g for g in json.loads(proposals.read_text(encoding='utf-8'))['groups']
                      if g['rule'] == feedback.RULE and g['declarations'])
@@ -285,6 +366,31 @@ class AnAcceptedObservationDeclarationInTheNextRun(unittest.TestCase):
                          (threats.OBSERVATION, 'scheduled', [chosen]))
         self.assertEqual(found[0]['carried_from']['digest'], control.file_digest(proposals))
         self.assertFalse([t for t in rep['threats'] if t['source'] == 'model'])
+
+
+class TheStateRecordOnTheCommandLine(unittest.TestCase):
+    """〈定義：有界回饋流程〉 跨輪狀態: --feedback-state names the control zone's record; like every record of the
+    control zone it is never inside the source under test, where the code under test could write it."""
+
+    def test_a_record_inside_the_source_under_test_is_refused_before_anything_runs(self):
+        import io
+        from toolkit import scan_cli
+        work = Path(tempfile.mkdtemp(dir=_RECORDS.name))
+        m = one_case('READ-other-tenant')
+        m['limits']['feedback'] = dict(POLICY)
+        (work / 'manifest.json').write_text(json.dumps(m), encoding='utf-8')
+        inside = Path(m['target']['project']) / 'feedback-state.json'
+        world = scripted.World(attempt=(302, None), location='/rest/v1/documents/export')
+        prepare, _ = scripted.prepare_with(world, declaration_map=sample_map())
+        err = io.StringIO()
+        code = scan_cli.main(['--manifest', str(work / 'manifest.json'), '--out', str(work / 'report'),
+                              '--feedback-state', str(inside)], io.StringIO(), err, prepare=prepare,
+                             clear=lambda project: 'absent')
+        self.assertEqual(code, scan_cli.EXIT_REFUSED)
+        self.assertIn('inside the sample source', err.getvalue())
+        self.assertFalse(inside.exists())
+        self.assertFalse((work / 'report').exists())
+        self.assertEqual(world.http_calls, [])
 
 
 if __name__ == '__main__':

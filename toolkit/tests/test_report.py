@@ -2374,6 +2374,7 @@ class TheFeedbackRecord(unittest.TestCase):
         self.assertIn('### 有界回饋（TK-RUN-011）', md)
         self.assertIn('已啟用，第 1 回合，累計費用 $0.0000、累計時間 12.00 秒', md)
         self.assertIn(f'- **停止條件**：{report.FEEDBACK_STOP_LABELS["no_new_information"]}', md)
+        self.assertIn('- **跨輪狀態紀錄**：沒有前一輪的紀錄（第 1 輪）；已寫入這一輪的狀態', md)
 
     def test_a_report_without_feedback_is_valid(self):
         doc = valid_report()
@@ -2382,7 +2383,7 @@ class TheFeedbackRecord(unittest.TestCase):
         self.assertNotIn('有界回饋', report.render_markdown(doc))
 
     def test_a_missing_or_undeclared_field_is_refused(self):
-        for field in ('stop_reason', 'state', 'truncated'):
+        for field in ('stop_reason', 'state', 'truncated', 'state_record'):
             with self.subTest(missing=field):
                 self.assertNotEqual(self.problems(lambda fb: fb.pop(field)), [])
         self.assertNotEqual(self.problems(lambda fb: fb.update(verdict='safe')), [])
@@ -2397,6 +2398,28 @@ class TheFeedbackRecord(unittest.TestCase):
         self.assertTrue(any('stopped is false' in p
                             for p in self.problems(lambda fb: fb.update(stopped=False))))
         self.assertEqual(self.problems(lambda fb: fb.update(stopped=False, stop_reason=None, stop_detail=None)), [])
+
+    def test_what_the_run_did_with_the_state_record_is_consistent(self):
+        unavailable = {'stop_reason': 'feedback_state_unavailable', 'enabled': False, 'round': 0}
+        for read in ('unreadable', 'not_given'):
+            with self.subTest(read=read):
+                kept = {'read': read, 'written': False, 'reason': 'why not'}
+                self.assertEqual(self.problems(lambda fb: fb.update(**unavailable, state_record=kept)), [])
+                self.assertTrue(any('feedback_state_unavailable' in p
+                                    for p in self.problems(lambda fb: fb.update(state_record=kept))))
+        self.assertTrue(any('feedback_state_unavailable' in p for p in self.problems(lambda fb: fb.update(**unavailable))))
+        # written means read (or no earlier round) and no reason; not written says why
+        self.assertNotEqual(self.problems(lambda fb: fb['state_record'].update(read='not_read')), [])
+        self.assertNotEqual(self.problems(lambda fb: fb['state_record'].update(reason='x')), [])
+        self.assertNotEqual(self.problems(lambda fb: fb['state_record'].update(written=False)), [])
+        self.assertEqual(self.problems(lambda fb: fb['state_record'].update(written=False, reason='cannot be written')), [])
+        md = report.render_markdown(self.changed(lambda fb: fb['state_record'].update(written=False, reason='disk full')))
+        self.assertIn('沒有前一輪的紀錄（第 1 輪）；未寫入（disk full）', md)
+
+    def changed(self, change):
+        doc = valid_report()
+        change(doc['feedback'])
+        return doc
 
     def test_only_the_cap_stops_with_declarations_proposed(self):
         some = {'in_scope_new': 1, 'proposed_groups': 1, 'proposed_declarations': 2}

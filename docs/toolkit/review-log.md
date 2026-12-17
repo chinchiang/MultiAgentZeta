@@ -1,6 +1,6 @@
 # 多代理 AI 輔助程式開發測試工具包：審查處置紀錄
 
-> **版本**：v1.4.160（四份文件共用版本號）
+> **版本**：v1.4.161（四份文件共用版本號）
 > **修訂日期**：2026-12-17（臺灣時間）
 > **文件狀態**：架構設計草案，非已實作或已驗證的聲明。
 > **文件組合**：規格 [`spec.md`](spec.md)、設計說明 [`design-notes.md`](design-notes.md)、審查處置紀錄 [`review-log.md`](review-log.md)、《v0.1 最小範圍》 [`v0.1-scope.md`](v0.1-scope.md)
@@ -225,6 +225,7 @@
 | v1.4.158 | 2026-12-17 | spec.md：有界回饋被單輪上限截掉宣告的觀測不記入已見摘要；回饋列出的候選組在下一次執行成為來源為觀測的威脅（#196 審查修正） |
 | v1.4.159 | 2026-12-17 | spec.md：拒絕案例回應的 JSON 巢狀上限改為固定 900 層，不再依賴解析器與堆疊大小（修正 Python 3.14 CI 失敗；模型供應商回應同樣適用） |
 | v1.4.160 | 2026-12-17 | spec.md：〈定義：觀測紀錄〉補回範圍內觀測一律為 unverified，並把有界回饋的上限型別、feedback_state、累計費用、對應規則、unsupported 與 not_listed、停止順序與報告驗證寫成條文依據（CODING_STANDARDS 第 1、15 條） |
+| v1.4.161 | 2026-12-17 | spec.md、GLOSSARY.md：有界回饋的跨輪狀態改由控制區的回饋狀態紀錄（--feedback-state）保存與讀回，ScanManifest 不再帶 feedback_state；沒有可用紀錄時以 feedback_state_unavailable 停止（#196 規格審查） |
 
 ## 5. 已取消的宣稱
 

@@ -367,7 +367,8 @@ def _environment_report(profile):
 
 
 def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None, self_validation=False,
-        journal=None, resume=None, model=None, scanner=None, registry_entry=None, capability_record=None):
+        journal=None, resume=None, model=None, scanner=None, registry_entry=None, capability_record=None,
+        feedback_state=None):
     """Run the manifest's tests against its project and return the report and its Markdown.
 
     A run that cannot start (source digest mismatch, BuildRecipe step blocked) is
@@ -385,13 +386,15 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
     (rust_bridge.RustScanner): a run with a model is then blocked at preflight without its executable.
     capability_record is the path of the control zone's capability verification record (TK-MOD-011): a probe
     that succeeds is kept there, and a later run within the validity period does not probe again.
+    feedback_state is the path of the control zone's feedback state record (〈定義：有界回饋流程〉, TK-RUN-011): with
+    limits.feedback, the round reads the state the last round left there and writes its own.
     """
     abort = abort or Abort(clock)
     run_start = datetime.now(timezone.utc)
     run_id = f'run-{run_start:%Y%m%d%H%M%S}-{secrets.token_hex(3)}'
     state = _RunState(manifest, _Records(run_id, _commit(manifest)), clock=clock, started=clock(),
                       self_validation=self_validation, resume=resume, model=model, scanner=scanner, registry_entry=registry_entry,
-                      capability_record=capability_record)
+                      capability_record=capability_record, feedback_state=feedback_state)
     state.abort = abort  # the review stops at it too (TK-RUN-005 step 1)
     problem = _preflight(state, run_start)
     if problem:
@@ -736,23 +739,44 @@ def _proposals_file(groups, records, created_at):
 
 def _bounded_feedback(state, doc, cleanup, proposed):
     """〈定義：有界回饋流程〉 (TK-RUN-011, #196): the feedback record of the run, in doc['feedback'], when limits.feedback
-    or feedback_state is given and both can be used (an unusable one blocked the run at preflight: there is no round
-    to evaluate). The groups it lists for in-scope observations join the candidate declarations file; returns that
-    file, which is the given one when the round lists none."""
+    is set and usable (an unusable one blocked the run at preflight: there is no round to evaluate). The state the
+    last round left is read from the control zone's feedback state record and this round's is written back; without
+    a record, or with one that cannot be read, the round proposes nothing. The groups it lists for in-scope
+    observations join the candidate declarations file; returns that file, the given one when the round lists none."""
     manifest, records = state.manifest, state.records
     limits = manifest.get('limits') if isinstance(manifest.get('limits'), dict) else {}
-    policy, prior = limits.get('feedback'), manifest.get('feedback_state')
-    if feedback.validate_policy(limits) or feedback.validate_prior(manifest) or (policy is None and prior is None):
+    policy = limits.get('feedback')
+    if policy is None or feedback.validate_policy(limits) or feedback.manifest_problems(manifest):
         return proposed
+    blocked = doc['status'] == 'blocked'  # it ran no round: the record is neither read nor written
+    store, prior, read = None, None, 'not_given'
+    if state.feedback_state is not None and not blocked:
+        target_cfg = manifest.get('target') if isinstance(manifest.get('target'), dict) else {}
+        store = feedback.StateRecord(state.feedback_state, target_cfg.get('project'))
+        prior, read = store.read()
+    unavailable = (None if blocked or read in ('read', 'absent') else
+                   'no feedback state record was named: the limits across rounds cannot hold' if read == 'not_given'
+                   else f'the feedback state record cannot be read: {read}')
     ledger = ((doc.get('model_review') or {}).get('governance') or {}).get('cost_ledger') or {}
     target = feedback.Target(commit=records.commit, target_digest=doc['manifest'].get('source_digest'),
                              scope=manifest.get('scope') if isinstance(manifest.get('scope'), dict) else {})
-    doc['feedback'], groups = feedback.evaluate(
+    record, groups = feedback.evaluate(
         doc['observations'], policy, target=target,
         env_failed=doc['status'] in ('blocked', 'failed') or bool(cleanup and cleanup.get('environment') != 'destroyed'),
         run_cost_usd=float(ledger.get('spent_usd') or 0.0) + float(ledger.get('uncertain_usd') or 0.0),
         run_duration_seconds=doc['limits']['elapsed_seconds'],
-        prior=prior, items=state.listed.items, declaration_map=state.declaration_map, declared=_planned_tests(manifest))
+        prior=prior, prior_unavailable=unavailable,
+        items=getattr(state.listed, 'items', None) or {}, declaration_map=state.declaration_map,
+        declared=_planned_tests(manifest))
+    # what this run did with the record: a state that could not be read is never written over, and a blocked run
+    # ran no round to count
+    not_written = ('the run was blocked: it ran no round' if blocked else
+                   'no feedback state record was named' if store is None else
+                   'it could not be read, and is not written over' if unavailable else
+                   store.write(record['state']))
+    record['state_record'] = {'read': 'not_read' if blocked else read if read in ('read', 'absent', 'not_given') else 'unreadable',
+                              'written': not_written is None, 'reason': not_written}
+    doc['feedback'] = record
     if not groups:
         return proposed
     proposed = _proposals_file((list(proposed['groups']) if proposed else []) + groups, records, doc['created_at'])

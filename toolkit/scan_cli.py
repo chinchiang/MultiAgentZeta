@@ -111,9 +111,10 @@ def _read_manifest(path):
     return manifest
 
 
-def _capability_record(path, manifest):
-    """The path of the capability verification record, or None when none was named. Like every record of the
-    control zone it may not be inside the source under test, where the code under test could write it. A
+def _control_record(path, manifest, what):
+    """The path of a record of the control zone (the capability verification record, the feedback state record), or
+    None when none was named. Like every record of the control zone it may not be inside the source under test,
+    where the code under test could write it. A
     ScanManifest that names no project is for run()'s preflight to block, with a report, as the output directory
     has it: such a run reads no source and never gets to the record (TK-SCP-002)."""
     if not path:
@@ -123,7 +124,7 @@ def _capability_record(path, manifest):
     if not (isinstance(project, str) and project.strip()):
         return Path(path)
     try:
-        return control.outside_source(path, project, 'capability verification record')
+        return control.outside_source(path, project, what)
     except control.RecordUnusable as e:
         raise _Refused(str(e)) from e
 
@@ -280,6 +281,9 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
     parser.add_argument('--capability-record', help='with --model: a file of the control zone that keeps a '
                                                     'capability probe that succeeded, so that a run within its '
                                                     'validity period does not probe again (TK-MOD-011)')
+    parser.add_argument('--feedback-state', help='with limits.feedback: a file of the control zone that keeps the '
+                                                 'state of the bounded feedback rounds, read before this round and '
+                                                 'written after it (TK-RUN-011)')
     args = parser.parse_args(argv)
     resume = None
     entry = None
@@ -303,7 +307,8 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
             else:
                 raise _Refused(f'provider {entry.get("provider")!r} has no CLI adapter enabled in this version')
         manifest = _read_manifest(args.manifest)
-        capability_record = _capability_record(args.capability_record, manifest)
+        capability_record = _control_record(args.capability_record, manifest, 'capability verification record')
+        feedback_state = _control_record(args.feedback_state, manifest, 'feedback state record')
         if args.resume:
             resume = load_resume(args.resume)
         directory = _output_directory(args.out, manifest)
@@ -332,7 +337,7 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
     try:
         done = scan.run(manifest, prepare=prepare, abort=abort, self_validation=args.self_validation, journal=log,
                         resume=resume, model=model_adapter, registry_entry=entry,
-                        capability_record=capability_record)
+                        capability_record=capability_record, feedback_state=feedback_state)
         if signals.forced:  # forced while the stack was being removed: that is over, and there is still no report
             raise KeyboardInterrupt
         log.write('ended', status=done.report['status'])

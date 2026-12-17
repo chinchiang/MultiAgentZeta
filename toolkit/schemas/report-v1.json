@@ -365,12 +365,13 @@
       }
     },
     "feedback": {
-      "description": "〈定義：有界回饋流程〉 (TK-RUN-011, #196): bounded feedback evaluation and stop conditions for in-scope observations. Present when limits.feedback or feedback_state is given.",
+      "description": "〈定義：有界回饋流程〉 (TK-RUN-011, #196): bounded feedback evaluation and stop conditions for in-scope observations. Present when limits.feedback is set and usable. state_record says what the run did with the control zone's feedback state record.",
       "type": "object",
       "additionalProperties": false,
       "required": ["rule", "enabled", "round", "limits", "cumulative_cost_usd", "cumulative_duration_seconds",
                    "observations_seen", "in_scope_new", "duplicates_skipped", "out_of_scope_held",
-                   "proposed_groups", "proposed_declarations", "truncated", "stopped", "stop_reason", "stop_detail", "state"],
+                   "proposed_groups", "proposed_declarations", "truncated", "stopped", "stop_reason", "stop_detail", "state",
+                   "state_record"],
       "properties": {
         "rule": {"$ref": "#/$defs/text"},
         "enabled": {"type": "boolean"},
@@ -387,10 +388,21 @@
         "truncated": {"type": "integer", "minimum": 0},
         "stopped": {"type": "boolean"},
         "stop_reason": {"type": ["string", "null"],
-                        "enum": ["feedback_limits_not_set", "environment_failed", "scope_changed",
+                        "enum": ["feedback_limits_not_set", "feedback_state_unavailable", "environment_failed", "scope_changed",
                                  "max_rounds_exceeded", "max_total_cost_exceeded", "max_total_duration_exceeded",
                                  "no_new_information", "max_new_declarations_reached", null]},
         "stop_detail": {"type": ["string", "null"]},
+        "state_record": {
+          "type": "object", "additionalProperties": false, "required": ["read", "written", "reason"],
+          "properties": {
+            "read": {"enum": ["read", "absent", "unreadable", "not_given", "not_read"]},
+            "written": {"type": "boolean"},
+            "reason": {"type": ["string", "null"]}
+          },
+          "if": {"properties": {"written": {"const": true}}},
+          "then": {"properties": {"read": {"enum": ["read", "absent"]}, "reason": {"type": "null"}}},
+          "else": {"properties": {"reason": {"type": "string", "minLength": 1}}}
+        },
         "state": {
           "type": "object",
           "additionalProperties": false,

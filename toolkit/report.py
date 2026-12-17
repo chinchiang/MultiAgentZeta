@@ -365,6 +365,10 @@ def _observation_problems(doc):
             problems.append(f'feedback: stopped is false but stop_reason is {reason!r} (TK-RUN-011)')
         if stopped and reason != 'max_new_declarations_reached' and (record.get('proposed_declarations') or 0) > 0:
             problems.append(f'feedback: stopped for {reason!r} must propose 0 declarations (TK-RUN-011)')
+        kept = record.get('state_record') if isinstance(record.get('state_record'), dict) else {}
+        if (reason == 'feedback_state_unavailable') != (kept.get('read') in ('unreadable', 'not_given')):
+            problems.append('feedback: a round without a usable feedback state record stops for '
+                            'feedback_state_unavailable, and only such a round does (TK-RUN-011)')
     return problems
 
 
@@ -1136,8 +1140,12 @@ OBSERVATION_SCOPE_LABELS = {'in_scope': '在核准範圍內', 'out_of_scope': '�
 OBSERVATION_DISPOSITION_LABELS = {'unverified': '未驗證', 'held': '保留證據並阻擋擴張'}
 OBSERVATION_CHANNEL_LABELS = {'actor': '行為者', 'observer': '觀測者'}
 FEEDBACK_ENABLED_LABELS = {True: '已啟用', False: '未啟用'}  # 〈定義：有界回饋流程〉 limits.feedback set or not
+FEEDBACK_STATE_READ_LABELS = {'read': '讀回前一輪的狀態', 'absent': '沒有前一輪的紀錄（第 1 輪）', 'unreadable': '紀錄讀不出來',
+                              'not_given': '沒有指定紀錄檔', 'not_read': '執行受阻，未讀取'}
+FEEDBACK_STATE_WRITTEN_LABELS = {True: '已寫入這一輪的狀態', False: '未寫入'}
 FEEDBACK_STOP_LABELS = {
     'feedback_limits_not_set': '未設定回饋上限，不產生觀測候選宣告',
+    'feedback_state_unavailable': '沒有可用的跨輪狀態紀錄，不提出觀測候選宣告',
     'environment_failed': '環境失效或受阻',
     'scope_changed': '範圍、提交或受測目標變更',
     'max_rounds_exceeded': '超過最大回饋回合數',

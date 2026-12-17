@@ -156,6 +156,7 @@ class _RunState:
     scanner: object = None  # the secret scanner the caller chose, or None: maz-secrets, found at preflight
     salt: bytes | None = None  # 〈定義：機密掃描與遮罩〉 鹽值: project-level salt from the control zone
     capability_record: object = None  # path of the control zone's capability verification record, or None
+    feedback_state: object = None  # path of the control zone's feedback state record (〈定義：有界回饋流程〉), or None
     abort: object = None  # the run's Abort: once requested, nothing more is sent to the model either
     # 候選來源的宣告 (#194): the candidate declarations file and the confirmation record the ScanManifest references
     proposed: _Reviewed = field(default_factory=_Reviewed)
