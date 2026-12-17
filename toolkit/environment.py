@@ -59,6 +59,9 @@ class Aborted(Exception):
     the case it belonged to ends without a known outcome (〈定義：中止與清理〉)."""
 
 
+MAX_JSON_DEPTH = real_transport.MAX_JSON_DEPTH  # 〈定義：測試結果〉 執行錯誤: deeper is unreadable
+
+
 def _reject_nonstandard_json_constant(token):
     raise ValueError(f'non-RFC-8259 JSON constant: {token}')
 
@@ -158,10 +161,11 @@ class Operations:
             text = raw.decode('utf-8')
         except UnicodeDecodeError as e:  # bytes that are not UTF-8 text: no readable reply
             raise RequestFailed(f'{method} {path}: response body is not text ({e.reason})') from e
-        try:
-            return status, json.loads(text, parse_constant=_reject_nonstandard_json_constant)
+        try:  # nested deeper than MAX_JSON_DEPTH: the same on every Python and stack (transport.loads_bounded)
+            return status, real_transport.loads_bounded(text, parse_constant=_reject_nonstandard_json_constant)
         except RecursionError as e:  # TK-RUN-001, 〈定義：測試結果〉 執行錯誤: JSON too deep to parse never passes
-            raise RequestFailed(f'{method} {path}: response JSON exceeds parser nesting limit') from e
+            raise RequestFailed(f'{method} {path}: response JSON exceeds parser nesting limit '
+                                f'({MAX_JSON_DEPTH} levels)') from e
         except (json.JSONDecodeError, ValueError):
             return status, UnparsedBody(text)
 

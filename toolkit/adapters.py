@@ -149,7 +149,7 @@ class _RestAdapter:
         try:
             with self._exchange(self._request(json.dumps(self.PROBE_PAYLOAD).encode('utf-8'))) as resp:
                 raw = transport.read_bounded(resp)
-            body = json.loads(raw.decode('utf-8'))
+            body = transport.loads_bounded(raw)  # nested too deeply: RecursionError on every stack
         except urllib.error.HTTPError as e:
             with e:
                 try:
@@ -187,7 +187,7 @@ class _RestAdapter:
         try:
             with self._exchange(self._request(self.encode_request(request))) as resp:
                 raw = transport.read_bounded(resp)
-            body = json.loads(raw.decode('utf-8'))
+            body = transport.loads_bounded(raw)  # nested too deeply: RecursionError on every stack
             return replace(self.parse_provider_response(body), usage=self._usage(body))
         except urllib.error.HTTPError as e:
             with e:

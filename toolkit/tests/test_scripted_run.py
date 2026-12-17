@@ -1299,5 +1299,46 @@ class DisclosureInNonTargetRowsAndNonArrayBodies(unittest.TestCase):
         self.assertEqual([f['status'] for f in rep['findings']], ['evidence_pending'])
 
 
+class AResponseNestedTooDeeplyIsAnErrorOnEveryStack(unittest.TestCase):
+    """〈定義：測試結果〉 執行錯誤 (TK-RUN-001, TK-DYN-001): a response JSON nested deeper than
+    environment.MAX_JSON_DEPTH is unreadable whatever this Python's parser manages on the stack it runs on.
+    Python 3.14 bounds its JSON parser by the C stack, so with a large stack it reads 100000 levels."""
+
+    def judged(self, payload, stack_mb=None):
+        """The result of a denial case answered with payload, run in a thread with a stack of stack_mb MB."""
+        import threading
+        out = {}
+
+        def go():
+            _, by_id, _ = run(one_case('READ-same-tenant'), scripted.World(attempt=(403, payload)))
+            out['rec'] = by_id['READ-same-tenant']
+        if stack_mb is None:
+            go()
+        else:
+            before = threading.stack_size(stack_mb * 1024 * 1024)
+            try:
+                t = threading.Thread(target=go)
+                t.start()
+                t.join()
+            finally:
+                threading.stack_size(before)
+        return out['rec']
+
+    def test_ultra_deep_json_is_an_error_with_a_large_stack_too(self):
+        ultra_deep = (b'[' * 100000) + b'{"body":"secret"}' + (b']' * 100000)
+        for stack in (None, 1024):
+            with self.subTest(stack_mb=stack):
+                rec = self.judged(ultra_deep, stack)
+                self.assertEqual(rec['result'], 'error')
+                self.assertIn('nesting limit', rec['error'])
+
+    def test_the_limit_is_a_number_of_levels_not_the_parser(self):
+        limit = environment.MAX_JSON_DEPTH
+        at = (b'[' * (limit - 1)) + b'{"body":"MARK-A-ALICE-PRIVATE"}' + (b']' * (limit - 1))
+        past = b'[' + at + b']'
+        self.assertEqual(self.judged(at)['result'], 'failed')  # read, and the marker in it is a disclosure
+        self.assertEqual(self.judged(past)['result'], 'error')
+
+
 if __name__ == '__main__':
     unittest.main()

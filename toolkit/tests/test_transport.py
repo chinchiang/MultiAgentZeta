@@ -2,6 +2,7 @@
 
 The HTTP tests answer from a server on the loopback interface; the docker_exec tests replace subprocess.run.
 """
+import json
 import socket
 import subprocess
 import threading
@@ -544,6 +545,55 @@ class HttpsGoesThroughItsOwnHandler(unittest.TestCase):
         self.assertIsInstance(secure, urllib.request.HTTPSHandler)
         self.assertFalse(hasattr(plain, 'https_open'))
         self.assertNotIsInstance(plain, urllib.request.HTTPSHandler)
+
+
+class JsonNestedTooDeeply(unittest.TestCase):
+    """TK-RUN-001, TK-MOD-006: loads_bounded reads JSON as json.loads does, and text nested deeper than
+    MAX_JSON_DEPTH raises RecursionError on every Python and stack, valid JSON or not."""
+    LIMIT = transport.MAX_JSON_DEPTH
+
+    def nested(self, levels, inner='0'):
+        return '[' * levels + inner + ']' * levels
+
+    def on_a_large_stack(self, text):
+        """What loads_bounded does with text in a thread with a 1 GB stack: the value, or the exception."""
+        out = {}
+
+        def go():
+            try:
+                out['value'] = transport.loads_bounded(text)
+            except Exception as e:  # noqa: BLE001 - what was raised is what the test looks at
+                out['raised'] = e
+        before = threading.stack_size(1024 * 1024 * 1024)
+        try:
+            t = threading.Thread(target=go)
+            t.start()
+            t.join()
+        finally:
+            threading.stack_size(before)
+        return out
+
+    def test_it_reads_what_json_loads_reads(self):
+        for text in ('{"a": [1, {"b": "x[{"}]}', '"plain"', '[]', self.nested(self.LIMIT)):
+            with self.subTest(text=text[:20]):
+                self.assertEqual(transport.loads_bounded(text), json.loads(text))
+        self.assertEqual(transport.loads_bounded(b'{"a": 1}'), {'a': 1})
+
+    def test_one_level_past_the_limit_raises(self):
+        with self.assertRaises(RecursionError):
+            transport.loads_bounded(self.nested(self.LIMIT + 1))
+        with self.assertRaises(RecursionError):
+            transport.loads_bounded('{"a": ' * (self.LIMIT + 1) + '0' + '}' * (self.LIMIT + 1))
+
+    def test_brackets_in_strings_are_not_levels(self):
+        text = json.dumps(['[' * 5000, '{\\"' * 3000])
+        self.assertEqual(transport.loads_bounded(text), json.loads(text))
+
+    def test_a_large_stack_does_not_change_the_answer(self):
+        for text in (self.nested(100000), '[' * 200000):  # valid, and not even complete
+            with self.subTest(length=len(text)):
+                self.assertIsInstance(self.on_a_large_stack(text).get('raised'), RecursionError)
+        self.assertEqual(self.on_a_large_stack(self.nested(self.LIMIT)).get('value'), json.loads(self.nested(self.LIMIT)))
 
 
 if __name__ == '__main__':

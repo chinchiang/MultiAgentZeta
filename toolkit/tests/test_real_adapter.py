@@ -6,7 +6,7 @@ import unittest
 import urllib.error
 from unittest import mock
 
-from toolkit import adapters, budget, model_review, secrets_scan
+from toolkit import adapters, budget, model_review, secrets_scan, transport
 from toolkit.tests.test_model_review_path import DOCUMENTS, REQUIREMENTS, files, output, sample_inventory
 
 
@@ -396,8 +396,8 @@ class ABodyNestedTooDeeplyToRead(unittest.TestCase):
         return response
 
     def test_the_body_itself_is_deep_enough_to_raise(self):
-        with self.assertRaises(RecursionError):
-            json.loads(self.DEEP)
+        with self.assertRaises(RecursionError):  # on every stack: json.loads alone depends on it (Python 3.14)
+            transport.loads_bounded(self.DEEP)
 
     def test_a_review_answers_it_as_a_format_error(self):
         req = {'prompt': 'p', 'checklist': [], 'slice': {}, 'output_format': {}, 'max_output_tokens': 32}

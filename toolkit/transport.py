@@ -75,6 +75,39 @@ ERROR_BODY_LIMIT = 4096
 RESPONSE_BODY_LIMIT = 10 * 1024 * 1024  # 10 MiB cap on HTTP response reads to prevent OOM in the control zone
 
 
+# TK-RUN-001, TK-MOD-006: a JSON text nested deeper than this is unreadable. A fixed number of levels, so the result
+# does not depend on the Python or its stack: from Python 3.14 json.loads is bounded by the C stack, and reads (or
+# fails to decode) 100000 levels on a large one where a small one raises RecursionError. The secret scanner's bound.
+MAX_JSON_DEPTH = 900
+
+
+def loads_bounded(text, **options):
+    """json.loads(text, **options), except that text whose arrays and objects open more than MAX_JSON_DEPTH deep
+    (outside strings, counted without recursion, whether or not the text is valid JSON) raises RecursionError, as
+    the parser does where it gives up first. Callers already read RecursionError as "nested too deeply"."""
+    if isinstance(text, (bytes, bytearray)):
+        text = text.decode('utf-8')
+    if text.count('[') + text.count('{') > MAX_JSON_DEPTH:
+        depth, in_string, escaped = 0, False, False
+        for c in text:
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif c == '\\':
+                    escaped = True
+                elif c == '"':
+                    in_string = False
+            elif c == '"':
+                in_string = True
+            elif c in '[{':
+                depth += 1
+                if depth > MAX_JSON_DEPTH:
+                    raise RecursionError(f'JSON nested deeper than {MAX_JSON_DEPTH} levels')
+            elif c in ']}':
+                depth = max(depth - 1, 0)
+    return json.loads(text, **options)
+
+
 def read_bounded(stream, limit=RESPONSE_BODY_LIMIT):
     """Read at most `limit` bytes from a response stream; raise ValueError if the body exceeds `limit`,
     and raise IncompleteRead if a Content-Length response ends early."""
