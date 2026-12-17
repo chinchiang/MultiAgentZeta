@@ -2377,6 +2377,16 @@ class TheFeedbackRecord(unittest.TestCase):
         self.assertIn('- **停止條件**：無新增有效範圍內觀測（no new in-scope observations were recorded）', md)
         self.assertIn('- **跨輪狀態紀錄**：沒有前一輪的紀錄（第 1 輪）；已寫入這一輪的狀態', md)
 
+    def test_a_round_without_a_model_review_names_its_candidate_declarations_file(self):
+        doc = fixture('report-partial-fault')
+        self.assertEqual(report.validate(doc), [])
+        md = report.render_markdown(doc)
+        self.assertIn('- **候選測試宣告（TK-THR-005）**：有界回饋的範圍內觀測 1 組；已列出宣告 1 組', md)
+        self.assertIn('`candidate-declarations.json`', md)
+        self.assertNotIn('沒有相關測試的模型威脅', md)
+        del doc['feedback']['candidate_declarations']
+        self.assertTrue(any('candidate_declarations' in p for p in report.validate(doc)))
+
     def test_a_report_without_feedback_is_valid(self):
         doc = valid_report()
         del doc['feedback']

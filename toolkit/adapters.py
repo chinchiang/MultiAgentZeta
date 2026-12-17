@@ -388,7 +388,10 @@ class OpenAIAdapter(_RestAdapter):
             reason = details.get('reason') if isinstance(details, dict) else None
             if reason == 'content_filter':
                 return Answer('refusal', detail='incomplete: content_filter')
-            return Answer('truncated', detail=f'incomplete: {reason}')
+            if reason == 'max_output_tokens':  # TK-MOD-006 截斷: stopped at the output limit
+                return Answer('truncated', detail='incomplete: max_output_tokens')
+            # any other reason, or none: the provider did not finish, and did not say it was the output limit
+            return Answer('unavailable', detail=f'the provider reported the response incomplete: {reason!r}')
         if status == 'failed':
             return Answer('unavailable', detail='the provider reported the response as failed')
         if status != 'completed':

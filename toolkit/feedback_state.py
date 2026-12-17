@@ -14,7 +14,7 @@ import math
 import re
 from dataclasses import dataclass
 
-from toolkit import control
+from toolkit import control, transport
 
 PRIOR_KEYS = ('round', 'commit', 'target_digest', 'scope_digest', 'total_cost_usd', 'total_duration_seconds', 'seen_digests')
 _SHA256 = re.compile(r'^sha256:[0-9a-f]{64}$')
@@ -118,9 +118,12 @@ class StateRecord:
             path = control.outside_source(self.path, self.source_root, STATE_WHAT)
             if not path.exists():
                 return Earlier(ABSENT)
-            doc = control.current(path, self.source_root, STATE_WHAT)
+            # read with the fixed nesting limit: a record nested too deeply is unreadable on every Python and stack
+            doc = transport.loads_bounded(path.read_text(encoding='utf-8'))
         except control.RecordUnusable as e:
             return Earlier(UNREADABLE, why=str(e))
+        except (OSError, ValueError, RecursionError) as e:
+            return Earlier(UNREADABLE, why=f'{self.path} cannot be read: {type(e).__name__}: {e}'[:300])
         if not isinstance(doc, dict) or doc.get('schema') != STATE_SCHEMA or set(doc) != {'schema', 'state'}:
             return Earlier(UNREADABLE, why=f'{self.path} is not a {STATE_WHAT} ({STATE_SCHEMA})')
         problems = state_problems(doc['state'])

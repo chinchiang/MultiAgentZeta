@@ -81,7 +81,9 @@ class TheResponse(unittest.TestCase):
             (body(parts=[{'type': 'refusal', 'refusal': 'no'}]), 'refusal'),
             (body(ok, status='incomplete', incomplete_details={'reason': 'max_output_tokens'}), 'truncated'),
             (body(ok, status='incomplete', incomplete_details={'reason': 'content_filter'}), 'refusal'),
-            (body(ok, status='incomplete', incomplete_details=None), 'truncated'),
+            # truncated only at the output limit (TK-MOD-006); another or no reason is no answer and no truncation
+            (body(ok, status='incomplete', incomplete_details=None), 'unavailable'),
+            (body(ok, status='incomplete', incomplete_details={'reason': 'some_new_reason'}), 'unavailable'),
             (body(ok, status='failed'), 'unavailable'),
             (body(ok, status='in_progress'), 'format_error'),
             (body(parts=[]), 'empty'),

@@ -409,6 +409,7 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
     problem = _preflight(state, run_start)
     if problem:
         return _blocked(state, problem, stage='preflight')
+    _read_feedback_state(state)  # 〈定義：有界回饋流程〉 跨輪狀態: before the round, not after its cases
     state.inputs = _run_inputs(state)
     state.jobs = {t['test_id']: _job(t, state.inputs) for t in manifest['tests']}
     if resume:
@@ -753,22 +754,36 @@ def _review_cost_usd(doc):
     return float(ledger.get('spent_usd') or 0.0) + float(ledger.get('uncertain_usd') or 0.0)
 
 
+def _read_feedback_state(state):
+    """〈定義：觀測紀錄〉 跨輪狀態: read the control zone's feedback state record as the round begins, once preflight
+    passed, into state.feedback_store and state.feedback_earlier: what is written to the record while the cases run
+    is not what this round goes on from. Nothing is read without limits.feedback or without a record named."""
+    manifest = state.manifest
+    limits = manifest.get('limits') if isinstance(manifest.get('limits'), dict) else {}
+    if limits.get('feedback') is None or state.feedback_state is None:
+        return
+    target_cfg = manifest.get('target') if isinstance(manifest.get('target'), dict) else {}
+    state.feedback_store = feedback_state.StateRecord(state.feedback_state, target_cfg.get('project'))
+    state.feedback_earlier = state.feedback_store.read()
+
+
 def _keep_feedback_state(state, doc):
-    """〈定義：有界回饋流程〉 跨輪狀態: write the state of the round to the control zone's record, once the report is
-    made and valid, so that a run that ends without one does not count its round. When the write fails the report
-    says so (written false, and why). Returns what puts the record back as it was (StateRecord.restore), for the
-    caller whose writing of the report's files then fails, or None when nothing was written."""
+    """〈定義：觀測紀錄〉 跨輪狀態: write the state of the round to the control zone's record, once the report is valid
+    and its Markdown made, so that a run that ends without them does not count its round. When the write fails the
+    report says so (written false, and why). Returns (what puts the record back as it was, StateRecord.restore, for
+    the caller whose writing of the report's files then fails, or None when nothing was written; whether the report
+    changed, so that its Markdown is made again)."""
     store = getattr(state, 'feedback_store', None)
     if store is None:
-        return None
+        return None, False
     problem = store.write(doc['feedback']['state'])
     if problem is None:
-        return store.restore
+        return store.restore, False
     doc['feedback']['state_record'].update(written=False, reason=problem)
     problems = report.validate(doc)
     if problems:  # not to be reached: a record not written is a report the schema takes
         raise RuntimeError('the toolkit produced an invalid report: ' + '; '.join(problems))
-    return None
+    return None, True
 
 
 def _bounded_feedback(state, doc, cleanup, proposed):
@@ -782,16 +797,10 @@ def _bounded_feedback(state, doc, cleanup, proposed):
     policy = limits.get('feedback')
     if policy is None or feedback.validate_policy(limits) or feedback.manifest_problems(manifest):
         return proposed
-    blocked = doc['status'] == 'blocked'  # it ran no round: the record is neither read nor written
-    store = None
-    if blocked:
-        earlier = feedback_state.Earlier(feedback_state.NOT_READ)
-    elif state.feedback_state is None:
-        earlier = feedback_state.Earlier(feedback_state.NOT_GIVEN)
-    else:
-        target_cfg = manifest.get('target') if isinstance(manifest.get('target'), dict) else {}
-        store = feedback_state.StateRecord(state.feedback_state, target_cfg.get('project'))
-        earlier = store.read()
+    blocked = doc['status'] == 'blocked'  # it ran no round: the record is not written
+    store, earlier = state.feedback_store, state.feedback_earlier  # read as the round began (_read_feedback_state)
+    if earlier is None:  # not read: blocked at preflight, before the round began; or no record named
+        earlier = feedback_state.Earlier(feedback_state.NOT_READ if blocked else feedback_state.NOT_GIVEN)
     target = feedback.Target(commit=records.commit, target_digest=doc['manifest'].get('source_digest'),
                              scope=manifest.get('scope') if isinstance(manifest.get('scope'), dict) else {})
     outcome = feedback.RunOutcome(
@@ -811,7 +820,7 @@ def _bounded_feedback(state, doc, cleanup, proposed):
                    None)
     record['state_record'] = {'read': earlier.read, 'written': not_written is None, 'reason': not_written}
     doc['feedback'] = record
-    state.feedback_store = store if not_written is None else None
+    state.feedback_store = store if not_written is None else None  # what _keep_feedback_state writes to
     if not groups:
         return proposed
     proposed = _proposals_file((list(proposed['groups']) if proposed else []) + groups, records, doc['created_at'])
@@ -952,5 +961,9 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
     problems = report.validate(doc)
     if problems:
         raise RuntimeError('the toolkit produced an invalid report: ' + '; '.join(problems))
-    restore = _keep_feedback_state(state, doc)
-    return Run(doc, report.render_markdown(doc), proposed, feedback_restore=restore)
+    markdown = report.render_markdown(doc)
+    # last: a run that ends before here (a forced stop while the Markdown is made) does not count its round
+    restore, changed = _keep_feedback_state(state, doc)
+    if changed:
+        markdown = report.render_markdown(doc)
+    return Run(doc, markdown, proposed, feedback_restore=restore)

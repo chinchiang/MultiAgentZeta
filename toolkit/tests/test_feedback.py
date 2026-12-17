@@ -150,7 +150,9 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
                                                          'state': {k: v for k, v in good.items() if k != 'round'}})),
                            ('extra field', json.dumps({'schema': feedback_state.STATE_SCHEMA, 'state': {**good, 'extra': 1}})),
                            ('negative cost', json.dumps({'schema': feedback_state.STATE_SCHEMA, 'state': {**good, 'total_cost_usd': -1}})),
-                           ('digest not sha256', json.dumps({'schema': feedback_state.STATE_SCHEMA, 'state': {**good, 'seen_digests': ['abc']}}))):
+                           ('digest not sha256', json.dumps({'schema': feedback_state.STATE_SCHEMA, 'state': {**good, 'seen_digests': ['abc']}})),
+                           # deeper than any Python reads the same: unreadable on every stack (transport.loads_bounded)
+                           ('nested too deeply', '[' * 100000 + ']' * 100000)):
             with self.subTest(name):
                 record = state_record()
                 record.write_text(text, encoding='utf-8')
@@ -220,6 +222,23 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
                 fb = res.report['feedback']
                 self.assertEqual((fb['stop_reason'], fb['state_record']['read']), ('feedback_state_unavailable', 'unreadable'))
                 self.assertEqual(record.read_text(encoding='utf-8'), before)
+
+    def test_the_record_is_read_before_the_round_and_a_change_meanwhile_is_not_read(self):
+        record = state_record({'round': 4, 'commit': 'test-commit-0001', 'target_digest': None,
+                               'scope_digest': 'sha256:' + 'a' * 64, 'total_cost_usd': 0.0,
+                               'total_duration_seconds': 0.0, 'seen_digests': []})
+        changed = {'round': 40, 'commit': 'x', 'target_digest': None, 'scope_digest': 'sha256:' + 'b' * 64,
+                   'total_cost_usd': 0.0, 'total_duration_seconds': 0.0, 'seen_digests': []}
+
+        def prepare_and_change(*args, **kwargs):  # the environment is prepared after preflight, before the cases
+            record.write_text(json.dumps({'schema': feedback_state.STATE_SCHEMA, 'state': changed}), encoding='utf-8')
+            return inner(*args, **kwargs)
+        m = one_case('READ-other-tenant')
+        m['limits']['feedback'] = dict(POLICY)
+        inner, _ = scripted.prepare_with(scripted.World(attempt=(302, None), location='/rest/v1/documents/export'),
+                                         declaration_map=sample_map())
+        rep = scan.run(m, prepare=prepare_and_change, feedback_state=record).report
+        self.assertEqual(rep['feedback']['round'], 5)  # from the record as the round began, not as changed
 
     def test_a_blocked_run_neither_reads_nor_writes_the_record(self):
         record = state_record({'round': 1, 'commit': 'abc', 'target_digest': None,
@@ -546,6 +565,15 @@ class TheStateRecordOnTheCommandLine(unittest.TestCase):
         self.assertEqual(code, scan_cli.EXIT_TOOL_ERROR)
         self.assertFalse(record.exists())
 
+    def test_the_record_is_as_it_was_when_the_run_is_forced_to_stop_while_its_markdown_is_made(self):
+        from unittest import mock
+        from toolkit import report, scan_cli
+        record = state_record()
+        with mock.patch.object(report, 'render_markdown', side_effect=KeyboardInterrupt):
+            code, _ = self.run_cli(record)
+        self.assertEqual(code, scan_cli.EXIT_TOOL_ERROR)
+        self.assertFalse(record.exists())
+
     def test_a_round_whose_report_was_written_keeps_its_state(self):
         record = state_record()
         code, out = self.run_cli(record)
@@ -595,6 +623,9 @@ class TheCandidateDeclarationsFileOfARound(unittest.TestCase):
         self.assertEqual(said['digest'], control.json_digest(res.candidate_declarations))
         self.assertEqual(said['counts']['groups'], len(res.candidate_declarations['groups']))
         self.assertNotIn('candidate_declarations', res.report['feedback'])
+        md = res.markdown  # the line says where the groups came from: both, here
+        self.assertIn(f'沒有相關測試的模型威脅 {said["counts"]["groups"] - res.report["feedback"]["proposed_groups"]} 組'
+                      f'、有界回饋的範圍內觀測 {res.report["feedback"]["proposed_groups"]} 組', md)
 
     def test_without_a_model_review_the_feedback_record_names_the_file(self):
         from toolkit import control
