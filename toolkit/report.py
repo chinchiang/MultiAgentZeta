@@ -12,7 +12,7 @@ from pathlib import Path
 
 import jsonschema
 
-from toolkit import authorization, control, item_rule, policy, threats
+from toolkit import authorization, control, feedback_state, item_rule, policy, threats
 
 SCHEMA = json.loads((Path(__file__).parent / 'schemas' / 'report-v1.json').read_text(encoding='utf-8'))
 _VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
@@ -366,7 +366,7 @@ def _observation_problems(doc):
         if stopped and reason != 'max_new_declarations_reached' and (record.get('proposed_declarations') or 0) > 0:
             problems.append(f'feedback: stopped for {reason!r} must propose 0 declarations (TK-RUN-011)')
         kept = record.get('state_record') if isinstance(record.get('state_record'), dict) else {}
-        if (reason == 'feedback_state_unavailable') != (kept.get('read') in ('unreadable', 'not_given')):
+        if (reason == 'feedback_state_unavailable') != (kept.get('read') in feedback_state.WITHOUT_STATE):
             problems.append('feedback: a round without a usable feedback state record stops for '
                             'feedback_state_unavailable, and only such a round does (TK-RUN-011)')
     return problems
@@ -1150,8 +1150,9 @@ OBSERVATION_SCOPE_LABELS = {'in_scope': '在核准範圍內', 'out_of_scope': '�
 OBSERVATION_DISPOSITION_LABELS = {'unverified': '未驗證', 'held': '保留證據並阻擋擴張'}
 OBSERVATION_CHANNEL_LABELS = {'actor': '行為者', 'observer': '觀測者'}
 FEEDBACK_ENABLED_LABELS = {True: '已啟用', False: '未啟用'}  # 〈定義：有界回饋流程〉 limits.feedback set or not
-FEEDBACK_STATE_READ_LABELS = {'read': '讀回前一輪的狀態', 'absent': '沒有前一輪的紀錄（第 1 輪）', 'unreadable': '紀錄讀不出來',
-                              'not_given': '沒有指定紀錄檔', 'not_read': '執行受阻，未讀取'}
+FEEDBACK_STATE_READ_LABELS = {feedback_state.READ: '讀回前一輪的狀態', feedback_state.ABSENT: '沒有前一輪的紀錄（第 1 輪）',
+                              feedback_state.UNREADABLE: '紀錄讀不出來', feedback_state.NOT_GIVEN: '沒有指定紀錄檔',
+                              feedback_state.NOT_READ: '執行受阻，未讀取'}
 FEEDBACK_STATE_WRITTEN_LABELS = {True: '已寫入這一輪的狀態', False: '未寫入'}
 FEEDBACK_STOP_LABELS = {
     'feedback_state_unavailable': '沒有可用的跨輪狀態紀錄，不提出觀測候選宣告',

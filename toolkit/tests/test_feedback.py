@@ -16,7 +16,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from toolkit import feedback, report, scan
+from toolkit import feedback, feedback_state, report, scan
 from toolkit.tests import scripted
 from toolkit.tests.test_candidate_declarations import sample_map
 from toolkit.tests.test_scan import manifest
@@ -40,7 +40,7 @@ def state_record(prior=None):
     """A path for a feedback state record in the control zone (outside the sample), holding prior when given."""
     path = Path(tempfile.mkdtemp(dir=_RECORDS.name)) / 'feedback-state.json'
     if prior is not None:
-        path.write_text(json.dumps({'schema': feedback.STATE_SCHEMA, 'state': prior}), encoding='utf-8')
+        path.write_text(json.dumps({'schema': feedback_state.STATE_SCHEMA, 'state': prior}), encoding='utf-8')
     return path
 
 
@@ -70,6 +70,13 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
         self.assertEqual(feedback.normalize_route('/rest/v1/documents/deadbeef01234567/versions/99'),
                          '/rest/v1/documents/<id>/versions/<id>')
         self.assertEqual(feedback.normalize_route('/rest/v1/documents/export'), '/rest/v1/documents/export')
+        self.assertEqual(feedback.normalize_route('/rest/v1/documents/a1b2c3d4'), '/rest/v1/documents/<id>')
+
+    def test_a_word_that_happens_to_be_hex_letters_is_kept(self):
+        # a segment of hex letters only is a word, not an identifier: an id has a digit in it
+        for word in ('cafebabe', 'deadbeef', 'facade', 'feedbacked'):
+            with self.subTest(word=word):
+                self.assertEqual(feedback.normalize_route(f'/rest/v1/{word}'), f'/rest/v1/{word}')
 
     def test_without_limits_there_is_no_round_and_no_feedback_record(self):
         record = state_record()
@@ -80,7 +87,7 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
         self.assertFalse(record.exists())  # the record is not touched
         with self.assertRaises(ValueError):
             feedback.evaluate([], None, target=feedback.Target(commit='abc', target_digest=None, scope={}),
-                              env_failed=False, run_cost_usd=0.0, run_duration_seconds=1.0)
+                              outcome=feedback.RunOutcome(env_failed=False, cost_usd=0.0, duration_seconds=1.0))
         doc = copy.deepcopy(valid_feedback_report())
         doc['feedback']['stop_reason'] = 'feedback_limits_not_set'  # a reason no report can have
         self.assertNotEqual(report.validate(doc), [])
@@ -118,11 +125,11 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
         good = {'round': 1, 'commit': 'abc', 'target_digest': None, 'scope_digest': 'sha256:' + 'a' * 64,
                 'total_cost_usd': 0.0, 'total_duration_seconds': 1.0, 'seen_digests': []}
         for name, text in (('not JSON', 'round 1'), ('not the record', json.dumps({'round': 1})),
-                           ('missing field', json.dumps({'schema': feedback.STATE_SCHEMA,
+                           ('missing field', json.dumps({'schema': feedback_state.STATE_SCHEMA,
                                                          'state': {k: v for k, v in good.items() if k != 'round'}})),
-                           ('extra field', json.dumps({'schema': feedback.STATE_SCHEMA, 'state': {**good, 'extra': 1}})),
-                           ('negative cost', json.dumps({'schema': feedback.STATE_SCHEMA, 'state': {**good, 'total_cost_usd': -1}})),
-                           ('digest not sha256', json.dumps({'schema': feedback.STATE_SCHEMA, 'state': {**good, 'seen_digests': ['abc']}}))):
+                           ('extra field', json.dumps({'schema': feedback_state.STATE_SCHEMA, 'state': {**good, 'extra': 1}})),
+                           ('negative cost', json.dumps({'schema': feedback_state.STATE_SCHEMA, 'state': {**good, 'total_cost_usd': -1}})),
+                           ('digest not sha256', json.dumps({'schema': feedback_state.STATE_SCHEMA, 'state': {**good, 'seen_digests': ['abc']}}))):
             with self.subTest(name):
                 record = state_record()
                 record.write_text(text, encoding='utf-8')
@@ -154,7 +161,7 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
                                     record=record)
         self.assertEqual(res1.report['feedback']['state_record'], {'read': 'absent', 'written': True, 'reason': None})
         written = json.loads(record.read_text(encoding='utf-8'))
-        self.assertEqual(written, {'schema': feedback.STATE_SCHEMA, 'state': res1.report['feedback']['state']})
+        self.assertEqual(written, {'schema': feedback_state.STATE_SCHEMA, 'state': res1.report['feedback']['state']})
         res2, _ = run_with_feedback('/rest/v1/documents/archive', fb_policy={**POLICY, 'max_new_declarations': 20},
                                     record=record)
         fb2 = res2.report['feedback']
@@ -194,8 +201,8 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
                 obs, {**POLICY, 'max_new_declarations': cap},
                 target=feedback.Target(commit='abc', target_digest='sha256:' + 'a' * 64,
                                        scope={'endpoints': ['/rest/v1/documents'], 'resources': ['documents']}),
-                env_failed=False, run_cost_usd=0.0, run_duration_seconds=1.0, items=items,
-                **({} if room is None else {'room': room}))
+                outcome=feedback.RunOutcome(env_failed=False, cost_usd=0.0, duration_seconds=1.0),
+                listing=feedback.Listing(items=items, **({} if room is None else {'room': room})))
 
     def test_the_per_group_limit_is_not_the_round_cap_and_does_not_hold_the_observation_back(self):
         # 10 made, the group lists 8 (TK-RUN-008) as a group from the model does; the round's cap of 20 is not hit
@@ -223,7 +230,8 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
         rec, groups = feedback.evaluate(
             obs, POLICY, target=feedback.Target(commit='abc', target_digest='sha256:' + 'a' * 64,
                                   scope={'endpoints': ['/rest/v1/documents'], 'resources': ['documents']}),
-            env_failed=False, run_cost_usd=0.0, run_duration_seconds=1.0, items={})
+            outcome=feedback.RunOutcome(env_failed=False, cost_usd=0.0, duration_seconds=1.0),
+            listing=feedback.Listing(items={}))
         self.assertEqual([(g['result'], g['declarations']) for g in groups], [('unsupported', [])])
         self.assertEqual((rec['stopped'], rec['proposed_declarations'], len(rec['state']['seen_digests'])), (False, 0, 1))
 
@@ -347,7 +355,7 @@ class BoundedFeedbackAcceptanceScenarios(unittest.TestCase):
         rec_env, groups = feedback.evaluate(
             obs, POLICY, target=feedback.Target(commit='abc', target_digest='sha256:' + 'a' * 64,
                                   scope={'endpoints': ['/rest/v1/documents'], 'resources': ['documents']}),
-            env_failed=True, run_cost_usd=0.0, run_duration_seconds=1.0,
+            outcome=feedback.RunOutcome(env_failed=True, cost_usd=0.0, duration_seconds=1.0),
         )
         self.assertTrue(rec_env['stopped'])
         self.assertEqual(rec_env['stop_reason'], 'environment_failed')

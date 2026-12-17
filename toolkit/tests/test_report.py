@@ -2399,6 +2399,12 @@ class TheFeedbackRecord(unittest.TestCase):
                             for p in self.problems(lambda fb: fb.update(stopped=False))))
         self.assertEqual(self.problems(lambda fb: fb.update(stopped=False, stop_reason=None, stop_detail=None)), [])
 
+    def test_the_ways_a_record_is_read_are_one_list(self):
+        from toolkit import feedback_state
+        schema = report.SCHEMA['properties']['feedback']['properties']['state_record']['properties']['read']['enum']
+        self.assertEqual(tuple(schema), feedback_state.READ_STATES)
+        self.assertEqual(tuple(report.FEEDBACK_STATE_READ_LABELS), feedback_state.READ_STATES)
+
     def test_what_the_run_did_with_the_state_record_is_consistent(self):
         unavailable = {'stop_reason': 'feedback_state_unavailable', 'enabled': False, 'round': 0}
         for read in ('unreadable', 'not_given'):

@@ -3,15 +3,15 @@
 Interface:
   validate_policy(limits) -> [problem]
   manifest_problems(manifest) -> [problem]   a ScanManifest carries no feedback state: the control zone keeps it
-  state_problems(state) -> [problem]         what makes a round's state unusable
-  StateRecord(path, source_root)             the control zone's feedback state record: .read() -> (prior, how),
-                                             .write(state) -> why it was not written, or None
+  (the control zone's feedback state record, Earlier and READ_STATES are in toolkit.feedback_state)
+  RunOutcome(env_failed, cost_usd, duration_seconds)   what this run came to and used
+  Listing(items, declaration_map, declared, room)      what the declarations of a round are listed from
   normalize_route(subject) -> normalized route string
   observation_digest(commit, target_digest, kind, normalized_subject) -> sha256 digest
   scope_digest(scope) -> sha256 digest
   Target(commit, target_digest, scope)  what a round is of: its scope_digest, changed_since(prior), digest_of(...)
-  evaluate(observations, policy, *, target, env_failed, run_cost_usd, run_duration_seconds, prior=None,
-           prior_unavailable=None, items=None, declaration_map=None, declared=(), room=PER_RUN) -> (record, groups)
+  evaluate(observations, policy, *, target, outcome, earlier=Earlier(ABSENT), listing=Listing())
+           -> (record, groups)
 
 In-scope dynamic observations follow the exact same controlled path as model candidates: they only propose
 candidate test declarations for human confirmation and a later run, never triggering execution in the current
@@ -23,10 +23,10 @@ import re
 from dataclasses import dataclass
 
 from toolkit import candidate_declarations, control, threats
+from toolkit.feedback_state import ABSENT, Earlier, is_nonneg_number
 
 RULE = threats.FEEDBACK_RULE
 POLICY_KEYS = ('max_rounds', 'max_new_declarations', 'max_total_cost_usd', 'max_total_duration_seconds')
-PRIOR_KEYS = ('round', 'commit', 'target_digest', 'scope_digest', 'total_cost_usd', 'total_duration_seconds', 'seen_digests')
 STOP_REASONS = (
     'feedback_state_unavailable',
     'environment_failed',
@@ -40,17 +40,12 @@ STOP_REASONS = (
 
 _UUID_SEG = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', re.I)
 _INT_SEG = re.compile(r'^\d+$')
-_HEX_SEG = re.compile(r'^[0-9a-f]{8,}$', re.I)
+_HEX_SEG = re.compile(r'^(?=.*\d)[0-9a-f]{8,}$', re.I)  # a digit in it: 'cafebabe' is a word, not an id
 _OPAQUE_ID_SEG = re.compile(r'^(?=.*\d)[A-Za-z0-9_-]{16,}$')
-_SHA256 = re.compile(r'^sha256:[0-9a-f]{64}$')
 
 
 def _pos_int(v):
     return isinstance(v, int) and not isinstance(v, bool) and v >= 1
-
-
-def _nonneg_num(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
 
 
 def _pos_num(v):
@@ -71,7 +66,7 @@ def validate_policy(limits):
     checks = {
         'max_rounds': (_pos_int, 'a positive integer'),
         'max_new_declarations': (_pos_int, 'a positive integer'),
-        'max_total_cost_usd': (_nonneg_num, 'a number >= 0'),
+        'max_total_cost_usd': (is_nonneg_number, 'a number >= 0'),
         'max_total_duration_seconds': (_pos_num, 'a number > 0'),
     }
     for name, (ok, expected) in checks.items():
@@ -91,67 +86,24 @@ def manifest_problems(manifest):
     return []
 
 
-def state_problems(st):
-    """Why the state of a round cannot be carried on from (TK-RUN-011); [] when it can."""
-    if not isinstance(st, dict):
-        return ['the feedback state must be an object']
-    problems = []
-    extra = sorted(set(st) - set(PRIOR_KEYS))
-    if extra:
-        problems.append(f'the feedback state has unknown fields {extra}')
-    missing = [k for k in PRIOR_KEYS if k not in st]
-    if missing:
-        problems.append(f'the feedback state is missing {missing}')
-        return problems
-    if not (isinstance(st['round'], int) and not isinstance(st['round'], bool) and st['round'] >= 0):
-        problems.append('the feedback state round must be an integer >= 0')
-    if not _nonneg_num(st['total_cost_usd']):
-        problems.append('the feedback state total_cost_usd must be a number >= 0')
-    if not _nonneg_num(st['total_duration_seconds']):
-        problems.append('the feedback state total_duration_seconds must be a number >= 0')
-    if not isinstance(st['seen_digests'], list) or not all(isinstance(d, str) and _SHA256.fullmatch(d) for d in st['seen_digests']):
-        problems.append('the feedback state seen_digests must be a list of sha256 digests')
-    return problems
+@dataclass(frozen=True)
+class RunOutcome:
+    """What this run came to and used, for the round (TK-RUN-011): whether its environment failed, and its cost and
+    time."""
+    env_failed: bool
+    cost_usd: float
+    duration_seconds: float
 
 
-STATE_SCHEMA = 'feedback-state-v1'
-STATE_WHAT = 'feedback state record'
-
-
-class StateRecord:
-    """The feedback state record of the control zone (〈定義：有界回饋流程〉 跨輪狀態, TK-RUN-011): the state the last
-    round left, read before a round and written after it, so that rounds, cost, time and the observations seen add
-    up across runs without anybody carrying them over. Like every record of the control zone it is never inside the
-    source under test. A file that does not exist is no earlier round; one that cannot be read is no state to go on
-    from, and is not written over: it may be someone's other record."""
-
-    def __init__(self, path, source_root):
-        self.path, self.source_root = path, source_root
-
-    def read(self):
-        """(the state of the last round or None, how it was read): 'read', 'absent' (no earlier round), or the
-        reason it could not be read."""
-        try:
-            path = control.outside_source(self.path, self.source_root, STATE_WHAT)
-            if not path.exists():
-                return None, 'absent'
-            doc = control.current(path, self.source_root, STATE_WHAT)
-        except control.RecordUnusable as e:
-            return None, str(e)
-        if not isinstance(doc, dict) or doc.get('schema') != STATE_SCHEMA or set(doc) != {'schema', 'state'}:
-            return None, f'{self.path} is not a {STATE_WHAT} ({STATE_SCHEMA})'
-        problems = state_problems(doc['state'])
-        if problems:
-            return None, f'{self.path}: ' + '; '.join(problems)
-        return doc['state'], 'read'
-
-    def write(self, state):
-        """Write the state of this round; why it was not written, or None."""
-        try:
-            control.write(self.path, {'schema': STATE_SCHEMA, 'state': state}, self.source_root, STATE_WHAT)
-        except (control.RecordUnusable, OSError) as e:
-            return f'{self.path} cannot be written: {e}'
-        return None
+@dataclass(frozen=True)
+class Listing:
+    """What the declarations of a round are listed from (candidate_declarations.declarations_for): the
+    confirmation items by id, the recipe's test data map, the declarations the ScanManifest has, and how many
+    more the candidate declarations file can take (PER_RUN less what the model's groups listed)."""
+    items: dict = None
+    declaration_map: dict | None = None
+    declared: tuple = ()
+    room: int = candidate_declarations.PER_RUN
 
 
 def normalize_route(subject):
@@ -266,15 +218,15 @@ def _observation_group(group_id, obs, norm, requirement_id, resource, result, re
     }
 
 
-def evaluate(observations, policy, *, target, env_failed, run_cost_usd, run_duration_seconds,
-             prior=None, prior_unavailable=None, items=None, declaration_map=None, declared=(),
-             room=candidate_declarations.PER_RUN):
+def evaluate(observations, policy, *, target, outcome, earlier=Earlier(ABSENT), listing=Listing()):
     """Evaluate bounded feedback for a run's observations (TK-RUN-010, TK-RUN-011).
     Returns (feedback_record, proposed_groups). None of the proposed declarations is executed in this run.
-    prior is the state the last round left (None for the first round); prior_unavailable says why there is no state
-    to go on from, when there is none: a round that cannot know what came before it proposes nothing, or the limits
-    across rounds would not hold. room is how many declarations the candidate declarations file can still take
-    (PER_RUN less what the model's groups listed)."""
+    target is what the round is of (Target), outcome what this run came to (RunOutcome), earlier what the round
+    knows of the rounds before it (Earlier: a round with no state to go on from proposes nothing, or the limits
+    across rounds would not hold), listing what its declarations are listed from (Listing)."""
+    prior, prior_unavailable = earlier.state, earlier.unavailable
+    env_failed, run_cost_usd, run_duration_seconds = outcome.env_failed, outcome.cost_usd, outcome.duration_seconds
+    items, declaration_map, declared, room = listing.items, listing.declaration_map, listing.declared, listing.room
     prior_round = prior['round'] if isinstance(prior, dict) else 0
     current_round = prior_round + 1
     prior_cost = float(prior['total_cost_usd']) if isinstance(prior, dict) else 0.0

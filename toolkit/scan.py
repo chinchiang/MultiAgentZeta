@@ -16,7 +16,7 @@ from pathlib import Path
 
 import toolkit
 from toolkit import (budget, candidate_declarations, capability_record, coverage, e1, environment, extract, feedback,
-                     inventory, item_rule, model_review, observer, report, review, threats)
+                     feedback_state, inventory, item_rule, model_review, observer, report, review, threats)
 from toolkit.scan_common import (
     ABORT_LIMITS,
     ABORT_NOT_COVERED,
@@ -737,6 +737,12 @@ def _proposals_file(groups, records, created_at):
         'commit': records.commit, 'created_at': created_at})
 
 
+def _review_cost_usd(doc):
+    """What the model review of the report cost, settled and uncertain together (TK-BUD-001); 0 without one."""
+    ledger = ((doc.get('model_review') or {}).get('governance') or {}).get('cost_ledger') or {}
+    return float(ledger.get('spent_usd') or 0.0) + float(ledger.get('uncertain_usd') or 0.0)
+
+
 def _bounded_feedback(state, doc, cleanup, proposed):
     """〈定義：有界回饋流程〉 (TK-RUN-011, #196): the feedback record of the run, in doc['feedback'], when limits.feedback
     is set and usable (an unusable one blocked the run at preflight: there is no round to evaluate). The state the
@@ -749,34 +755,33 @@ def _bounded_feedback(state, doc, cleanup, proposed):
     if policy is None or feedback.validate_policy(limits) or feedback.manifest_problems(manifest):
         return proposed
     blocked = doc['status'] == 'blocked'  # it ran no round: the record is neither read nor written
-    store, prior, read = None, None, 'not_given'
-    if state.feedback_state is not None and not blocked:
+    store = None
+    if blocked:
+        earlier = feedback_state.Earlier(feedback_state.NOT_READ)
+    elif state.feedback_state is None:
+        earlier = feedback_state.Earlier(feedback_state.NOT_GIVEN)
+    else:
         target_cfg = manifest.get('target') if isinstance(manifest.get('target'), dict) else {}
-        store = feedback.StateRecord(state.feedback_state, target_cfg.get('project'))
-        prior, read = store.read()
-    unavailable = (None if blocked or read in ('read', 'absent') else
-                   'no feedback state record was named: the limits across rounds cannot hold' if read == 'not_given'
-                   else f'the feedback state record cannot be read: {read}')
-    ledger = ((doc.get('model_review') or {}).get('governance') or {}).get('cost_ledger') or {}
+        store = feedback_state.StateRecord(state.feedback_state, target_cfg.get('project'))
+        earlier = store.read()
     target = feedback.Target(commit=records.commit, target_digest=doc['manifest'].get('source_digest'),
                              scope=manifest.get('scope') if isinstance(manifest.get('scope'), dict) else {})
-    record, groups = feedback.evaluate(
-        doc['observations'], policy, target=target,
+    outcome = feedback.RunOutcome(
         env_failed=doc['status'] in ('blocked', 'failed') or bool(cleanup and cleanup.get('environment') != 'destroyed'),
-        run_cost_usd=float(ledger.get('spent_usd') or 0.0) + float(ledger.get('uncertain_usd') or 0.0),
-        run_duration_seconds=doc['limits']['elapsed_seconds'],
-        prior=prior, prior_unavailable=unavailable,
+        cost_usd=_review_cost_usd(doc), duration_seconds=doc['limits']['elapsed_seconds'])
+    listing = feedback.Listing(
         items=getattr(state.listed, 'items', None) or {}, declaration_map=state.declaration_map,
         declared=_planned_tests(manifest),
         room=candidate_declarations.PER_RUN - sum(len(g['declarations']) for g in (proposed or {}).get('groups', [])))
+    record, groups = feedback.evaluate(doc['observations'], policy, target=target, outcome=outcome, earlier=earlier,
+                                       listing=listing)
     # what this run did with the record: a state that could not be read is never written over, and a blocked run
     # ran no round to count
     not_written = ('the run was blocked: it ran no round' if blocked else
                    'no feedback state record was named' if store is None else
-                   'it could not be read, and is not written over' if unavailable else
+                   'it could not be read, and is not written over' if earlier.how == feedback_state.UNREADABLE else
                    store.write(record['state']))
-    record['state_record'] = {'read': 'not_read' if blocked else read if read in ('read', 'absent', 'not_given') else 'unreadable',
-                              'written': not_written is None, 'reason': not_written}
+    record['state_record'] = {'read': earlier.how, 'written': not_written is None, 'reason': not_written}
     doc['feedback'] = record
     if not groups:
         return proposed

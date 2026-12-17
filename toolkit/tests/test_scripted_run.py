@@ -10,7 +10,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from toolkit import environment, report, scan
+from toolkit import environment, report, scan, transport
 from toolkit.tests import scripted
 from toolkit.tests.test_e1 import SAMPLES, failing_copy
 from toolkit.tests.test_scan import AUTHORIZATION, authorized, manifest
@@ -1301,7 +1301,7 @@ class DisclosureInNonTargetRowsAndNonArrayBodies(unittest.TestCase):
 
 class AResponseNestedTooDeeplyIsAnErrorOnEveryStack(unittest.TestCase):
     """〈定義：測試結果〉 執行錯誤 (TK-RUN-001, TK-DYN-001): a response JSON nested deeper than
-    environment.MAX_JSON_DEPTH is unreadable whatever this Python's parser manages on the stack it runs on.
+    transport.MAX_JSON_DEPTH is unreadable whatever this Python's parser manages on the stack it runs on.
     Python 3.14 bounds its JSON parser by the C stack, so with a large stack it reads 100000 levels."""
 
     def judged(self, payload, stack_mb=None):
@@ -1333,7 +1333,7 @@ class AResponseNestedTooDeeplyIsAnErrorOnEveryStack(unittest.TestCase):
                 self.assertIn('nesting limit', rec['error'])
 
     def test_the_limit_is_a_number_of_levels_not_the_parser(self):
-        limit = environment.MAX_JSON_DEPTH
+        limit = transport.MAX_JSON_DEPTH
         at = (b'[' * (limit - 1)) + b'{"body":"MARK-A-ALICE-PRIVATE"}' + (b']' * (limit - 1))
         past = b'[' + at + b']'
         self.assertEqual(self.judged(at)['result'], 'failed')  # read, and the marker in it is a disclosure

@@ -1,0 +1,110 @@
+"""The feedback state record of the control zone (〈定義：有界回饋流程〉 跨輪狀態, TK-RUN-011).
+
+Interface:
+  state_problems(state) -> [problem]         what makes the state a round left unusable to go on from
+  StateRecord(path, source_root)             the record: .read() -> Earlier, .write(state) -> why not written, or None
+  Earlier(how, state, why)                   what a round knows of the rounds before it; how is one of READ_STATES
+  READ_STATES, WITHOUT_STATE                 the ways a run reads the record (the report's feedback.state_record.read)
+
+Apart from toolkit.feedback, which evaluates a round, so that the report can name these without the rules that
+list declarations.
+"""
+import math
+import re
+from dataclasses import dataclass
+
+from toolkit import control
+
+PRIOR_KEYS = ('round', 'commit', 'target_digest', 'scope_digest', 'total_cost_usd', 'total_duration_seconds', 'seen_digests')
+_SHA256 = re.compile(r'^sha256:[0-9a-f]{64}$')
+
+
+def is_nonneg_number(v):
+    """A finite number >= 0 that is not a bool."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+
+
+def state_problems(st):
+    """Why the state of a round cannot be carried on from (TK-RUN-011); [] when it can."""
+    if not isinstance(st, dict):
+        return ['the feedback state must be an object']
+    problems = []
+    extra = sorted(set(st) - set(PRIOR_KEYS))
+    if extra:
+        problems.append(f'the feedback state has unknown fields {extra}')
+    missing = [k for k in PRIOR_KEYS if k not in st]
+    if missing:
+        problems.append(f'the feedback state is missing {missing}')
+        return problems
+    if not (isinstance(st['round'], int) and not isinstance(st['round'], bool) and st['round'] >= 0):
+        problems.append('the feedback state round must be an integer >= 0')
+    if not is_nonneg_number(st['total_cost_usd']):
+        problems.append('the feedback state total_cost_usd must be a number >= 0')
+    if not is_nonneg_number(st['total_duration_seconds']):
+        problems.append('the feedback state total_duration_seconds must be a number >= 0')
+    if not isinstance(st['seen_digests'], list) or not all(isinstance(d, str) and _SHA256.fullmatch(d) for d in st['seen_digests']):
+        problems.append('the feedback state seen_digests must be a list of sha256 digests')
+    return problems
+
+
+STATE_SCHEMA = 'feedback-state-v1'
+STATE_WHAT = 'feedback state record'
+# What a run did when it went to read the record (the report's feedback.state_record.read).
+READ, ABSENT, UNREADABLE, NOT_GIVEN, NOT_READ = 'read', 'absent', 'unreadable', 'not_given', 'not_read'
+READ_STATES = (READ, ABSENT, UNREADABLE, NOT_GIVEN, NOT_READ)
+WITHOUT_STATE = (UNREADABLE, NOT_GIVEN)  # a round with no state to go on from: it proposes nothing
+
+
+@dataclass(frozen=True)
+class Earlier:
+    """What a round knows of the rounds before it: how the record was read (READ_STATES), the state the last round
+    left when it was READ, and why it could not be read when it is UNREADABLE. ABSENT is a first round; NOT_READ, a
+    blocked run that ran no round."""
+    how: str
+    state: dict | None = None
+    why: str | None = None
+
+    @property
+    def unavailable(self):
+        """Why the round has no state to go on from, or None when it has one (or needs none)."""
+        if self.how == NOT_GIVEN:
+            return 'no feedback state record was named: the limits across rounds cannot hold'
+        if self.how == UNREADABLE:
+            return f'the feedback state record cannot be read: {self.why}'
+        return None
+
+
+class StateRecord:
+    """The feedback state record of the control zone (〈定義：有界回饋流程〉 跨輪狀態, TK-RUN-011): the state the last
+    round left, read before a round and written after it, so that rounds, cost, time and the observations seen add
+    up across runs without anybody carrying them over. Like every record of the control zone it is never inside the
+    source under test. A file that does not exist is no earlier round; one that cannot be read is no state to go on
+    from, and is not written over: it may be someone's other record."""
+
+    def __init__(self, path, source_root):
+        self.path, self.source_root = path, source_root
+
+    def read(self):
+        """What the record says of the rounds before this one, as an Earlier: READ with the state the last round
+        left, ABSENT when the file does not exist (a first round), or UNREADABLE with why."""
+        try:
+            path = control.outside_source(self.path, self.source_root, STATE_WHAT)
+            if not path.exists():
+                return Earlier(ABSENT)
+            doc = control.current(path, self.source_root, STATE_WHAT)
+        except control.RecordUnusable as e:
+            return Earlier(UNREADABLE, why=str(e))
+        if not isinstance(doc, dict) or doc.get('schema') != STATE_SCHEMA or set(doc) != {'schema', 'state'}:
+            return Earlier(UNREADABLE, why=f'{self.path} is not a {STATE_WHAT} ({STATE_SCHEMA})')
+        problems = state_problems(doc['state'])
+        if problems:
+            return Earlier(UNREADABLE, why=f'{self.path}: ' + '; '.join(problems))
+        return Earlier(READ, state=doc['state'])
+
+    def write(self, state):
+        """Write the state of this round; why it was not written, or None."""
+        try:
+            control.write(self.path, {'schema': STATE_SCHEMA, 'state': state}, self.source_root, STATE_WHAT)
+        except (control.RecordUnusable, OSError) as e:
+            return f'{self.path} cannot be written: {e}'
+        return None
