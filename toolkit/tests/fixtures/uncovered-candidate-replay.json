@@ -1,0 +1,128 @@
+{
+  "database:public.tenants": {
+    "items": [
+      {
+        "item_id": "CL-AUTHZ-OBJ-001",
+        "state": "checked_none"
+      },
+      {
+        "item_id": "CL-AUTHZ-OBJ-002",
+        "state": "checked_none"
+      },
+      {
+        "item_id": "CL-AUTHZ-OBJ-003",
+        "state": "checked_none"
+      },
+      {
+        "item_id": "CL-AUTHZ-OBJ-004",
+        "state": "checked_none"
+      }
+    ],
+    "candidates": []
+  },
+  "database:public.memberships": {
+    "items": [
+      {
+        "item_id": "CL-AUTHZ-OBJ-001",
+        "state": "checked_none"
+      },
+      {
+        "item_id": "CL-AUTHZ-OBJ-002",
+        "state": "checked_none"
+      },
+      {
+        "item_id": "CL-AUTHZ-OBJ-003",
+        "state": "checked_none"
+      },
+      {
+        "item_id": "CL-AUTHZ-OBJ-004",
+        "state": "checked_none"
+      }
+    ],
+    "candidates": []
+  },
+  "database:public.documents": {
+    "items": [
+      {
+        "item_id": "CL-AUTHZ-OBJ-001",
+        "state": "checked_none"
+      },
+      {
+        "item_id": "CL-AUTHZ-OBJ-002",
+        "state": "checked_none"
+      },
+      {
+        "item_id": "CL-AUTHZ-OBJ-003",
+        "state": "checked_none"
+      },
+      {
+        "item_id": "CL-AUTHZ-OBJ-004",
+        "state": "checked_none"
+      }
+    ],
+    "candidates": [
+      {
+        "checklist_item": "CL-AUTHZ-OBJ-001",
+        "root_cause": "object-ownership-not-enforced",
+        "object_ref": "public.documents",
+        "location": {
+          "file": "supabase/migrations/20261031000002_document_policies.sql",
+          "lines": [
+            20,
+            22
+          ],
+          "symbol": "tenant members delete documents"
+        },
+        "requirement_id": "S2-OWNER-ONLY@documents",
+        "preconditions": [
+          "authenticated",
+          "same_tenant_member"
+        ],
+        "suggested_template": "cross-user-read-v1",
+        "claim": "The delete policy on public.documents checks tenant membership only and omits owner_id = auth.uid()."
+      }
+    ]
+  },
+  "database:public.document_shares": {
+    "items": [
+      {
+        "item_id": "CL-AUTHZ-OBJ-001",
+        "state": "checked_none"
+      },
+      {
+        "item_id": "CL-AUTHZ-OBJ-002",
+        "state": "checked_none"
+      },
+      {
+        "item_id": "CL-AUTHZ-OBJ-003",
+        "state": "checked_none"
+      },
+      {
+        "item_id": "CL-AUTHZ-OBJ-004",
+        "state": "checked_none"
+      }
+    ],
+    "candidates": []
+  },
+  "database:public.announcements": {
+    "items": [
+      {
+        "item_id": "CL-AUTHZ-OBJ-001",
+        "state": "checked_none"
+      },
+      {
+        "item_id": "CL-AUTHZ-OBJ-002",
+        "state": "checked_none"
+      },
+      {
+        "item_id": "CL-AUTHZ-OBJ-003",
+        "state": "checked_none"
+      },
+      {
+        "item_id": "CL-AUTHZ-OBJ-004",
+        "state": "checked_none"
+      }
+    ],
+    "candidates": []
+  }
+}

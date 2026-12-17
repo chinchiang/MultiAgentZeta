@@ -15,8 +15,8 @@ import time
 from pathlib import Path
 
 import toolkit
-from toolkit import (budget, candidate_declarations, capability_record, coverage, e1, environment, extract, inventory,
-                     item_rule, model_review, observer, report, review, threats)
+from toolkit import (budget, candidate_declarations, capability_record, coverage, e1, environment, extract, feedback,
+                     inventory, item_rule, model_review, observer, report, review, threats)
 from toolkit.scan_common import (
     ABORT_LIMITS,
     ABORT_NOT_COVERED,
@@ -831,6 +831,35 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
             doc['status'] = 'partial'
             doc['status_reason'] = (f'{len(blocked)} of {len(doc["model_review"]["tasks"])} review tasks got no usable '
                                     f'answer from the model ({", ".join(blocked)}); that is not "nothing found"')
+    # 〈定義：有界回饋流程〉 (TK-RUN-011, #196): bounded feedback for in-scope observations only when limits.feedback is set
+    limits_cfg = manifest.get('limits') if isinstance(manifest.get('limits'), dict) else {}
+    fb_policy = limits_cfg.get('feedback')
+    fb_prior = manifest.get('feedback_state')
+    if fb_policy is not None or fb_prior is not None:
+        ledger_info = ((doc.get('model_review') or {}).get('governance') or {}).get('cost_ledger') or {}
+        run_cost = float(ledger_info.get('spent_usd') or 0.0) + float(ledger_info.get('uncertain_usd') or 0.0)
+        env_failed = doc['status'] in ('blocked', 'failed') or bool(cleanup and cleanup.get('environment') != 'destroyed')
+        fb_record, fb_groups = feedback.evaluate(
+            doc['observations'], fb_policy,
+            commit=records.commit,
+            target_digest=manifest_ref.get('source_digest'),
+            scope=manifest.get('scope') if isinstance(manifest.get('scope'), dict) else {},
+            env_failed=env_failed,
+            run_cost_usd=run_cost,
+            run_duration_seconds=doc['limits']['elapsed_seconds'],
+            prior=fb_prior,
+            items=listed.items,
+            the_map=state.declaration_map,
+            declared=_planned_tests(manifest),
+        )
+        doc['feedback'] = fb_record
+        if fb_groups:
+            all_groups = (list(proposed['groups']) if proposed else []) + fb_groups
+            proposed = candidate_declarations.document(all_groups, {
+                'id': f'candidate-declarations-{records.run_id}', 'run_id': records.run_id, 'source_id': SOURCE_ID,
+                'commit': records.commit, 'created_at': doc['created_at']})
+            if doc.get('model_review'):
+                doc['model_review']['candidate_declarations'] = candidate_declarations.summary(proposed)
     doc['threat_summary'] = threats.summary(doc['threats'])
     for stage in doc['stages']:  # 威脅與測試規劃: done whenever the list and the declarations could be read
         if stage['stage'] == 'threat_planning':

@@ -8,8 +8,8 @@ import os
 import re
 from pathlib import Path
 
-from toolkit import (authorization, confirmation, control, coverage, declaration_decisions, e1, environment, item_rule,
-                     policy, report, review, rust_bridge, secrets_scan)
+from toolkit import (authorization, confirmation, control, coverage, declaration_decisions, e1, environment, feedback,
+                     item_rule, policy, report, review, rust_bridge, secrets_scan)
 from toolkit.scan_common import (
     IDENTITY_KIND_GAPS,
     _Granted,
@@ -438,6 +438,8 @@ def _input_problems(manifest):
                 problems.append(f'limits.{name} (執行限制) is missing: no unlimited default is used')
             elif not ok(limits[name]):
                 problems.append(f'limits.{name} must be {expected}, got {limits[name]!r}')
+        problems += feedback.validate_policy(limits)
+    problems += feedback.validate_prior(manifest)
     tests = manifest.get('tests')
     if not isinstance(tests, list):
         problems.append('tests must be a list of test objects')

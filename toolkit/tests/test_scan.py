@@ -121,7 +121,7 @@ def reviewed_list(source, accepted=ACCEPTED, s1=(S1_PUBLIC,), resources=None, ex
 
 
 SAMPLE_IDS = [f'object-authz/{v}' for v in ('vulnerable', 'patched', 'legit', 'lax-update-policy', 'leaky-denial',
-                                             'side-effect-on-denial')]
+                                             'side-effect-on-denial', 'uncovered-candidate')]
 # 〈定義：測試授權紀錄〉 of these tests: every sample version in E1 and every operation of the test templates,
 # DELETE on documents through an extra approval, so the delete cases of the E1 runs run under one.
 DELETE_APPROVAL = {'approval_id': 'APR-DELETE', 'operations': [{'resource': 'documents', 'methods': ['DELETE']}],
