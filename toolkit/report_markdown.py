@@ -10,6 +10,7 @@ from toolkit.report import (
     validate,
     RUN_LABELS,
     RESULT_LABELS,
+    FEEDBACK_ENABLED_LABELS,
     FEEDBACK_STOP_LABELS,
     FINDING_LABELS,
     COMPLETED_NOTE,
@@ -226,7 +227,7 @@ def _feedback_lines(fb):
     lines = []
     if isinstance(fb, dict):
         lines += ['', '### 有界回饋（TK-RUN-011）', '']
-        lines.append(f'- **狀態**：{"已啟用" if fb["enabled"] else "未啟用"}，第 {fb["round"]} 回合，'
+        lines.append(f'- **狀態**：{FEEDBACK_ENABLED_LABELS[fb["enabled"]]}，第 {fb["round"]} 回合，'
                      f'累計費用 ${fb["cumulative_cost_usd"]:.4f}、累計時間 {fb["cumulative_duration_seconds"]:.2f} 秒')
         lines.append(f'- **觀測摘要**：新增範圍內 {fb["in_scope_new"]} 筆、重複略過 {fb["duplicates_skipped"]} 筆、'
                      f'範圍外保留 {fb["out_of_scope_held"]} 筆；提出候選宣告 {fb["proposed_declarations"]} 筆'

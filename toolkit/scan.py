@@ -835,7 +835,9 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
     limits_cfg = manifest.get('limits') if isinstance(manifest.get('limits'), dict) else {}
     fb_policy = limits_cfg.get('feedback')
     fb_prior = manifest.get('feedback_state')
-    if fb_policy is not None or fb_prior is not None:
+    # an unusable limits.feedback or feedback_state blocked the run at preflight: there is no round to evaluate
+    usable = not feedback.validate_policy(limits_cfg) and not feedback.validate_prior(manifest)
+    if usable and (fb_policy is not None or fb_prior is not None):
         ledger_info = ((doc.get('model_review') or {}).get('governance') or {}).get('cost_ledger') or {}
         run_cost = float(ledger_info.get('spent_usd') or 0.0) + float(ledger_info.get('uncertain_usd') or 0.0)
         env_failed = doc['status'] in ('blocked', 'failed') or bool(cleanup and cleanup.get('environment') != 'destroyed')

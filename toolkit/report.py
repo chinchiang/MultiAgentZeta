@@ -1135,6 +1135,7 @@ OBSERVATION_KIND_LABELS = {'route': '路由', 'data_flow': '資料流', 'precond
 OBSERVATION_SCOPE_LABELS = {'in_scope': '在核准範圍內', 'out_of_scope': '不在核准範圍內'}
 OBSERVATION_DISPOSITION_LABELS = {'unverified': '未驗證', 'held': '保留證據並阻擋擴張'}
 OBSERVATION_CHANNEL_LABELS = {'actor': '行為者', 'observer': '觀測者'}
+FEEDBACK_ENABLED_LABELS = {True: '已啟用', False: '未啟用'}  # 〈定義：有界回饋流程〉 limits.feedback set or not
 FEEDBACK_STOP_LABELS = {
     'feedback_limits_not_set': '未設定回饋上限，不產生觀測候選宣告',
     'environment_failed': '環境失效或受阻',
@@ -1143,7 +1144,7 @@ FEEDBACK_STOP_LABELS = {
     'max_total_cost_exceeded': '超過回饋累計費用上限',
     'max_total_duration_exceeded': '超過回饋累計時間上限',
     'no_new_information': '無新增有效範圍內觀測',
-    'max_new_declarations_reached': '已達單輪新增候選宣告上限',
+    'max_new_declarations_reached': '超過單輪新增候選宣告上限，截掉的留待下一輪',
 }
 REVIEW_OUTCOME_LABELS = {'answered': '已回答', 'refusal': '拒答', 'empty': '空回應', 'truncated': '截斷',
                          'rate_limited': '限流', 'timeout': '逾時', 'unavailable': '端點不可用', 'format_error': '格式錯誤',

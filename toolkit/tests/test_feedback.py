@@ -75,6 +75,33 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
                 rep = scan.run(m, prepare=prepare).report
                 self.assertEqual(rep['status'], 'blocked')
                 self.assertIn('limits.feedback', rep['status_reason'])
+                self.assertNotIn('feedback', rep)  # no round to evaluate
+
+    def test_malformed_feedback_state_blocks_preflight(self):
+        good = {'round': 1, 'commit': 'abc', 'target_digest': None, 'scope_digest': 'sha256:' + 'a' * 64,
+                'total_cost_usd': 0.0, 'total_duration_seconds': 1.0, 'seen_digests': []}
+        for name, bad in (('not an object', 'round 1'), ('missing field', {k: v for k, v in good.items() if k != 'round'}),
+                          ('extra field', {**good, 'extra': 1}), ('negative round', {**good, 'round': -1}),
+                          ('negative cost', {**good, 'total_cost_usd': -1}),
+                          ('digest not sha256', {**good, 'seen_digests': ['abc']})):
+            with self.subTest(name):
+                m = one_case('READ-other-tenant')
+                m['limits']['feedback'] = dict(POLICY)
+                m['feedback_state'] = bad
+                prepare, _ = scripted.prepare_with(scripted.World(attempt=(403, None)))
+                rep = scan.run(m, prepare=prepare).report
+                self.assertEqual(rep['status'], 'blocked')
+                self.assertIn('feedback_state', rep['status_reason'])
+                self.assertNotIn('feedback', rep)
+
+    def test_an_observation_with_no_confirmation_item_is_an_unsupported_group_and_is_seen(self):
+        obs = [{'id': 'obs-1', 'kind': 'route', 'subject': '/rest/v1/documents/export', 'scope': 'in_scope'}]
+        rec, groups = feedback.evaluate(
+            obs, POLICY, commit='abc', target_digest='sha256:' + 'a' * 64,
+            scope={'endpoints': ['/rest/v1/documents'], 'resources': ['documents']},
+            env_failed=False, run_cost_usd=0.0, run_duration_seconds=1.0, items={})
+        self.assertEqual([(g['result'], g['declarations']) for g in groups], [('unsupported', [])])
+        self.assertEqual((rec['stopped'], rec['proposed_declarations'], len(rec['state']['seen_digests'])), (False, 0, 1))
 
 
 class BoundedFeedbackAcceptanceScenarios(unittest.TestCase):
@@ -135,6 +162,21 @@ class BoundedFeedbackAcceptanceScenarios(unittest.TestCase):
         self.assertEqual(fb['stop_reason'], 'max_new_declarations_reached')
         self.assertEqual(fb['proposed_declarations'], 1)
         self.assertGreater(fb['truncated'], 0)
+
+    def test_using_the_cap_up_exactly_does_not_stop(self):
+        res, _ = run_with_feedback('/rest/v1/documents/export', fb_policy={**POLICY, 'max_new_declarations': 15})
+        self.assertEqual(report.validate(res.report), [])
+        fb = res.report['feedback']
+        self.assertEqual((fb['proposed_declarations'], fb['truncated'], fb['stopped'], fb['stop_reason']), (15, 0, False, None))
+        self.assertEqual(len(fb['state']['seen_digests']), 1)
+
+    def test_groups_after_the_cap_is_used_up_are_not_listed(self):
+        res, _ = run_with_feedback('/rest/v1/documents/export', fb_policy={**POLICY, 'max_new_declarations': 8})
+        self.assertEqual(report.validate(res.report), [])
+        groups = res.candidate_declarations['groups']
+        self.assertEqual([(g['result'], len(g['declarations'])) for g in groups], [('listed', 8), ('not_listed', 0), ('not_listed', 0)])
+        self.assertTrue(all('cap reached' in g['reason'] for g in groups[1:]))
+        self.assertEqual(res.report['feedback']['stop_reason'], 'max_new_declarations_reached')
 
     def test_an_observation_cut_off_by_the_cap_is_not_seen_and_comes_back_in_the_next_round(self):
         # the per-round cap throttles; it does not drop what it cut off (TK-RUN-011)
