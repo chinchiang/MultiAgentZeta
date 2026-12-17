@@ -753,6 +753,24 @@ def _review_cost_usd(doc):
     return float(ledger.get('spent_usd') or 0.0) + float(ledger.get('uncertain_usd') or 0.0)
 
 
+def _keep_feedback_state(state, doc):
+    """〈定義：有界回饋流程〉 跨輪狀態: write the state of the round to the control zone's record, once the report is
+    made and valid, so that a run that ends without one does not count its round. When the write fails the report
+    says so (written false, and why). Returns what puts the record back as it was (StateRecord.restore), for the
+    caller whose writing of the report's files then fails, or None when nothing was written."""
+    store = getattr(state, 'feedback_store', None)
+    if store is None:
+        return None
+    problem = store.write(doc['feedback']['state'])
+    if problem is None:
+        return store.restore
+    doc['feedback']['state_record'].update(written=False, reason=problem)
+    problems = report.validate(doc)
+    if problems:  # not to be reached: a record not written is a report the schema takes
+        raise RuntimeError('the toolkit produced an invalid report: ' + '; '.join(problems))
+    return None
+
+
 def _bounded_feedback(state, doc, cleanup, proposed):
     """〈定義：有界回饋流程〉 (TK-RUN-011, #196): the feedback record of the run, in doc['feedback'], when limits.feedback
     is set and usable (an unusable one blocked the run at preflight: there is no round to evaluate). The state the
@@ -785,14 +803,15 @@ def _bounded_feedback(state, doc, cleanup, proposed):
         room=candidate_declarations.PER_RUN - sum(len(g['declarations']) for g in (proposed or {}).get('groups', [])))
     record, groups = feedback.evaluate(doc['observations'], policy, target=target, outcome=outcome, earlier=earlier,
                                        listing=listing)
-    # what this run did with the record: a state that could not be read is never written over, and a blocked run
-    # ran no round to count
+    # what this run does with the record: a state that could not be read is never written over, and a blocked run
+    # ran no round to count. The write itself waits for the report to be made (_keep_feedback_state).
     not_written = ('the run was blocked: it ran no round' if blocked else
                    'no feedback state record was named' if store is None else
                    'it could not be read, and is not written over' if earlier.read == feedback_state.UNREADABLE else
-                   store.write(record['state']))
+                   None)
     record['state_record'] = {'read': earlier.read, 'written': not_written is None, 'reason': not_written}
     doc['feedback'] = record
+    state.feedback_store = store if not_written is None else None
     if not groups:
         return proposed
     proposed = _proposals_file((list(proposed['groups']) if proposed else []) + groups, records, doc['created_at'])
@@ -933,4 +952,5 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
     problems = report.validate(doc)
     if problems:
         raise RuntimeError('the toolkit produced an invalid report: ' + '; '.join(problems))
-    return Run(doc, report.render_markdown(doc), proposed)
+    restore = _keep_feedback_state(state, doc)
+    return Run(doc, report.render_markdown(doc), proposed, feedback_restore=restore)

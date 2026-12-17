@@ -42,6 +42,15 @@ def _seal(directory, created):
         (directory / name).chmod(0o444)
 
 
+def _restore_feedback_state(done, err):
+    """〈定義：有界回饋流程〉 跨輪狀態: the run's report was not written, so its round is not counted: the feedback state
+    record is put back as it was (done is None when the run itself did not end)."""
+    restore = getattr(done, 'feedback_restore', None)
+    problem = restore() if callable(restore) else None
+    if problem:
+        print(f'warning: {problem}; the feedback state record counts a round whose report was not written', file=err)
+
+
 def _remove_report(directory, created):
     """〈定義：中止與清理〉 強制中斷: a forced stop makes no report. What of it was written before the stop is
     removed, so that the directory holds the journal alone, which --resume takes; a report without its seal
@@ -334,6 +343,7 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
     abort = scan_common.Abort()
     signals = _Signals(abort, err)
     created = []  # the files of the report written so far
+    done = None  # the run, once it has ended
     try:
         done = scan.run(manifest, prepare=prepare, abort=abort, self_validation=args.self_validation, journal=log,
                         resume=resume, model=model_adapter, registry_entry=entry,
@@ -348,9 +358,11 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
             _write_new(directory, PROPOSED, json.dumps(done.candidate_declarations, ensure_ascii=False, indent=2) + '\n', created)
         _seal(directory, created)
     except (RuntimeError, OSError) as e:
+        _restore_feedback_state(done, err)
         print(f'failed: {type(e).__name__}: {e}', file=err)
         return EXIT_TOOL_ERROR
     except KeyboardInterrupt:  # the second signal: no report is made; what is left of the stack is checked
+        _restore_feedback_state(done, err)
         left = _remove_report(directory, created)
         if left:  # the directory cannot be resumed from as it is: say so instead of offering it
             print(f'interrupted: the run was forced to stop while its report was being written, and '

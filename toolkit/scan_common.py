@@ -21,6 +21,9 @@ class Run:
     report: dict
     markdown: str
     candidate_declarations: dict | None = None  # 〈定義：候選測試宣告〉: the file beside the report, when there is one
+    # 〈定義：有界回饋流程〉: puts the feedback state record back as it was before this run wrote it; for a caller whose
+    # writing of the report's files fails, so that a round without its report is not counted. None: nothing written.
+    feedback_restore: object = None
 
 
 def _now():
@@ -157,6 +160,7 @@ class _RunState:
     salt: bytes | None = None  # 〈定義：機密掃描與遮罩〉 鹽值: project-level salt from the control zone
     capability_record: object = None  # path of the control zone's capability verification record, or None
     feedback_state: object = None  # path of the control zone's feedback state record (〈定義：有界回饋流程〉), or None
+    feedback_store: object = None  # the record this round's state is to be written to once the report is made
     abort: object = None  # the run's Abort: once requested, nothing more is sent to the model either
     # 候選來源的宣告 (#194): the candidate declarations file and the confirmation record the ScanManifest references
     proposed: _Reviewed = field(default_factory=_Reviewed)

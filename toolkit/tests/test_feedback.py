@@ -207,6 +207,20 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
         self.assertEqual(fb2['cumulative_cost_usd'], 0.25)  # carried on, not reset
         self.assertGreaterEqual(fb2['cumulative_duration_seconds'], 30.0)
 
+    def test_a_record_whose_identity_fields_are_not_of_their_type_cannot_be_read(self):
+        good = {'round': 1, 'commit': 'abc', 'target_digest': None, 'scope_digest': 'sha256:' + 'a' * 64,
+                'total_cost_usd': 0.0, 'total_duration_seconds': 1.0, 'seen_digests': []}
+        self.assertEqual(feedback_state.state_problems(good), [])
+        for field, value in (('scope_digest', 42), ('scope_digest', 'not-a-digest'), ('commit', 7),
+                             ('target_digest', ['x'])):
+            with self.subTest(field=field, value=value):
+                record = state_record({**good, field: value})
+                before = record.read_text(encoding='utf-8')
+                res, _ = run_with_feedback('/rest/v1/documents/export', record=record)
+                fb = res.report['feedback']
+                self.assertEqual((fb['stop_reason'], fb['state_record']['read']), ('feedback_state_unavailable', 'unreadable'))
+                self.assertEqual(record.read_text(encoding='utf-8'), before)
+
     def test_a_blocked_run_neither_reads_nor_writes_the_record(self):
         record = state_record({'round': 1, 'commit': 'abc', 'target_digest': None,
                                'scope_digest': 'sha256:' + 'a' * 64, 'total_cost_usd': 0.0,
@@ -478,6 +492,66 @@ class AnAcceptedObservationDeclarationInTheNextRun(unittest.TestCase):
 class TheStateRecordOnTheCommandLine(unittest.TestCase):
     """〈定義：有界回饋流程〉 跨輪狀態: --feedback-state names the control zone's record; like every record of the
     control zone it is never inside the source under test, where the code under test could write it."""
+
+    def run_cli(self, record, write_new=None):
+        """The command line over a first round that lists declarations; write_new stands in for the writing of
+        the report's files. (exit status, the output directory)."""
+        import io
+        from unittest import mock
+        from toolkit import scan_cli
+        work = Path(tempfile.mkdtemp(dir=_RECORDS.name))
+        m = one_case('READ-other-tenant')
+        m['limits']['feedback'] = {**POLICY, 'max_new_declarations': 20}
+        (work / 'manifest.json').write_text(json.dumps(m), encoding='utf-8')
+        world = scripted.World(attempt=(302, None), location='/rest/v1/documents/export')
+        prepare, _ = scripted.prepare_with(world, declaration_map=sample_map())
+        args = ['--manifest', str(work / 'manifest.json'), '--out', str(work / 'report'), '--feedback-state', str(record)]
+        with mock.patch.object(scan_cli, '_write_new', write_new or scan_cli._write_new):
+            code = scan_cli.main(args, io.StringIO(), io.StringIO(), prepare=prepare, clear=lambda project: 'absent')
+        return code, work / 'report'
+
+    def test_the_record_is_as_it_was_when_the_report_could_not_be_written(self):
+        # a round whose candidate declarations file was never written must not count it as seen (TK-RUN-011)
+        from toolkit import scan_cli
+        real = scan_cli._write_new
+
+        def failing(directory, name, text, created):
+            if name == scan_cli.PROPOSED:
+                created.append(name)
+                raise OSError('disk full')
+            return real(directory, name, text, created)
+        first = state_record()
+        self.assertEqual(self.run_cli(first)[0], 0)  # a first round, written: its target is this run's
+        earlier = {**json.loads(first.read_text(encoding='utf-8'))['state'], 'seen_digests': []}  # lists again
+        for name, record, before in (('no record yet', state_record(), None),
+                                     ('an earlier round', state_record(earlier), earlier)):
+            with self.subTest(name):
+                code, _ = self.run_cli(record, failing)
+                self.assertEqual(code, scan_cli.EXIT_TOOL_ERROR)
+                if before is None:
+                    self.assertFalse(record.exists())
+                else:
+                    self.assertEqual(json.loads(record.read_text(encoding='utf-8'))['state'], before)
+
+    def test_the_record_is_as_it_was_when_the_run_is_forced_to_stop_while_writing(self):
+        from toolkit import scan_cli
+        real = scan_cli._write_new
+
+        def interrupted(directory, name, text, created):
+            if name == scan_cli.PROPOSED:
+                raise KeyboardInterrupt
+            return real(directory, name, text, created)
+        record = state_record()
+        code, _ = self.run_cli(record, interrupted)
+        self.assertEqual(code, scan_cli.EXIT_TOOL_ERROR)
+        self.assertFalse(record.exists())
+
+    def test_a_round_whose_report_was_written_keeps_its_state(self):
+        record = state_record()
+        code, out = self.run_cli(record)
+        self.assertEqual(code, 0)
+        written = json.loads(record.read_text(encoding='utf-8'))['state']
+        self.assertEqual(written, json.loads((out / 'report.json').read_text(encoding='utf-8'))['feedback']['state'])
 
     def test_a_record_inside_the_source_under_test_is_refused_before_anything_runs(self):
         import io

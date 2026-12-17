@@ -2,7 +2,8 @@
 
 Interface:
   state_problems(state) -> [problem]         what makes the state a round left unusable to go on from
-  StateRecord(path, source_root)             the record: .read() -> Earlier, .write(state) -> why not written, or None
+  StateRecord(path, source_root)             the record: .read() -> Earlier, .write(state) / .restore() -> why not,
+                                             or None
   Earlier(read, state, why)                  what a round knows of the rounds before it; read is one of READ_STATES
   READ_STATES, WITHOUT_STATE                 the ways a run reads the record (the report's feedback.state_record.read)
 
@@ -38,6 +39,11 @@ def state_problems(st):
         return problems
     if not (isinstance(st['round'], int) and not isinstance(st['round'], bool) and st['round'] >= 0):
         problems.append('the feedback state round must be an integer >= 0')
+    for name in ('commit', 'target_digest'):  # what the round was of: text, or null when the run named none
+        if st[name] is not None and not isinstance(st[name], str):
+            problems.append(f'the feedback state {name} must be a string or null')
+    if not (isinstance(st['scope_digest'], str) and _SHA256.fullmatch(st['scope_digest'])):
+        problems.append('the feedback state scope_digest must be a sha256 digest')
     if not is_nonneg_number(st['total_cost_usd']):
         problems.append('the feedback state total_cost_usd must be a number >= 0')
     if not is_nonneg_number(st['total_duration_seconds']):
@@ -103,6 +109,7 @@ class StateRecord:
 
     def __init__(self, path, source_root):
         self.path, self.source_root = path, source_root
+        self._before = None  # what write() replaced: (True, the bytes) or (False, None) for no file; None before it
 
     def read(self):
         """What the record says of the rounds before this one, as an Earlier: READ with the state the last round
@@ -122,9 +129,29 @@ class StateRecord:
         return Earlier(READ, state=doc['state'])
 
     def write(self, state):
-        """Write the state of this round; why it was not written, or None."""
+        """Write the state of this round; why it was not written, or None. What it replaces is kept for restore()."""
         try:
+            path = control.outside_source(self.path, self.source_root, STATE_WHAT)
+            self._before = (True, path.read_bytes()) if path.exists() else (False, None)
             control.write(self.path, {'schema': STATE_SCHEMA, 'state': state}, self.source_root, STATE_WHAT)
         except (control.RecordUnusable, OSError) as e:
+            self._before = None
             return f'{self.path} cannot be written: {e}'
+        return None
+
+    def restore(self):
+        """Put the record back as it was before write(): the round it wrote did not end with its report written, so
+        it is not counted (and what it saw is not seen). Returns why it could not be restored, or None."""
+        if self._before is None:
+            return None
+        existed, data = self._before
+        try:
+            path = control.outside_source(self.path, self.source_root, STATE_WHAT)
+            if existed:
+                path.write_bytes(data)
+            elif path.exists():
+                path.unlink()
+        except (control.RecordUnusable, OSError) as e:
+            return f'{self.path} cannot be restored: {e}'
+        self._before = None
         return None
