@@ -41,6 +41,9 @@ from toolkit.report import (
     MISSING_LABELS,
     PATH_LABELS,
     THREAT_SOURCE_LABELS,
+    THREAT_ORIGIN_LABELS,
+    THREAT_PROPOSAL_LABELS,
+    THREAT_CLAIM_LABELS,
     THREAT_STATE_LABELS,
     THREAT_OPERATION_LABELS,
     CONVERSION_LABELS,
@@ -423,16 +426,19 @@ def _threats_section(doc):
                if isinstance(e.get('test_id'), str)}  # a declaration whose id is not text has a record all the same
     for t in found:
         detail = _codes(t['declarations'], cell=True) if t['state'] == 'scheduled' else _cell(t['reason'])
-        if t['source'] in threats.CANDIDATE_SOURCES:  # #190: the tests of its requirement and resource, and what they do not show
+        if t['source'] in threats.PROPOSAL_SOURCES:  # #190: the tests of its requirement and resource, and what they do not show
             ran = '、'.join(f'{_tcode(d)}（{RESULT_LABELS[results[d]]}）' if d in results else _tcode(d)
                            for d in t.get('related_tests') or [])
-            detail = (f'同一個需求與資源有測試：{ran}。這不表示候選主張的路徑被測過，候選不因此排除' if ran
+            what = THREAT_PROPOSAL_LABELS[t['source']]  # 候選 (the model's) or 觀測提案 (an observation's)
+            claim = THREAT_CLAIM_LABELS[t['source']]
+            detail = (f'同一個需求與資源有測試：{ran}。這不表示{claim}的路徑被測過，{what}不因此排除' if ran
                       else '沒有任何測試宣告涵蓋這個需求與資源')
-            origin = f'由執行 {_tcode(t["carried_from"]["run_id"])} 的模型審查提出；' if t.get('carried_from') else ''
+            origin = (f'由執行 {_tcode(t["carried_from"]["run_id"])} 的{THREAT_ORIGIN_LABELS[t["source"]]}提出；'
+                      if t.get('carried_from') else '')
             if t['declarations']:  # #194: declarations listed for the candidate, confirmed by a person, became tests
                 own = '、'.join(f'{_tcode(d)}（{RESULT_LABELS[results[d]]}）' if d in results else _tcode(d) for d in t['declarations'])
-                detail = (f'{origin}為這個候選列出並經人確認的宣告已成為測試：{own}。這些測試以測試資料對照表的資料列與身分'
-                          '嘗試這個需求；候選主張的若是對照表與範本表達不了的路徑，不算被測過')
+                detail = (f'{origin}為這個{what}列出並經人確認的宣告已成為測試：{own}。這些測試以測試資料對照表的資料列與身分'
+                          f'嘗試這個需求；{claim}的若是對照表與範本表達不了的路徑，不算被測過')
             elif t.get('carried_from'):
                 detail = f'{origin}為它列出的宣告沒有一筆成為測試：{_cell(t["reason"])}'
         operation = THREAT_OPERATION_LABELS[t['operation']] if t['operation'] else f'（{THREAT_SOURCE_LABELS[t["source"]]}）'

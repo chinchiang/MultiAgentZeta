@@ -232,11 +232,12 @@ def evaluate(observations, policy, *, target, outcome, earlier=Earlier(ABSENT), 
     obs_list = list(observations or [])
     out_of_scope_held = sum(1 for o in obs_list if isinstance(o, dict) and o.get('scope') != 'in_scope')
 
-    def done(stopped, reason, detail, *, enabled=True, in_scope_new=0, duplicates=0, groups=(), truncated=0):
+    # counted: the round counts (round and state go on); a round with no state to go on from is not counted (round 0)
+    def done(stopped, reason, detail, *, counted=True, in_scope_new=0, duplicates=0, groups=(), truncated=0):
         return ({
             'rule': RULE,
-            'enabled': enabled,
-            'round': current_round if enabled else 0,
+            'enabled': True,  # limits.feedback is set: without it there is no round, and no record
+            'round': current_round if counted else 0,
             'limits': dict(policy) if isinstance(policy, dict) else None,
             'cumulative_cost_usd': cum_cost,
             'cumulative_duration_seconds': cum_dur,
@@ -252,7 +253,7 @@ def evaluate(observations, policy, *, target, outcome, earlier=Earlier(ABSENT), 
             'stopped': stopped,
             'stop_reason': reason,
             'stop_detail': detail,
-            'state': _round_state(current_round if enabled else earlier.last_round, target, cum_cost, cum_dur, seen),
+            'state': _round_state(current_round if counted else earlier.last_round, target, cum_cost, cum_dur, seen),
         }, list(groups))
 
     # Without limits.feedback there is no round, and no feedback record (scan does not call this then)
@@ -261,7 +262,7 @@ def evaluate(observations, policy, *, target, outcome, earlier=Earlier(ABSENT), 
 
     # 1. No state of the earlier rounds to go on from -> nothing is proposed (TK-RUN-011)
     if earlier.unavailable:
-        return done(True, 'feedback_state_unavailable', earlier.unavailable, enabled=False)
+        return done(True, 'feedback_state_unavailable', earlier.unavailable, counted=False)
 
     # 2. Environment failed -> stop immediately (TK-RUN-011)
     if outcome.env_failed:

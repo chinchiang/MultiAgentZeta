@@ -375,7 +375,7 @@
                    "state_record"],
       "properties": {
         "rule": {"$ref": "#/$defs/text"},
-        "enabled": {"type": "boolean"},
+        "enabled": {"const": true, "description": "The record is there only when limits.feedback is set: feedback is enabled. A round with no state to go on from is round 0."},
         "round": {"type": "integer", "minimum": 0},
         "limits": {"type": ["object", "null"]},
         "cumulative_cost_usd": {"type": "number", "minimum": 0},

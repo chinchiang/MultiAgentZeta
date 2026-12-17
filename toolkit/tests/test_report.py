@@ -2427,6 +2427,10 @@ class TheFeedbackRecord(unittest.TestCase):
                             for p in self.problems(lambda fb: fb.update(stopped=False))))
         self.assertEqual(self.problems(lambda fb: fb.update(stopped=False, stop_reason=None, stop_detail=None)), [])
 
+    def test_a_feedback_record_is_enabled_feedback(self):
+        # the record is there only when limits.feedback is set (〈定義：觀測紀錄〉 停止與終止原因): it is enabled
+        self.assertNotEqual(self.problems(lambda fb: fb.update(enabled=False)), [])
+
     def test_the_ways_a_record_is_read_are_one_list(self):
         from toolkit import feedback_state
         schema = report.SCHEMA['properties']['feedback']['properties']['state_record']['properties']['read']['enum']
@@ -2434,7 +2438,7 @@ class TheFeedbackRecord(unittest.TestCase):
         self.assertEqual(tuple(report.FEEDBACK_STATE_READ_LABELS), feedback_state.READ_STATES)
 
     def test_what_the_run_did_with_the_state_record_is_consistent(self):
-        unavailable = {'stop_reason': 'feedback_state_unavailable', 'enabled': False, 'round': 0}
+        unavailable = {'stop_reason': 'feedback_state_unavailable', 'round': 0}
         for read in ('unreadable', 'not_given'):
             with self.subTest(read=read):
                 kept = {'read': read, 'written': False, 'reason': 'why not'}

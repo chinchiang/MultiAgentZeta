@@ -27,12 +27,16 @@ STRIDE = {'read': ['information_disclosure', 'elevation_of_privilege'],
           'delete': ['tampering', 'elevation_of_privilege']}
 WEAKNESS = 'object-level-authorization'
 SOURCE = 'requirement'  # where a threat of this version comes from; a model's candidate would say so
-# Where a candidate threat comes from: a model's candidate (TK-REV-020), or an in-scope observation of bounded feedback
-# (〈定義：有界回饋流程〉, TK-RUN-010). Both are candidates, not results; neither is a threat from the requirements.
+# Where a proposed threat comes from: a model's candidate (TK-REV-020), or an observation proposal, what bounded
+# feedback lists for an in-scope observation (〈定義：有界回饋流程〉, TK-RUN-010). Both are proposals, not results;
+# neither is a threat from the requirements, and only the model's is a candidate (GLOSSARY: 候選, 觀測提案).
 MODEL, OBSERVATION = 'model', 'observation'
-CANDIDATE_SOURCES = (MODEL, OBSERVATION)
-FEEDBACK_RULE = 'bounded-feedback-v1'  # the rule of the candidate groups bounded feedback lists (toolkit.feedback)
-_ORIGINS = {MODEL: 'the model review', OBSERVATION: 'an in-scope observation (bounded feedback)'}
+PROPOSAL_SOURCES = (MODEL, OBSERVATION)
+FEEDBACK_RULE = 'bounded-feedback-v1'  # the rule of the groups bounded feedback lists (toolkit.feedback)
+# who raised a proposed threat, and what it is called, in the reason of a threat carried into a later run
+_ORIGINS = {MODEL: ('the model review', 'a candidate', 'the candidate claims'),
+            OBSERVATION: ('bounded feedback for an in-scope observation', 'an observation proposal',
+                          'the observation points to')}
 # TK-DAT-010: the preconditions of a conversion, and its outcomes.
 PRECONDITIONS = ('requirement_confirmed', 'target_in_scope', 'identities_and_data', 'template_applies',
                  'observable', 'limits_and_cleanup', 'candidate_confirmed')
@@ -130,11 +134,11 @@ RELATED_NONE = ('raised by the model review: a candidate, not a result. No test 
 
 
 # 候選來源的宣告 (#194): what a threat from the model says once declarations listed for it were confirmed.
-CARRIED_TESTED = ('raised by {origin} of run {run}: a candidate, not a result. {n} declaration(s) the rule listed '
+CARRIED_TESTED = ('raised by {origin} of run {run}: {proposal}, not a result. {n} declaration(s) the rule listed '
                   'for it were confirmed and became tests (their results are with each test). They try the requirement '
-                  'on this resource with the rows and identities of the test data map; a path the candidate claims '
+                  'on this resource with the rows and identities of the test data map; a path {claimant} '
                   'that those cannot express is not tried by them')
-CARRIED_NONE = ('raised by {origin} of run {run}: a candidate, not a result. No declaration listed for it '
+CARRIED_NONE = ('raised by {origin} of run {run}: {proposal}, not a result. No declaration listed for it '
                 'became a test: {why}')
 
 
@@ -178,14 +182,16 @@ def carried(proposals, ref, conversions, items, settled):
         if not (converted or refused) or item is None:
             continue
         source = OBSERVATION if group['rule'] == FEEDBACK_RULE else MODEL
-        origin = _ORIGINS[source]
+        origin, proposal, claimant = _ORIGINS[source]
         threat = {'threat_id': group['threat_id'], 'source': source, 'rule': group['rule'],
                   'requirement_id': group['requirement_id'], 'requirement_version': item['version'],
                   'requirement_status': item['status'], 'resource': group['resource'], 'operation': None,
                   'weakness': group['weakness'], 'stride': [], 'entries': [],
                   'state': 'scheduled' if converted else 'untested',
-                  'reason': (CARRIED_TESTED.format(origin=origin, run=proposals['run_id'], n=len(converted)) if converted
-                             else CARRIED_NONE.format(origin=origin, run=proposals['run_id'], why='; '.join(refused))),
+                  'reason': (CARRIED_TESTED.format(origin=origin, run=proposals['run_id'], proposal=proposal,
+                                                   claimant=claimant, n=len(converted)) if converted
+                             else CARRIED_NONE.format(origin=origin, run=proposals['run_id'], proposal=proposal,
+                                                      why='; '.join(refused))),
                   'templates': [], 'declarations': converted,
                   'candidate_id': group['candidate_id'], 'checklist_item': group['checklist_item'],
                   'group_id': group['group_id'], 'candidate_ids': list(group['candidate_ids']),

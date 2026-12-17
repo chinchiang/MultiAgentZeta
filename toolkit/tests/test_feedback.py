@@ -159,8 +159,9 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
                 res, _ = run_with_feedback('/rest/v1/documents/export', record=record)
                 self.assertEqual(report.validate(res.report), [])
                 fb = res.report['feedback']
-                self.assertEqual((fb['stop_reason'], fb['proposed_declarations'], fb['enabled']),
-                                 ('feedback_state_unavailable', 0, False))
+                # limits.feedback is set, so feedback is enabled; the round is not counted (0)
+                self.assertEqual((fb['stop_reason'], fb['proposed_declarations'], fb['enabled'], fb['round']),
+                                 ('feedback_state_unavailable', 0, True, 0))
                 self.assertEqual(fb['state_record'], {'read': 'unreadable', 'written': False,
                                                       'reason': 'it could not be read, and is not written over'})
                 self.assertIsNone(res.candidate_declarations)
@@ -532,6 +533,14 @@ class AnAcceptedObservationDeclarationInTheNextRun(unittest.TestCase):
                          (threats.OBSERVATION, 'scheduled', [chosen]))
         self.assertEqual(found[0]['carried_from']['digest'], control.file_digest(self.proposals))
         self.assertFalse([t for t in rep['threats'] if t['source'] == 'model'])
+        # an observation proposal, not a model's candidate (GLOSSARY: 觀測提案, 候選), in the reason and the Markdown
+        self.assertIn('raised by bounded feedback for an in-scope observation of run', found[0]['reason'])
+        self.assertIn('an observation proposal, not a result', found[0]['reason'])
+        self.assertNotIn('candidate', found[0]['reason'])
+        row = next(line for line in report.render_markdown(rep).splitlines() if group['threat_id'] in line)
+        self.assertIn('的有界回饋的範圍內觀測提出；為這個觀測提案列出並經人確認的宣告已成為測試', row)
+        self.assertIn('（觀測提案）', row)
+        self.assertNotIn('模型審查', row)
 
     def test_each_group_of_one_observation_is_a_threat_of_its_own(self):
         # one observation on a table with several S2 items lists a group for each item; each is its own threat
