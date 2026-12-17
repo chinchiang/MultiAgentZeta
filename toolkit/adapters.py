@@ -13,7 +13,8 @@ An Answer is either the final content of the response, as text, or the reason th
 the final content out of the provider's response by the type of the response; what the text means is checked
 afterwards against the toolkit's own format, which no adapter relaxes (TK-MOD-003).
 
-Replay supplies recorded responses for tests. GeminiAdapter sends a bounded structured-output request.
+Replay supplies recorded responses for tests. GeminiAdapter and OpenAIAdapter each send a bounded
+structured-output request.
 """
 from dataclasses import dataclass, replace
 import http.client
@@ -103,21 +104,20 @@ class Replay:
         return final_content(self.responses[request['task']['id']])
 
 
-class GeminiAdapter:
-    """Real provider adapter for Google Gemini generateContent REST API (TK-MOD-003, TK-MOD-008, #22).
-
-    Uses native structured output (`responseMimeType: application/json`, `responseJsonSchema`) without
-    forced tool calling (`TK-MOD-008`). Credentials come from the control zone / environment, never from
-    the project under test.
-    """
-    adapter_id = 'gemini-rest-v1'
-    family = 'gemini'
+class _RestAdapter:
+    """What the real provider adapters share: one bounded HTTPS request per call, the capability probe and the
+    mapping of transport failures to the outcomes of TK-MOD-006. A provider adapter supplies its credential
+    variable, headers, payloads, the reading of its response and usage, and the meaning of its probe refusals.
+    Credentials come from the control zone / environment, never from the project under test."""
     repository_access = 'none'
+    KEY_ENV = ''
+    PROBE_MAX_OUTPUT = 1024
+    PROBE_PAYLOAD = {}
 
-    def __init__(self, model_id='gemini-3-flash-preview', *, api_key=None, endpoint=None, timeout=60.0, opener=None):
+    def __init__(self, model_id, *, api_key=None, endpoint, timeout=60.0, opener=None):
         self.model_id = model_id
-        self._api_key = api_key if api_key is not None else os.environ.get('GEMINI_API_KEY', '')
-        self.endpoint = endpoint or f'https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent'
+        self._api_key = api_key if api_key is not None else os.environ.get(self.KEY_ENV, '')
+        self.endpoint = endpoint
         self.timeout = timeout  # the whole of one request, from the connection to its last byte (〈定義：執行限制的執行〉)
         self._opener = opener  # opener(request, timeout) -> a context manager of the response; transport.exchange
 
@@ -126,39 +126,14 @@ class GeminiAdapter:
         that a test can stand in for the network without an adapter of its own."""
         return (self._opener or transport.exchange)(req, self.timeout)
 
+    def _request(self, data):
+        return urllib.request.Request(self.endpoint, data=data, headers=self._headers(), method='POST')
+
     def credential_tag(self, salt):
         """What this adapter's credential is known by in the control zone's capability verification record
         (TK-MOD-011): a hash keyed with the project's salt, never the credential. None without a credential."""
         from toolkit import capability_record
         return capability_record.credential_tag(salt, self._api_key)
-
-    def _build_payload(self, request):
-        parts = [f"{request['prompt']}\n\n"]
-        if request.get('requirements'):
-            parts.append(f"Requirements:\n{json.dumps(request['requirements'], ensure_ascii=False)}\n\n")
-        parts.append(f"Checklist:\n{json.dumps(request['checklist'], ensure_ascii=False)}\n\n")
-        parts.append(f"Slice:\n{json.dumps(request['slice'], ensure_ascii=False)}")
-        prompt = ''.join(parts)
-        return {
-            'contents': [{'role': 'user', 'parts': [{'text': prompt}]}],
-            'generationConfig': {
-                'maxOutputTokens': request['max_output_tokens'],
-                'responseMimeType': 'application/json',
-                'responseJsonSchema': request['output_format'],
-            },
-        }
-
-    # TK-MOD-011: the probe holds nothing of the project under test. The output bound leaves room for a model
-    # that thinks before it answers; the reservation before the probe is made from these bounds.
-    PROBE_MAX_OUTPUT = 1024
-    PROBE_PAYLOAD = {
-        'contents': [{'role': 'user', 'parts': [{'text': 'Reply with the JSON object {"ok": true}.'}]}],
-        'generationConfig': {
-            'maxOutputTokens': PROBE_MAX_OUTPUT,
-            'responseMimeType': 'application/json',
-            'responseJsonSchema': {'type': 'object', 'properties': {'ok': {'type': 'boolean'}}, 'required': ['ok']},
-        },
-    }
 
     def probe_bounds(self):
         """Each byte of the request is at most one input token (as the review reservation reckons it)."""
@@ -167,16 +142,12 @@ class GeminiAdapter:
     def probe(self):
         """One minimal structured-output request (TK-MOD-011). Account, model and structured output are told
         apart by how the provider answers; an answer that settles none of them raises ProbeUndetermined.
-        The reading of the provider's status codes follows its documentation and is not verified against the
-        live endpoint here."""
+        The reading of the provider's status codes follows its documentation (_probe_refusal)."""
         unknown = {'account_available': None, 'model_exists': None, 'structured_output': None, 'usage': None}
         if not self._api_key:  # nothing is sent, so nothing is spent
             return {**unknown, 'account_available': False, 'usage': (0, 0, 0)}
-        req = urllib.request.Request(
-            self.endpoint, data=json.dumps(self.PROBE_PAYLOAD).encode('utf-8'),
-            headers={'Content-Type': 'application/json', 'x-goog-api-key': self._api_key}, method='POST')
         try:
-            with self._exchange(req) as resp:
+            with self._exchange(self._request(json.dumps(self.PROBE_PAYLOAD).encode('utf-8'))) as resp:
                 raw = transport.read_bounded(resp)
             body = json.loads(raw.decode('utf-8'))
         except urllib.error.HTTPError as e:
@@ -185,13 +156,10 @@ class GeminiAdapter:
                     said = e.read(4096).decode('utf-8', 'replace')
                 except (OSError, http.client.HTTPException):
                     said = ''
-                if e.code in (401, 403) or (e.code == 400 and 'API_KEY_INVALID' in said):
-                    return {**unknown, 'account_available': False}
-                if e.code == 404:
-                    return {**unknown, 'model_exists': False}
-                if e.code == 400:  # the request itself was refused: the structured-output parameters
-                    return {**unknown, 'structured_output': False}
-                raise ProbeUndetermined(f'HTTP {e.code} from provider') from None
+                refused = self._probe_refusal(e.code, said)
+                if refused is None:
+                    raise ProbeUndetermined(f'HTTP {e.code} from provider') from None
+                return {**unknown, refused: False}
         except TimeoutError:
             raise ProbeUndetermined('provider request timed out') from None
         except (urllib.error.URLError, http.client.HTTPException, ValueError, OSError, RecursionError) as e:
@@ -212,6 +180,98 @@ class GeminiAdapter:
         """The same complete wire payload is bounded before reservation and sent by review()."""
         return json.dumps(self._build_payload(request)).encode('utf-8')
 
+    def review(self, request):
+        if not self._api_key:
+            return Answer('unavailable', detail=f'model capability check failed: {self.KEY_ENV} is not configured '
+                                                f'in the control zone', dispatched=False, usage=(0, 0, 0))
+        try:
+            with self._exchange(self._request(self.encode_request(request))) as resp:
+                raw = transport.read_bounded(resp)
+            body = json.loads(raw.decode('utf-8'))
+            return replace(self.parse_provider_response(body), usage=self._usage(body))
+        except urllib.error.HTTPError as e:
+            with e:
+                if e.code == 429:
+                    return Answer('rate_limited', detail='HTTP 429 from provider')
+                if e.code == 400:
+                    try:
+                        said = e.read(4096).decode('utf-8', 'replace').strip()
+                    except (OSError, http.client.HTTPException):
+                        said = ''
+                    detail = f'HTTP 400: {said}' if said else 'HTTP 400: unsupported parameter or invalid request'
+                    return Answer('format_error', detail=detail)
+                return Answer('unavailable', detail=f'HTTP {e.code} from provider')
+        except TimeoutError:
+            return Answer('timeout', detail='provider request timed out')
+        except http.client.IncompleteRead:  # TK-MOD-006: the connection ended before the whole response arrived
+            return Answer('truncated', detail='stream interrupted before the response was complete')
+        except RecursionError:  # TK-MOD-006: a body nested too deeply to read is an answer in no usable format
+            return Answer('format_error', detail='provider body is nested too deeply to read')
+        except (urllib.error.URLError, http.client.HTTPException, ValueError, OSError) as e:
+            return Answer('unavailable', detail=f'provider error: {type(e).__name__}')
+
+
+def _prompt_text(request):
+    parts = [f"{request['prompt']}\n\n"]
+    if request.get('requirements'):
+        parts.append(f"Requirements:\n{json.dumps(request['requirements'], ensure_ascii=False)}\n\n")
+    parts.append(f"Checklist:\n{json.dumps(request['checklist'], ensure_ascii=False)}\n\n")
+    parts.append(f"Slice:\n{json.dumps(request['slice'], ensure_ascii=False)}")
+    return ''.join(parts)
+
+
+_PROBE_PROMPT = 'Reply with the JSON object {"ok": true}.'
+_PROBE_SCHEMA = {'type': 'object', 'properties': {'ok': {'type': 'boolean'}}, 'required': ['ok']}
+
+
+class GeminiAdapter(_RestAdapter):
+    """Real provider adapter for Google Gemini generateContent REST API (TK-MOD-003, TK-MOD-008, #22).
+
+    Uses native structured output (`responseMimeType: application/json`, `responseJsonSchema`) without
+    forced tool calling (`TK-MOD-008`).
+    """
+    adapter_id = 'gemini-rest-v1'
+    family = 'gemini'
+    KEY_ENV = 'GEMINI_API_KEY'
+
+    def __init__(self, model_id='gemini-3-flash-preview', *, api_key=None, endpoint=None, timeout=60.0, opener=None):
+        super().__init__(model_id, api_key=api_key, timeout=timeout, opener=opener, endpoint=endpoint
+                         or f'https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent')
+
+    def _headers(self):
+        return {'Content-Type': 'application/json', 'x-goog-api-key': self._api_key}
+
+    def _build_payload(self, request):
+        return {
+            'contents': [{'role': 'user', 'parts': [{'text': _prompt_text(request)}]}],
+            'generationConfig': {
+                'maxOutputTokens': request['max_output_tokens'],
+                'responseMimeType': 'application/json',
+                'responseJsonSchema': request['output_format'],
+            },
+        }
+
+    # TK-MOD-011: the probe holds nothing of the project under test. The output bound leaves room for a model
+    # that thinks before it answers; the reservation before the probe is made from these bounds.
+    PROBE_PAYLOAD = {
+        'contents': [{'role': 'user', 'parts': [{'text': _PROBE_PROMPT}]}],
+        'generationConfig': {
+            'maxOutputTokens': _RestAdapter.PROBE_MAX_OUTPUT,
+            'responseMimeType': 'application/json',
+            'responseJsonSchema': _PROBE_SCHEMA,
+        },
+    }
+
+    @staticmethod
+    def _probe_refusal(code, said):
+        """Which of the three checks a refused probe settles as False, or None when it settles none."""
+        if code in (401, 403) or (code == 400 and 'API_KEY_INVALID' in said):
+            return 'account_available'
+        if code == 404:
+            return 'model_exists'
+        if code == 400:  # the request itself was refused: the structured-output parameters
+            return 'structured_output'
+        return None
     @staticmethod
     def parse_provider_response(body):
         """Translate a Gemini generateContent JSON response into an Answer (TK-MOD-004, TK-MOD-006)."""
@@ -263,38 +323,112 @@ class GeminiAdapter:
             return None
         return prompt, cached, response + thoughts
 
-    def review(self, request):
-        if not self._api_key:
-            return Answer('unavailable', detail='model capability check failed: GEMINI_API_KEY is not configured in the control zone', dispatched=False, usage=(0, 0, 0))
-        payload = self.encode_request(request)
-        req = urllib.request.Request(
-            self.endpoint,
-            data=payload,
-            headers={'Content-Type': 'application/json', 'x-goog-api-key': self._api_key},
-            method='POST',
-        )
-        try:
-            with self._exchange(req) as resp:
-                raw = transport.read_bounded(resp)
-            body = json.loads(raw.decode('utf-8'))
-            return replace(self.parse_provider_response(body), usage=self._usage(body))
-        except urllib.error.HTTPError as e:
-            with e:
-                if e.code == 429:
-                    return Answer('rate_limited', detail='HTTP 429 from provider')
-                if e.code == 400:
-                    try:
-                        said = e.read(4096).decode('utf-8', 'replace').strip()
-                    except (OSError, http.client.HTTPException):
-                        said = ''
-                    detail = f'HTTP 400: {said}' if said else 'HTTP 400: unsupported parameter or invalid request'
-                    return Answer('format_error', detail=detail)
-                return Answer('unavailable', detail=f'HTTP {e.code} from provider')
-        except TimeoutError:
-            return Answer('timeout', detail='provider request timed out')
-        except http.client.IncompleteRead:  # TK-MOD-006: the connection ended before the whole response arrived
-            return Answer('truncated', detail='stream interrupted before the response was complete')
-        except RecursionError:  # TK-MOD-006: a body nested too deeply to read is an answer in no usable format
-            return Answer('format_error', detail='provider body is nested too deeply to read')
-        except (urllib.error.URLError, http.client.HTTPException, ValueError, OSError) as e:
-            return Answer('unavailable', detail=f'provider error: {type(e).__name__}')
+
+class OpenAIAdapter(_RestAdapter):
+    """Real provider adapter for the OpenAI Responses API (TK-MOD-003, TK-MOD-008; design notes §4.1).
+
+    Structured output is `text.format` of type `json_schema` without forced tool calling (TK-MOD-008). The
+    internal output format uses keywords and optional fields outside the strict subset, so it is sent with
+    `strict: false`: the provider is guided by it, and the answer is checked against the internal format
+    afterwards, which no adapter relaxes (TK-MOD-003). `store: false` keeps the response from being stored for
+    later retrieval; `service_tier: default` keeps the request at the registered standard rates.
+    """
+    adapter_id = 'openai-responses-v1'
+    family = 'openai'
+    KEY_ENV = 'OPENAI_API_KEY'
+
+    def __init__(self, model_id='gpt-6.1-sol', *, api_key=None, endpoint=None, timeout=60.0, opener=None):
+        super().__init__(model_id, api_key=api_key, timeout=timeout, opener=opener,
+                         endpoint=endpoint or 'https://api.openai.com/v1/responses')
+
+    def _headers(self):
+        return {'Content-Type': 'application/json', 'Authorization': f'Bearer {self._api_key}'}
+
+    def _payload(self, text, max_output_tokens, schema_name, schema):
+        return {
+            'model': self.model_id,
+            'input': [{'role': 'user', 'content': [{'type': 'input_text', 'text': text}]}],
+            'max_output_tokens': max_output_tokens,
+            'store': False,
+            'service_tier': 'default',
+            'text': {'format': {'type': 'json_schema', 'name': schema_name, 'schema': schema, 'strict': False}},
+        }
+
+    def _build_payload(self, request):
+        return self._payload(_prompt_text(request), request['max_output_tokens'], 'review_output',
+                             request['output_format'])
+
+    @property
+    def PROBE_PAYLOAD(self):  # TK-MOD-011: nothing of the project under test; the model is part of the payload
+        return self._payload(_PROBE_PROMPT, self.PROBE_MAX_OUTPUT, 'probe', _PROBE_SCHEMA)
+
+    @staticmethod
+    def _probe_refusal(code, said):
+        """Which of the three checks a refused probe settles as False, or None when it settles none."""
+        if code in (401, 403):
+            return 'account_available'
+        if code == 404 or (code == 400 and 'model_not_found' in said):
+            return 'model_exists'
+        if code == 400:  # the request itself was refused: the structured-output parameters
+            return 'structured_output'
+        return None
+
+    @staticmethod
+    def parse_provider_response(body):
+        """Translate a Responses API JSON response into an Answer (TK-MOD-004, TK-MOD-006): the text of the
+        `output_text` parts of the `message` items; reasoning items are left out."""
+        if not isinstance(body, dict):
+            return Answer('format_error', detail='provider body is not a JSON object')
+        status = body.get('status')
+        if status == 'incomplete':
+            details = body.get('incomplete_details')
+            reason = details.get('reason') if isinstance(details, dict) else None
+            if reason == 'content_filter':
+                return Answer('refusal', detail='incomplete: content_filter')
+            return Answer('truncated', detail=f'incomplete: {reason}')
+        if status == 'failed':
+            return Answer('unavailable', detail='the provider reported the response as failed')
+        if status != 'completed':
+            return Answer('format_error', detail=f'provider response status is {status!r}, not completed')
+        output = body.get('output')
+        if not isinstance(output, list) or not all(isinstance(i, dict) for i in output):
+            return Answer('format_error', detail='provider output is not of the documented shape')
+        texts = []
+        for item in output:
+            if item.get('type') != 'message':
+                continue
+            content = item.get('content')
+            if not isinstance(content, list) or not all(isinstance(c, dict) for c in content):
+                return Answer('format_error', detail='provider message content is not of the documented shape')
+            for part in content:
+                if part.get('type') == 'refusal':
+                    return Answer('refusal', detail='the model declined to answer')
+                if part.get('type') == 'output_text':
+                    if not isinstance(part.get('text'), str):
+                        return Answer('format_error', detail='provider output text is not a string')
+                    texts.append(part['text'])
+        text = ''.join(texts)
+        if not text.strip():
+            return Answer('empty', detail='provider response contained no text')
+        return Answer('answered', text)
+
+    @staticmethod
+    def _usage(body):
+        """TK-BUD-001: account only for complete, consistent default-tier text usage. Cache writes have a rate of
+        their own that the registry does not hold, so a response with any is left uncertain."""
+        usage = body.get('usage') if isinstance(body, dict) else None
+        if not isinstance(usage, dict) or body.get('service_tier', 'default') != 'default':
+            return None
+        prompt, output, total = usage.get('input_tokens'), usage.get('output_tokens'), usage.get('total_tokens')
+        details = usage.get('input_tokens_details', {})
+        if not isinstance(details, dict):
+            return None
+        cached, written = details.get('cached_tokens', 0), details.get('cache_write_tokens', 0)
+        if (not all(type(n) is int and n >= 0 for n in (prompt, output, total, cached, written))
+                or written or cached > prompt or total != prompt + output):
+            return None
+        return prompt, cached, output  # output_tokens includes the reasoning tokens
+
+
+# The real adapters by the provider of a registry entry: what `--model` can dispatch to.
+PROVIDERS = {'google-gemini': GeminiAdapter, 'openai': OpenAIAdapter}

@@ -85,6 +85,51 @@
       "capability_verified_at": null
     },
     {
+      "id": "openai-sol",
+      "provider": "openai",
+      "model_id": "gpt-6.1-sol",
+      "endpoint": "https://api.openai.com/v1/responses",
+      "allowed_data_classes": [
+        "public_approved_sample",
+        "internal_allow_external"
+      ],
+      "processing_region": "global_provider_default",
+      "retention_policy": "store_false_abuse_monitoring_up_to_30d",
+      "context_limit": 272000,
+      "max_output_tokens": 8192,
+      "pricing": {
+        "input_per_1m_usd": 2.0,
+        "cached_input_per_1m_usd": 0.1,
+        "output_per_1m_usd": 10.0,
+        "source": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+        "effective_date": "2026-12-17"
+      },
+      "structured_output": {
+        "supported": true,
+        "method": "text_format_json_schema"
+      },
+      "tool_calling": {
+        "supported": true,
+        "forced_tool_choice_supported": true
+      },
+      "prompt_cache": {
+        "enabled_by_default": true,
+        "can_disable": false,
+        "retention_policy": "provider_managed_up_to_24h_org_isolated",
+        "disclosed": true
+      },
+      "adapter_version": "openai-responses-v1",
+      "status": "active",
+      "deprecation": {
+        "announced": false,
+        "sunset_date": null,
+        "note": "Responses API; context_limit kept below the 272K long-prompt rate"
+      },
+      "provider_origin": "us-openai",
+      "supports_per_call_cap": true,
+      "capability_verified_at": null
+    },
+    {
       "id": "anthropic-sonnet",
       "provider": "anthropic",
       "model_id": "claude-sonnet-4-5",

@@ -159,7 +159,7 @@ def request_for(task, slice_, review_bundle, entry=None, requirements=None):
                'output_format': OUTPUT_SCHEMA}
     if requirements is not None:
         request['requirements'] = sorted(requirements)
-    if entry is not None and entry['provider'] == 'google-gemini':
+    if entry is not None and entry['provider'] in adapters.PROVIDERS:
         request['max_output_tokens'] = entry['max_output_tokens']
     return request
 
@@ -196,7 +196,7 @@ def review_task(task, slice_, review_bundle, adapter, scanner, *, entry=None, le
         sent, hits = secrets_scan.mask_tree(scanner, request)  # a masked copy: nothing the worker does reaches the run
     except secrets_scan.ScanFailed as e:
         return {**record, 'detail': f'nothing was sent: {e}'}, []
-    if entry is None and (isinstance(adapter, adapters.GeminiAdapter) or ledger is not None):
+    if entry is None and (isinstance(adapter, tuple(adapters.PROVIDERS.values())) or ledger is not None):
         return {**record, 'outcome': 'unavailable', 'detail': 'model capability check failed: missing registry entry'}, []
     # Masking can lengthen what was measured before it: the request as it will be sent is measured once more,
     # against the whole input window of the model, whatever the adapter (TK-REV-006)

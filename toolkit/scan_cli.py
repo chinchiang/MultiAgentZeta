@@ -297,8 +297,9 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
                 raise _Refused(f'model {args.model!r} is not in toolkit/model-registry.json (TK-MOD-010)')
             if model_registry.entry_problems(entry):
                 raise _Refused('invalid model registry entry')
-            if entry.get('provider') == 'google-gemini':
-                model_adapter = adapters.GeminiAdapter(model_id=entry['model_id'], endpoint=entry['endpoint'])
+            adapter_class = adapters.PROVIDERS.get(entry.get('provider'))
+            if adapter_class is not None:
+                model_adapter = adapter_class(model_id=entry['model_id'], endpoint=entry['endpoint'])
             else:
                 raise _Refused(f'provider {entry.get("provider")!r} has no CLI adapter enabled in this version')
         manifest = _read_manifest(args.manifest)

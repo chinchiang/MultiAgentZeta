@@ -1,7 +1,7 @@
 # 多代理 AI 輔助程式開發測試工具包：審查處置紀錄
 
-> **版本**：v1.4.156（四份文件共用版本號）
-> **修訂日期**：2026-12-14（臺灣時間）
+> **版本**：v1.4.157（四份文件共用版本號）
+> **修訂日期**：2026-12-17（臺灣時間）
 > **文件狀態**：架構設計草案，非已實作或已驗證的聲明。
 > **文件組合**：規格 [`spec.md`](spec.md)、設計說明 [`design-notes.md`](design-notes.md)、審查處置紀錄 [`review-log.md`](review-log.md)、《v0.1 最小範圍》 [`v0.1-scope.md`](v0.1-scope.md)
 
@@ -221,6 +221,7 @@
 | v1.4.154 | 2026-12-14 | spec.md：補齊〈定義：v0.1 驗收〉報告與樣本綁定（不重複 run_id、source_digest 與 toolkit_version 核對）、〈定義：覆蓋面向〉依執行紀錄重算各類計數、〈定義：E1 隔離〉`project_id` 驗證與外部請求禁重導向／回應大小上限，及〈定義：執行限制的執行〉模型端點主機核對 `network_allowlist` |
 | v1.4.155 | 2026-12-14 | spec.md、docs-check.yml、v0.1-rtm.md：續跑納入 toolkit_build 摘要、驗收區分 overall_status 與故障驗證、對齊 TK-ARC-002 與 TK-VAL-001 範圍、建立 141 條 v0.1 需求追蹤矩陣，並於 CI 加入 Python 3.14、timeout-minutes 與 Rust release 測試 |
 | v1.4.156 | 2026-12-14 | spec.md：〈定義：有界回饋流程〉與〈定義：觀測紀錄〉改為實際受控回饋流程，補齊 TK-RUN-011 上限與停止條件（#196） |
+| v1.4.157 | 2026-12-17 | design-notes.md、GLOSSARY.md：加入 OpenAI Responses API 適配器（gpt-6.1-sol），記錄查證的價格、結構化輸出方式與未實測的限制 |
 
 ## 5. 已取消的宣稱
 

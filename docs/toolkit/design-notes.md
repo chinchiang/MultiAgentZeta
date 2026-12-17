@@ -1,7 +1,7 @@
 # 多代理 AI 輔助程式開發測試工具包：設計說明
 
-> **版本**：v1.4.156（四份文件共用版本號，各版變更見審查處置紀錄）\
-> **修訂日期**：2026-12-14（臺灣時間）\
+> **版本**：v1.4.157（四份文件共用版本號，各版變更見審查處置紀錄）\
+> **修訂日期**：2026-12-17（臺灣時間）\
 > **文件狀態**：架構設計草案，非已實作或已驗證的聲明。  
 > **文件組合**：規格 [`spec.md`](spec.md)、設計說明 [`design-notes.md`](design-notes.md)（本文件）、審查處置紀錄 [`review-log.md`](review-log.md)、《v0.1 最小範圍》 [`v0.1-scope.md`](v0.1-scope.md)  
 > **證據界線**：研究與工具說明已依本次審查取得的論文、官方文件及專案說明修正；未取得本工具包原始碼、模型呼叫紀錄、部署設定與端到端測試報告。兩份新增審查中的建議已分別整合為設計要求、待校準指標或限制說明；意見有衝突時依一手來源、統計分母與工程證據裁定，不以審查意見數量投票。  
@@ -393,7 +393,7 @@ BaxBench、SUSVIBES 與 LSCB 原本主要評估程式碼生成的功能與安全
 | Anthropic | `claude-sonnet-5-5`、`claude-opus-5-5` | 官方模型文件列有名稱；原生 Messages API 使用 `output_config.format`，SDK 可使用 `messages.parse()` [R24][R25]。這兩個模型不接受強制工具呼叫（`tool_choice` 為 `any` 或 `tool` 時回傳 400），適配層不得以強制工具呼叫取得 JSON [R39] | 待實測 |
 | NVIDIA | `nvidia/nemotron-3-super-120b-a12b` | 官方描述為 Mamba-2 與專家混合層交錯、搭配少量 Attention 層的混合模型 [R26]。2026-10-31 查詢 NIM `/v1/models` 仍列有此模型，官方頁面沒有淘汰公告或日期 [R44]；免費託管端點屬試用服務，條款保留隨時停止服務的權利 [R43]。託管 API 參考文件未列出結構化輸出參數（如 `response_format`、`guided_json`），待以金鑰實測 | 需先確認可用部署與端點；結構化輸出待實測 |
 | Google | `gemini-4-argon`；`gemini-2.5-pro` 僅限既有帳號 | 依選定模型及 SDK 版本確認上下文與結構化輸出能力；Argon 有官方模型文件 [R27]。官方模型頁註明 Gemini 2.5 系列未棄用，但僅開放給先前使用過的帳號 [R38]；棄用頁列 2.5 Pro、Flash 均未公布關閉日期 [R45]。Vertex AI 上的 `gemini-2.5-pro`、`gemini-2.5-flash` 退役日期為 2026-10-20 [R46]。新原型不以 Gemini 2.5 為預設候選 | 待實測 |
-| OpenAI | `gpt-6.1-sol` | 官方模型文件列有名稱；優先採 Responses API；其他端點是否適用應另行確認 [R28] | 待實測 |
+| OpenAI | `gpt-6.1-sol` | 官方模型文件列有名稱；優先採 Responses API；其他端點是否適用應另行確認 [R28]。2026-12-17 查閱模型頁：上下文 1,050,000 token、輸出上限 128,000 token，每百萬 token 輸入 2 美元、快取輸入 0.10 美元、輸出 10 美元，超過 272K 輸入 token 的請求整筆加價 [R62]。適配器以 `text.format` 的 `json_schema` 取得結構化輸出，因內部輸出格式用到 strict 模式不支援的關鍵字與選填欄位，以 `strict: false` 送出，回傳後仍以內部格式驗證（`TK-MOD-003`）；送出 `store: false`，回應不留存供日後取回 [R63]。登錄的輸入容量訂為 272,000，不進入加價區間 | 適配器已實作，未對真實端點執行 |
 
 模型調整理由：
 
@@ -488,7 +488,7 @@ v0.1 分成兩個階段，是因為必做條文中約四成只有在呼叫模型
 - 模糊測試、模型輸出與競爭條件具有非確定性；測試可重放不等於結果必然逐次相同。
 - 自動推導授權與業務需求能力有限；缺少獨立需求時，不能可靠裁定所有業務邏輯。
 - 僅有安全測試結果不等於完成 ASVS 全部要求或其他法規、標準認證。
-- Gemini 適配器的能力探測對供應商回應碼的判讀（憑證被拒、找不到模型、請求被拒）依供應商文件寫成，待驗證：尚未對真實端點執行，需要控制區的測試憑證。判讀錯誤的方向只會讓執行受阻，不會讓未通過探測的模型被派送。
+- Gemini 與 OpenAI 適配器的能力探測對供應商回應碼的判讀（憑證被拒、找不到模型、請求被拒）依供應商文件寫成，待驗證：尚未對真實端點執行，需要控制區的測試憑證。OpenAI 回報快取寫入 token 的回應，因登錄表沒有快取寫入的費率，用量列為不確定。判讀錯誤的方向只會讓執行受阻，不會讓未通過探測的模型被派送。
 
 判定規則類的限制已轉為規格條文。
 
@@ -559,3 +559,5 @@ v0.1 分成兩個階段，是因為必做條文中約四成只有在呼叫模型
 - **[R59]** RFC 6761 *Special-Use Domain Names*（2026-11-02 查閱）：§6.2 `test.`、§6.3 `localhost.`、§6.4 `invalid.`、§6.5 `example.`、`example.com.`、`example.net.`、`example.org.` 及其下所有名稱 <https://www.rfc-editor.org/rfc/rfc6761>
 - **[R60]** GitHub Docs〈Changing your GitHub username〉（2026-11-09 查閱）：改名後舊使用者名稱可由任何人取得 <https://docs.github.com/en/account-and-profile/setting-up-and-managing-your-personal-account-on-github/managing-personal-account-settings/changing-your-github-username>
 - **[R61]** GitHub REST API〈Issue events〉，API 版本 2022-11-28（2026-11-09 查閱）：`GET /repos/{owner}/{repo}/issues/{issue_number}/events`，標籤事件含 `actor.id`、`actor.login`、`label.name`、`created_at`，分頁 `per_page` 最多 100 <https://docs.github.com/en/rest/issues/events?apiVersion=2022-11-28>
+- **[R62]** OpenAI〈GPT-6.1 Sol〉模型頁（2026-12-17 查閱）：上下文、輸出上限、價格與支援端點 <https://developers.openai.com/api/docs/models/gpt-6.1-sol>
+- **[R63]** OpenAI API Reference〈Create a model response〉（2026-12-17 查閱）：`store` 預設為 true，回應保存至少 30 天；`text.format`、`usage` 與 `service_tier` 欄位 <https://developers.openai.com/api/reference/resources/responses/methods/create>
