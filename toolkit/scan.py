@@ -727,6 +727,40 @@ def _cases(state, executions, inv):
                       'covers': inventory.covers(inv, resources, command) if command else []})
     return cases
 
+def _proposals_file(groups, records, created_at):
+    """〈定義：候選測試宣告〉 the candidate declarations file of the run, from its groups."""
+    return candidate_declarations.document(groups, {
+        'id': f'candidate-declarations-{records.run_id}', 'run_id': records.run_id, 'source_id': SOURCE_ID,
+        'commit': records.commit, 'created_at': created_at})
+
+
+def _bounded_feedback(state, doc, cleanup, proposed):
+    """〈定義：有界回饋流程〉 (TK-RUN-011, #196): the feedback record of the run, in doc['feedback'], when limits.feedback
+    or feedback_state is given and both can be used (an unusable one blocked the run at preflight: there is no round
+    to evaluate). The groups it lists for in-scope observations join the candidate declarations file; returns that
+    file, which is the given one when the round lists none."""
+    manifest, records = state.manifest, state.records
+    limits = manifest.get('limits') if isinstance(manifest.get('limits'), dict) else {}
+    policy, prior = limits.get('feedback'), manifest.get('feedback_state')
+    if feedback.validate_policy(limits) or feedback.validate_prior(manifest) or (policy is None and prior is None):
+        return proposed
+    ledger = ((doc.get('model_review') or {}).get('governance') or {}).get('cost_ledger') or {}
+    target = feedback.Target(commit=records.commit, target_digest=doc['manifest'].get('source_digest'),
+                             scope=manifest.get('scope') if isinstance(manifest.get('scope'), dict) else {})
+    doc['feedback'], groups = feedback.evaluate(
+        doc['observations'], policy, target=target,
+        env_failed=doc['status'] in ('blocked', 'failed') or bool(cleanup and cleanup.get('environment') != 'destroyed'),
+        run_cost_usd=float(ledger.get('spent_usd') or 0.0) + float(ledger.get('uncertain_usd') or 0.0),
+        run_duration_seconds=doc['limits']['elapsed_seconds'],
+        prior=prior, items=state.listed.items, declaration_map=state.declaration_map, declared=_planned_tests(manifest))
+    if not groups:
+        return proposed
+    proposed = _proposals_file((list(proposed['groups']) if proposed else []) + groups, records, doc['created_at'])
+    if doc.get('model_review'):
+        doc['model_review']['candidate_declarations'] = candidate_declarations.summary(proposed)
+    return proposed
+
+
 def _finish(state, executions, findings, status, reason, stages, environment, matrix, cleanup=None, abort=None,
             measure=None):
     manifest, records, listed = state.manifest, state.records, state.listed
@@ -808,8 +842,7 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
         # 〈定義：候選測試宣告〉 (#192): proposals for the candidates no test covers; none is converted or run here
         groups = candidate_declarations.propose(from_model, listed.items, state.declaration_map, _planned_tests(manifest))
         if groups:
-            proposed = candidate_declarations.document(groups, {
-                'id': f'candidate-declarations-{records.run_id}', 'run_id': records.run_id, 'source_id': SOURCE_ID, 'commit': records.commit, 'created_at': doc['created_at']})
+            proposed = _proposals_file(groups, records, doc['created_at'])
             doc['model_review']['candidate_declarations'] = candidate_declarations.summary(proposed)
         blocked = [t['task_id'] for t in doc['model_review']['tasks'] if t['coverage'] != model_review.FULL]
         aborted_tasks = [t['task_id'] for t in doc['model_review']['tasks']
@@ -831,37 +864,7 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
             doc['status'] = 'partial'
             doc['status_reason'] = (f'{len(blocked)} of {len(doc["model_review"]["tasks"])} review tasks got no usable '
                                     f'answer from the model ({", ".join(blocked)}); that is not "nothing found"')
-    # 〈定義：有界回饋流程〉 (TK-RUN-011, #196): bounded feedback for in-scope observations only when limits.feedback is set
-    limits_cfg = manifest.get('limits') if isinstance(manifest.get('limits'), dict) else {}
-    fb_policy = limits_cfg.get('feedback')
-    fb_prior = manifest.get('feedback_state')
-    # an unusable limits.feedback or feedback_state blocked the run at preflight: there is no round to evaluate
-    usable = not feedback.validate_policy(limits_cfg) and not feedback.validate_prior(manifest)
-    if usable and (fb_policy is not None or fb_prior is not None):
-        ledger_info = ((doc.get('model_review') or {}).get('governance') or {}).get('cost_ledger') or {}
-        run_cost = float(ledger_info.get('spent_usd') or 0.0) + float(ledger_info.get('uncertain_usd') or 0.0)
-        env_failed = doc['status'] in ('blocked', 'failed') or bool(cleanup and cleanup.get('environment') != 'destroyed')
-        fb_record, fb_groups = feedback.evaluate(
-            doc['observations'], fb_policy,
-            commit=records.commit,
-            target_digest=manifest_ref.get('source_digest'),
-            scope=manifest.get('scope') if isinstance(manifest.get('scope'), dict) else {},
-            env_failed=env_failed,
-            run_cost_usd=run_cost,
-            run_duration_seconds=doc['limits']['elapsed_seconds'],
-            prior=fb_prior,
-            items=listed.items,
-            the_map=state.declaration_map,
-            declared=_planned_tests(manifest),
-        )
-        doc['feedback'] = fb_record
-        if fb_groups:
-            all_groups = (list(proposed['groups']) if proposed else []) + fb_groups
-            proposed = candidate_declarations.document(all_groups, {
-                'id': f'candidate-declarations-{records.run_id}', 'run_id': records.run_id, 'source_id': SOURCE_ID,
-                'commit': records.commit, 'created_at': doc['created_at']})
-            if doc.get('model_review'):
-                doc['model_review']['candidate_declarations'] = candidate_declarations.summary(proposed)
+    proposed = _bounded_feedback(state, doc, cleanup, proposed)
     doc['threat_summary'] = threats.summary(doc['threats'])
     for stage in doc['stages']:  # 威脅與測試規劃: done whenever the list and the declarations could be read
         if stage['stage'] == 'threat_planning':

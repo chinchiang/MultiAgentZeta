@@ -49,8 +49,8 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
     def test_unconfigured_policy_disables_feedback_and_proposes_nothing(self):
         obs = [{'id': 'obs-1', 'kind': 'route', 'subject': '/rest/v1/documents/export', 'scope': 'in_scope'}]
         rec, groups = feedback.evaluate(
-            obs, None, commit='abc', target_digest='sha256:' + 'a' * 64,
-            scope={'endpoints': ['/rest/v1/documents'], 'resources': ['documents']},
+            obs, None, target=feedback.Target(commit='abc', target_digest='sha256:' + 'a' * 64,
+                                  scope={'endpoints': ['/rest/v1/documents'], 'resources': ['documents']}),
             env_failed=False, run_cost_usd=0.0, run_duration_seconds=1.0,
         )
         self.assertFalse(rec['enabled'])
@@ -97,8 +97,8 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
     def test_an_observation_with_no_confirmation_item_is_an_unsupported_group_and_is_seen(self):
         obs = [{'id': 'obs-1', 'kind': 'route', 'subject': '/rest/v1/documents/export', 'scope': 'in_scope'}]
         rec, groups = feedback.evaluate(
-            obs, POLICY, commit='abc', target_digest='sha256:' + 'a' * 64,
-            scope={'endpoints': ['/rest/v1/documents'], 'resources': ['documents']},
+            obs, POLICY, target=feedback.Target(commit='abc', target_digest='sha256:' + 'a' * 64,
+                                  scope={'endpoints': ['/rest/v1/documents'], 'resources': ['documents']}),
             env_failed=False, run_cost_usd=0.0, run_duration_seconds=1.0, items={})
         self.assertEqual([(g['result'], g['declarations']) for g in groups], [('unsupported', [])])
         self.assertEqual((rec['stopped'], rec['proposed_declarations'], len(rec['state']['seen_digests'])), (False, 0, 1))
@@ -221,8 +221,8 @@ class BoundedFeedbackAcceptanceScenarios(unittest.TestCase):
         # Environment failure stops feedback
         obs = [{'id': 'obs-1', 'kind': 'route', 'subject': '/rest/v1/documents/export', 'scope': 'in_scope'}]
         rec_env, groups = feedback.evaluate(
-            obs, POLICY, commit='abc', target_digest='sha256:' + 'a' * 64,
-            scope={'endpoints': ['/rest/v1/documents'], 'resources': ['documents']},
+            obs, POLICY, target=feedback.Target(commit='abc', target_digest='sha256:' + 'a' * 64,
+                                  scope={'endpoints': ['/rest/v1/documents'], 'resources': ['documents']}),
             env_failed=True, run_cost_usd=0.0, run_duration_seconds=1.0,
         )
         self.assertTrue(rec_env['stopped'])

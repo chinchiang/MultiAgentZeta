@@ -356,14 +356,14 @@ def _observation_problems(doc):
     endpoints = {str(e).rstrip('/') for e in scope.get('endpoints') or []}
     missing = sorted(l for l in shown if l.rstrip('/') not in endpoints and l not in subjects)
     problems += [f'observations: a response pointed to {l!r} and no observation records it' for l in missing]
-    fb = doc.get('feedback')
-    if isinstance(fb, dict):
-        stopped, reason = fb.get('stopped'), fb.get('stop_reason')
+    record = doc.get('feedback')  # 〈定義：有界回饋流程〉
+    if isinstance(record, dict):
+        stopped, reason = record.get('stopped'), record.get('stop_reason')
         if stopped and not reason:
             problems.append('feedback: stopped is true but stop_reason is null (TK-RUN-011)')
         if not stopped and reason is not None:
             problems.append(f'feedback: stopped is false but stop_reason is {reason!r} (TK-RUN-011)')
-        if stopped and reason != 'max_new_declarations_reached' and (fb.get('proposed_declarations') or 0) > 0:
+        if stopped and reason != 'max_new_declarations_reached' and (record.get('proposed_declarations') or 0) > 0:
             problems.append(f'feedback: stopped for {reason!r} must propose 0 declarations (TK-RUN-011)')
     return problems
 

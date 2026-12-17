@@ -1,8 +1,8 @@
 """Candidate test declarations (〈定義：候選測試宣告〉, #192; TK-THR-005, TK-RUN-008, TK-PIJ-002).
 
 Interface:
-  propose(model_threats, items, the_map, declared) -> the groups, one for each threat from the model that no test covers
-  declarations_for(threat, items, the_map, declared) -> (result, reason, declarations) of one threat, before the
+  propose(model_threats, items, declaration_map, declared) -> the groups, one for each threat from the model that no test covers
+  declarations_for(threat, items, declaration_map, declared) -> (result, reason, declarations) of one threat, before the
                              limits of a group and a run: what propose() lists for it, and bounded feedback for an
                              observation (〈定義：有界回饋流程〉)
   document(groups, common) -> the file a run writes beside its report
@@ -61,24 +61,24 @@ def _declarations(threat, resource, clause, anonymous):
     return made, lacking
 
 
-def declarations_for(threat, items, the_map, declared):
+def declarations_for(threat, items, declaration_map, declared):
     """One group before the limits: (result, reason, declarations). threat needs requirement_id and resource."""
     item = items.get(threat['requirement_id']) or {}
-    if the_map is None:
+    if declaration_map is None:
         return 'unsupported', 'the BuildRecipe has no test data map; without it no declaration can be made', []
     if not item.get('clause_id'):
         return 'unsupported', ('the confirmation item is not an S2 clause on a resource; the test data map names the '
                                'identities by clause'), []
     table = threats.table_of(threat['resource'])
-    resource = next((r for r in the_map['resources'] if threats.table_of(r['resource']) == table), None)
+    resource = next((r for r in declaration_map['resources'] if threats.table_of(r['resource']) == table), None)
     if resource is None:
         return 'unsupported', f'the resource {threat["resource"]} is not in the test data map', []
-    clause = next((c for c in the_map['clauses'] if c['clause'] == item['clause_id']), None)
+    clause = next((c for c in declaration_map['clauses'] if c['clause'] == item['clause_id']), None)
     if clause is None:
         return 'unsupported', f'the clause {item["clause_id"]} is not in the test data map', []
     if table != threats.table_of(scan_templates.DENIAL_RESOURCE):
         return 'needs_manual', f'no verified test template works on {threat["resource"]}; it needs manual verification', []
-    made, lacking = _declarations(threat, resource, clause, the_map['anonymous'])
+    made, lacking = _declarations(threat, resource, clause, declaration_map['anonymous'])
     if not made:
         return 'unsupported', ('the test data map has no rows for the templates of ' + ', '.join(lacking)), []
     there = {tuple(t.get(k) for k in _KEY) for t in declared if isinstance(t, dict)}
@@ -89,15 +89,15 @@ def declarations_for(threat, items, the_map, declared):
     return 'listed', (f'no row in the test data map for {", ".join(lacking)}' if lacking else None), left
 
 
-def propose(model_threats, items, the_map, declared):
+def propose(model_threats, items, declaration_map, declared):
     """The groups of a run: one for each threat from the model that names no related test, in the order of the
-    threat list. items is the confirmation list's items by id, the_map the recipe's test data map or None,
+    threat list. items is the confirmation list's items by id, declaration_map the recipe's test data map or None,
     declared the test declarations of the ScanManifest. A group that cannot be listed is there with why."""
     groups, left = [], PER_RUN
     for threat in model_threats:
         if threat.get('related_tests'):
             continue  # tests of its requirement and resource ran: nothing is proposed for it
-        result, reason, made = declarations_for(threat, items, the_map, declared)
+        result, reason, made = declarations_for(threat, items, declaration_map, declared)
         kept = made[:min(PER_GROUP, left)]
         if result == 'listed' and not kept:
             result, reason = 'not_listed', f'the run lists at most {PER_RUN} candidate declarations; that many were listed before this group'

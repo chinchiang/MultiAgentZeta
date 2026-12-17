@@ -6,8 +6,9 @@ Interface:
   normalize_route(subject) -> normalized route string
   observation_digest(commit, target_digest, kind, normalized_subject) -> sha256 digest
   scope_digest(scope) -> sha256 digest
-  evaluate(observations, policy, *, commit, target_digest, scope, env_failed, run_cost_usd,
-           run_duration_seconds, prior=None, items=None, the_map=None, declared=()) -> (record, groups)
+  Target(commit, target_digest, scope)  what a round is of: its scope_digest, changed_since(prior), digest_of(...)
+  evaluate(observations, policy, *, target, env_failed, run_cost_usd, run_duration_seconds, prior=None,
+           items=None, declaration_map=None, declared=()) -> (record, groups)
 
 In-scope dynamic observations follow the exact same controlled path as model candidates: they only propose
 candidate test declarations for human confirmation and a later run, never triggering execution in the current
@@ -16,6 +17,7 @@ declarations are generated (TK-RUN-011).
 """
 import math
 import re
+from dataclasses import dataclass
 
 from toolkit import candidate_declarations, control, threats
 
@@ -56,11 +58,11 @@ def validate_policy(limits):
     """Validate optional ScanManifest limits.feedback (TK-RUN-011). Absent means feedback is disabled."""
     if not isinstance(limits, dict) or 'feedback' not in limits or limits['feedback'] is None:
         return []
-    fb = limits['feedback']
-    if not isinstance(fb, dict):
+    given = limits['feedback']
+    if not isinstance(given, dict):
         return ['limits.feedback must be an object with max_rounds, max_new_declarations, max_total_cost_usd and max_total_duration_seconds']
     problems = []
-    extra = sorted(set(fb) - set(POLICY_KEYS))
+    extra = sorted(set(given) - set(POLICY_KEYS))
     if extra:
         problems.append(f'limits.feedback has unknown fields {extra}')
     checks = {
@@ -70,10 +72,10 @@ def validate_policy(limits):
         'max_total_duration_seconds': (_pos_num, 'a number > 0'),
     }
     for name, (ok, expected) in checks.items():
-        if name not in fb:
+        if name not in given:
             problems.append(f'limits.feedback.{name} is missing: all four feedback limits must be set (TK-RUN-011)')
-        elif not ok(fb[name]):
-            problems.append(f'limits.feedback.{name} must be {expected}, got {fb[name]!r}')
+        elif not ok(given[name]):
+            problems.append(f'limits.feedback.{name} must be {expected}, got {given[name]!r}')
     return problems
 
 
@@ -140,6 +142,29 @@ def scope_digest(scope):
     })
 
 
+@dataclass(frozen=True)
+class Target:
+    """What a feedback round is of (TK-RUN-011): the commit, the digest of the source under test and the approved
+    scope. A round goes on from the previous one only while all three are the same, and an observation is the same
+    observation only for the same three."""
+    commit: str | None
+    target_digest: str | None
+    scope: dict
+
+    @property
+    def scope_digest(self):
+        return scope_digest(self.scope)
+
+    def changed_since(self, prior):
+        """The names of what differs from the state of the previous round, in a fixed order; [] when none does."""
+        return [name for name, was, now in (('commit', prior.get('commit'), self.commit),
+                                            ('target_digest', prior.get('target_digest'), self.target_digest),
+                                            ('scope', prior.get('scope_digest'), self.scope_digest)) if was != now]
+
+    def digest_of(self, kind, normalized_subject):
+        return observation_digest(self.commit, self.target_digest, kind, normalized_subject)
+
+
 def _resource_for_route(subject, scope):
     """Match an in-scope route (e.g. /rest/v1/documents/export) to a declared resource name in scope.resources."""
     if not isinstance(scope, dict) or not isinstance(subject, str):
@@ -159,12 +184,12 @@ def _resource_for_route(subject, scope):
     return None
 
 
-def _state(round_num, commit, target_digest, sc_digest, cost, duration, seen):
+def _state(round_num, target, cost, duration, seen):
     return {
         'round': round_num,
-        'commit': commit,
-        'target_digest': target_digest,
-        'scope_digest': sc_digest,
+        'commit': target.commit,
+        'target_digest': target.target_digest,
+        'scope_digest': target.scope_digest,
         'total_cost_usd': round(cost, 12),
         'total_duration_seconds': round(duration, 6),
         'seen_digests': sorted(seen),
@@ -192,11 +217,10 @@ def _observation_group(group_id, obs, norm, requirement_id, resource, result, re
     }
 
 
-def evaluate(observations, policy, *, commit, target_digest, scope, env_failed, run_cost_usd, run_duration_seconds,
-             prior=None, items=None, the_map=None, declared=()):
+def evaluate(observations, policy, *, target, env_failed, run_cost_usd, run_duration_seconds,
+             prior=None, items=None, declaration_map=None, declared=()):
     """Evaluate bounded feedback for a run's observations (TK-RUN-010, TK-RUN-011).
     Returns (feedback_record, proposed_groups). None of the proposed declarations is executed in this run."""
-    sc_digest = scope_digest(scope)
     prior_round = prior['round'] if isinstance(prior, dict) else 0
     current_round = prior_round + 1
     prior_cost = float(prior['total_cost_usd']) if isinstance(prior, dict) else 0.0
@@ -225,7 +249,7 @@ def evaluate(observations, policy, *, commit, target_digest, scope, env_failed, 
             'stopped': stopped,
             'stop_reason': reason,
             'stop_detail': detail,
-            'state': _state(current_round if enabled else prior_round, commit, target_digest, sc_digest, cum_cost, cum_dur, seen),
+            'state': _state(current_round if enabled else prior_round, target, cum_cost, cum_dur, seen),
         }, list(groups))
 
     # 1. Policy not configured -> disabled, no observation-derived declarations (TK-RUN-011)
@@ -241,13 +265,7 @@ def evaluate(observations, policy, *, commit, target_digest, scope, env_failed, 
 
     # 3. Scope, commit, or target changed since prior round -> stop immediately (TK-RUN-011)
     if isinstance(prior, dict):
-        diffs = []
-        if prior.get('commit') != commit:
-            diffs.append('commit')
-        if prior.get('target_digest') != target_digest:
-            diffs.append('target_digest')
-        if prior.get('scope_digest') != sc_digest:
-            diffs.append('scope')
+        diffs = target.changed_since(prior)
         if diffs:
             return done(True, 'scope_changed',
                         f'feedback stopped because {", ".join(diffs)} changed since the previous round')
@@ -270,7 +288,7 @@ def evaluate(observations, policy, *, commit, target_digest, scope, env_failed, 
     novel, duplicates, this_round = [], 0, set()
     for obs in in_scope:
         norm = normalize_route(obs.get('subject', ''))
-        dig = observation_digest(commit, target_digest, obs.get('kind', 'route'), norm)
+        dig = target.digest_of(obs.get('kind', 'route'), norm)
         if dig in seen or dig in this_round:
             duplicates += 1
             continue
@@ -290,7 +308,7 @@ def evaluate(observations, policy, *, commit, target_digest, scope, env_failed, 
     capped = False
     for obs, norm, dig in novel:
         obs_truncated = 0
-        resource = _resource_for_route(obs.get('subject', ''), scope)
+        resource = _resource_for_route(obs.get('subject', ''), target.scope)
         matching_items = [
             it for it in items.values()
             if isinstance(it, dict) and not it.get('out_of_scope')
@@ -312,7 +330,7 @@ def evaluate(observations, policy, *, commit, target_digest, scope, env_failed, 
                 'requirement_id': item['item_id'],
                 'resource': resource,
             }
-            result, reason, made = candidate_declarations.declarations_for(pseudo_threat, items, the_map, declared)
+            result, reason, made = candidate_declarations.declarations_for(pseudo_threat, items, declaration_map, declared)
             kept = made[:min(candidate_declarations.PER_GROUP, left)]
             trunc = len(made) - len(kept)
             if trunc > 0:

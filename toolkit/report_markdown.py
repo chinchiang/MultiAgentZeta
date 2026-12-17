@@ -221,20 +221,20 @@ def _observations_section(doc):
     return lines + _feedback_lines(doc.get('feedback'))
 
 
-def _feedback_lines(fb):
+def _feedback_lines(record):
     """〈定義：有界回饋流程〉 (TK-RUN-011): the round, what it used, what it proposed and why it stopped, whether
     or not the run made any observation; a run without a feedback record has none."""
     lines = []
-    if isinstance(fb, dict):
+    if isinstance(record, dict):
         lines += ['', '### 有界回饋（TK-RUN-011）', '']
-        lines.append(f'- **狀態**：{FEEDBACK_ENABLED_LABELS[fb["enabled"]]}，第 {fb["round"]} 回合，'
-                     f'累計費用 ${fb["cumulative_cost_usd"]:.4f}、累計時間 {fb["cumulative_duration_seconds"]:.2f} 秒')
-        lines.append(f'- **觀測摘要**：新增範圍內 {fb["in_scope_new"]} 筆、重複略過 {fb["duplicates_skipped"]} 筆、'
-                     f'範圍外保留 {fb["out_of_scope_held"]} 筆；提出候選宣告 {fb["proposed_declarations"]} 筆'
-                     + (f'（截斷 {fb["truncated"]} 筆）' if fb['truncated'] else ''))
-        if fb['stopped']:
-            label = FEEDBACK_STOP_LABELS.get(fb['stop_reason'], fb['stop_reason'])
-            lines.append(f'- **停止條件**：{label}' + (f'（{_inline(fb["stop_detail"])}）' if fb.get('stop_detail') else ''))
+        lines.append(f'- **狀態**：{FEEDBACK_ENABLED_LABELS[record["enabled"]]}，第 {record["round"]} 回合，'
+                     f'累計費用 ${record["cumulative_cost_usd"]:.4f}、累計時間 {record["cumulative_duration_seconds"]:.2f} 秒')
+        lines.append(f'- **觀測摘要**：新增範圍內 {record["in_scope_new"]} 筆、重複略過 {record["duplicates_skipped"]} 筆、'
+                     f'範圍外保留 {record["out_of_scope_held"]} 筆；提出候選宣告 {record["proposed_declarations"]} 筆'
+                     + (f'（截斷 {record["truncated"]} 筆）' if record['truncated'] else ''))
+        if record['stopped']:
+            label = FEEDBACK_STOP_LABELS.get(record['stop_reason'], record['stop_reason'])
+            lines.append(f'- **停止條件**：{label}' + (f'（{_inline(record["stop_detail"])}）' if record.get('stop_detail') else ''))
     return lines
 
 
