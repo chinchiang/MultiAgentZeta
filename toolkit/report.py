@@ -401,7 +401,7 @@ def _model_review_problems(doc):
     this_review = {g.get('group_id') for g in (reviewed or {}).get('groups') or [] if isinstance(g, dict) and g.get('status') == 'accepted'}
     carried_only = lambda t: isinstance(t.get('carried_from'), dict) and t.get('group_id') not in this_review  # noqa: E731
     for t in found:
-        from_model = t.get('source') == 'model'
+        from_model = t.get('source') in threats.CANDIDATE_SOURCES  # a candidate: from a model or an observation
         if from_model and (t.get('entries') or not t.get('candidate_id')):
             problems.append(f'threats: {t.get("threat_id")!r} is from the model: it names its candidate and no extracted entry')
         if from_model and (t.get('state') == 'scheduled') != bool(t.get('declarations')):
@@ -558,7 +558,7 @@ def _threat_problems(doc):
     recorded = {e.get('test_id') for e in _list(doc, 'execution_records') if isinstance(e, dict) and isinstance(e.get('test_id'), str)}
     for t in found:
         mine = sorted(d for (threat, d) in converted if threat == t.get('threat_id') and isinstance(d, str))
-        if t.get('source') == 'model':  # its tests are the declarations listed for its candidate group (#194)
+        if t.get('source') in threats.CANDIDATE_SOURCES:  # its tests are the declarations listed for its group (#194)
             mine = sorted(c['declaration'] for c in conversions if c.get('result') == 'converted'
                           and isinstance(c.get('candidate'), dict) and c['candidate'].get('group_id') == t.get('group_id')
                           and isinstance(c.get('declaration'), str))
@@ -1160,7 +1160,7 @@ GATE_LABELS = {'accepted': '進入威脅清單', 'needs_evidence': '進入補證
 MISSING_LABELS = {'object_link': '連不到盤點到的入口或物件', 'requirement_link': '連不到確認清單的需求',
                   'path': '所附的程式路徑在這個提交中無法走通'}
 PATH_LABELS = {'none': '未附程式路徑', 'complete': '附有可走通的程式路徑', 'incomplete': '所附程式路徑無法走通'}
-THREAT_SOURCE_LABELS = {'requirement': '需求', 'model': '模型候選'}
+THREAT_SOURCE_LABELS = {'requirement': '需求', 'model': '模型候選', 'observation': '觀測候選'}
 THREAT_STATE_LABELS = {'scheduled': '已排程', 'untested': '未測試', 'unsupported': '不支援（需人工驗證）'}
 THREAT_OPERATION_LABELS = {'read': '讀取', 'create': '新增', 'update': '修改', 'delete': '刪除'}
 CONVERSION_LABELS = {'converted': '成功', 'unsupported': '不支援', 'precondition_insufficient': '前置條件不足',

@@ -791,7 +791,7 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
                                    else REVIEW_NOT_SENT_UNREAD)
     doc['limits'] = _limits_report(state)  # the time the review took is part of what the run used
     if doc['model_review']:
-        from_model = _model_threats(state, doc['model_review'], [t for t in doc['threats'] if t['source'] != 'model'])
+        from_model = _model_threats(state, doc['model_review'], [t for t in doc['threats'] if t['source'] == threats.SOURCE])
         # a candidate group an earlier run raised and this review raises again is one threat, with its tests (#194)
         again = {t['group_id']: t for t in doc['threats'] if t.get('carried_from')}
         for threat in from_model:

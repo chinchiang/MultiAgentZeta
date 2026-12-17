@@ -19,7 +19,7 @@ import re
 
 from toolkit import candidate_declarations, control, threats
 
-RULE = 'bounded-feedback-v1'
+RULE = threats.FEEDBACK_RULE
 POLICY_KEYS = ('max_rounds', 'max_new_declarations', 'max_total_cost_usd', 'max_total_duration_seconds')
 PRIOR_KEYS = ('round', 'commit', 'target_digest', 'scope_digest', 'total_cost_usd', 'total_duration_seconds', 'seen_digests')
 STOP_REASONS = (
@@ -244,14 +244,16 @@ def evaluate(observations, policy, *, commit, target_digest, scope, env_failed, 
 
     # 5. Filter in-scope observations and deduplicate by (commit, target_digest, kind, normalized_subject)
     in_scope = [o for o in obs_list if isinstance(o, dict) and o.get('scope') == 'in_scope']
-    novel, duplicates = [], 0
+    # An observation is recorded as seen only once all its declarations were proposed (below): the per-round cap
+    # throttles, and what it cut off comes back in the next round instead of being taken for a repeat.
+    novel, duplicates, this_round = [], 0, set()
     for obs in in_scope:
         norm = normalize_route(obs.get('subject', ''))
         dig = observation_digest(commit, target_digest, obs.get('kind', 'route'), norm)
-        if dig in seen:
+        if dig in seen or dig in this_round:
             duplicates += 1
             continue
-        seen.add(dig)
+        this_round.add(dig)
         novel.append((obs, norm, dig))
 
     if not novel:
@@ -266,6 +268,7 @@ def evaluate(observations, policy, *, commit, target_digest, scope, env_failed, 
     total_truncated = 0
     capped = False
     for obs, norm, dig in novel:
+        obs_truncated = 0
         resource = _resource_for_route(obs.get('subject', ''), scope)
         matching_items = [
             it for it in items.values()
@@ -292,6 +295,7 @@ def evaluate(observations, policy, *, commit, target_digest, scope, env_failed, 
                 'limit': None,
                 'declarations': [],
             })
+            seen.add(dig)
             continue
         for idx, item in enumerate(matching_items):
             gid = f'FB-{dig[7:15]}' if idx == 0 else f'FB-{dig[7:15]}-{idx + 1}'
@@ -307,6 +311,7 @@ def evaluate(observations, policy, *, commit, target_digest, scope, env_failed, 
             if trunc > 0:
                 capped = True
                 total_truncated += trunc
+                obs_truncated += trunc
             if result == 'listed' and not kept:
                 result = 'not_listed'
                 reason = f'feedback round lists at most {policy["max_new_declarations"]} new declarations; cap reached'
@@ -327,6 +332,8 @@ def evaluate(observations, policy, *, commit, target_digest, scope, env_failed, 
                 'limit': candidate_declarations.LIMIT if result == 'listed' else None,
                 'declarations': [{'declaration': d, 'digest': control.json_digest(d)} for d in kept],
             })
+        if not obs_truncated:
+            seen.add(dig)
 
     if capped:
         return done(True, 'max_new_declarations_reached',

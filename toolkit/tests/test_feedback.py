@@ -136,6 +136,19 @@ class BoundedFeedbackAcceptanceScenarios(unittest.TestCase):
         self.assertEqual(fb['proposed_declarations'], 1)
         self.assertGreater(fb['truncated'], 0)
 
+    def test_an_observation_cut_off_by_the_cap_is_not_seen_and_comes_back_in_the_next_round(self):
+        # the per-round cap throttles; it does not drop what it cut off (TK-RUN-011)
+        res1, _ = run_with_feedback('/rest/v1/documents/export', fb_policy={**POLICY, 'max_new_declarations': 1})
+        prior = res1.report['feedback']['state']
+        self.assertEqual(prior['seen_digests'], [])
+        res2, _ = run_with_feedback('/rest/v1/documents/export', fb_policy={**POLICY, 'max_new_declarations': 20},
+                                    prior=prior)
+        self.assertEqual(report.validate(res2.report), [])
+        fb2 = res2.report['feedback']
+        self.assertEqual((fb2['in_scope_new'], fb2['duplicates_skipped'], fb2['stopped']), (1, 0, False))
+        self.assertGreater(fb2['proposed_declarations'], 1)
+        self.assertEqual(len(fb2['state']['seen_digests']), 1)
+
     def test_multi_round_limits_scope_change_and_env_failure_stop(self):
         res1, _ = run_with_feedback('/rest/v1/documents/export', fb_policy={**POLICY, 'max_new_declarations': 20})
         base_prior = res1.report['feedback']['state']
@@ -182,6 +195,54 @@ class BoundedFeedbackAcceptanceScenarios(unittest.TestCase):
         bad2 = copy.deepcopy(res.report)
         bad2['feedback'].update(stopped=True, stop_reason='max_total_cost_exceeded', proposed_declarations=1)
         self.assertTrue(any('must propose 0 declarations' in p for p in report.validate(bad2)))
+
+
+class AnAcceptedObservationDeclarationInTheNextRun(unittest.TestCase):
+    """〈定義：有界回饋流程〉, 〈定義：威脅清單與受控轉換〉 候選來源的宣告: a declaration listed for an observation and
+    accepted by a person runs in the next run, and the threat it belongs to says it came from an observation,
+    not from a model."""
+
+    def test_the_carried_threat_is_from_an_observation(self):
+        import io
+        import json
+        import tempfile
+        from pathlib import Path
+        from toolkit import control, declaration_decisions as decisions, scan_cli, threats
+        from toolkit.tests.test_declaration_decisions import NOW, PROJECT
+        work = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__('shutil').rmtree, work)
+        m = one_case('READ-other-tenant')
+        m['limits']['feedback'] = {**POLICY, 'max_new_declarations': 20}
+        (work / 'manifest.json').write_text(json.dumps(m), encoding='utf-8')
+        world = scripted.World(attempt=(302, None), location='/rest/v1/documents/export')
+        prepare, _ = scripted.prepare_with(world, declaration_map=sample_map())
+        err = io.StringIO()
+        self.assertEqual(scan_cli.main(['--manifest', str(work / 'manifest.json'), '--out', str(work / 'report')],
+                                       io.StringIO(), err, prepare=prepare, clear=lambda project: 'absent'), 0, err.getvalue())
+        proposals = work / 'report' / 'candidate-declarations.json'
+        group = next(g for g in json.loads(proposals.read_text(encoding='utf-8'))['groups']
+                     if g['rule'] == feedback.RULE and g['declarations'])
+        record = work / 'control' / 'declaration-decisions.json'
+        chosen = group['declarations'][0]['declaration']['test_id']
+        common = ['--proposals', str(proposals), '--record', str(record), '--project', str(PROJECT)]
+        out = io.StringIO()
+        self.assertEqual(decisions.main(['accept', *common, '--confirmer', 'alice', '--reason', 'worth a test',
+                                         '--declaration', chosen, '--new'], out, now=NOW), 0, out.getvalue())
+        out = io.StringIO()
+        self.assertEqual(decisions.main(['export', *common], out), 0, out.getvalue())
+        given = json.loads(out.getvalue())
+        m2 = one_case('READ-other-tenant')
+        m2['tests'] += given['tests']
+        m2.update({k: given[k] for k in ('candidate_declarations', 'declaration_decisions')})
+        prepare, _ = scripted.prepare_with(scripted.World(attempt=(403, [])), declaration_map=sample_map())
+        rep = scan.run(m2, prepare=prepare).report
+        self.assertEqual(report.validate(rep), [])
+        found = [t for t in rep['threats'] if t.get('group_id') == group['group_id']]
+        self.assertEqual(len(found), 1)
+        self.assertEqual((found[0]['source'], found[0]['state'], found[0]['declarations']),
+                         (threats.OBSERVATION, 'scheduled', [chosen]))
+        self.assertEqual(found[0]['carried_from']['digest'], control.file_digest(proposals))
+        self.assertFalse([t for t in rep['threats'] if t['source'] == 'model'])
 
 
 if __name__ == '__main__':

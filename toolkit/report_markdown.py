@@ -4,7 +4,7 @@
 import json
 import re
 
-from toolkit import control, policy
+from toolkit import control, policy, threats
 from toolkit.report import (
     REVIEW_LABELS,
     validate,
@@ -209,7 +209,7 @@ def _observations_section(doc):
     found = doc.get('observations') or []
     lines = ['', '## 未驗證清單（新觀測）', '']
     if not found:
-        return lines + ['（本次執行沒有觀測到計畫與盤點之外的路由、資料流或前置條件）']
+        return lines + ['（本次執行沒有觀測到計畫與盤點之外的路由、資料流或前置條件）'] + _feedback_lines(doc.get('feedback'))
     lines += [f'- 觀測到 {len(found)} 項計畫與盤點之外的內容。觀測只記錄，不產生新的測試或執行；'
               '以下各項都沒有驗證，不代表已涵蓋或安全（TK-RUN-010）。', '',
               '| 種類 | 對象 | 範圍判定 | 處置 | 來源（執行紀錄／證據／通道） | 原因 |', '| :--- | :--- | :--- | :--- | :--- | :--- |']
@@ -217,7 +217,13 @@ def _observations_section(doc):
         sources = '；'.join(f'{_tcode(s["execution_id"])}／{_tcode(s["evidence_id"])}／{OBSERVATION_CHANNEL_LABELS[s["channel"]]}' for s in o['sources'])
         lines.append(f'| {OBSERVATION_KIND_LABELS[o["kind"]]} | {_tcode(o["subject"])} | {OBSERVATION_SCOPE_LABELS[o["scope"]]} | '
                      f'{OBSERVATION_DISPOSITION_LABELS[o["disposition"]]} | {sources} | {_cell(o["reason"])} |')
-    fb = doc.get('feedback')
+    return lines + _feedback_lines(doc.get('feedback'))
+
+
+def _feedback_lines(fb):
+    """〈定義：有界回饋流程〉 (TK-RUN-011): the round, what it used, what it proposed and why it stopped, whether
+    or not the run made any observation; a run without a feedback record has none."""
+    lines = []
     if isinstance(fb, dict):
         lines += ['', '### 有界回饋（TK-RUN-011）', '']
         lines.append(f'- **狀態**：{"已啟用" if fb["enabled"] else "未啟用"}，第 {fb["round"]} 回合，'
@@ -393,7 +399,7 @@ def _threats_section(doc):
                if isinstance(e.get('test_id'), str)}  # a declaration whose id is not text has a record all the same
     for t in found:
         detail = _codes(t['declarations'], cell=True) if t['state'] == 'scheduled' else _cell(t['reason'])
-        if t['source'] == 'model':  # #190: the tests of its requirement and resource, and what they do not show
+        if t['source'] in threats.CANDIDATE_SOURCES:  # #190: the tests of its requirement and resource, and what they do not show
             ran = '、'.join(f'{_tcode(d)}（{RESULT_LABELS[results[d]]}）' if d in results else _tcode(d)
                            for d in t.get('related_tests') or [])
             detail = (f'同一個需求與資源有測試：{ran}。這不表示候選主張的路徑被測過，候選不因此排除' if ran

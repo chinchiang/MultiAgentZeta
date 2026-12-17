@@ -27,6 +27,12 @@ STRIDE = {'read': ['information_disclosure', 'elevation_of_privilege'],
           'delete': ['tampering', 'elevation_of_privilege']}
 WEAKNESS = 'object-level-authorization'
 SOURCE = 'requirement'  # where a threat of this version comes from; a model's candidate would say so
+# Where a candidate threat comes from: a model's candidate (TK-REV-020), or an in-scope observation of bounded feedback
+# (〈定義：有界回饋流程〉, TK-RUN-010). Both are candidates, not results; neither is a threat from the requirements.
+MODEL, OBSERVATION = 'model', 'observation'
+CANDIDATE_SOURCES = (MODEL, OBSERVATION)
+FEEDBACK_RULE = 'bounded-feedback-v1'  # the rule of the candidate groups bounded feedback lists (toolkit.feedback)
+_ORIGINS = {MODEL: 'the model review', OBSERVATION: 'an in-scope observation (bounded feedback)'}
 # TK-DAT-010: the preconditions of a conversion, and its outcomes.
 PRECONDITIONS = ('requirement_confirmed', 'target_in_scope', 'identities_and_data', 'template_applies',
                  'observable', 'limits_and_cleanup', 'candidate_confirmed')
@@ -124,11 +130,11 @@ RELATED_NONE = ('raised by the model review: a candidate, not a result. No test 
 
 
 # 候選來源的宣告 (#194): what a threat from the model says once declarations listed for it were confirmed.
-CARRIED_TESTED = ('raised by the model review of run {run}: a candidate, not a result. {n} declaration(s) the rule listed '
+CARRIED_TESTED = ('raised by {origin} of run {run}: a candidate, not a result. {n} declaration(s) the rule listed '
                   'for it were confirmed and became tests (their results are with each test). They try the requirement '
                   'on this resource with the rows and identities of the test data map; a path the candidate claims '
                   'that those cannot express is not tried by them')
-CARRIED_NONE = ('raised by the model review of run {run}: a candidate, not a result. No declaration listed for it '
+CARRIED_NONE = ('raised by {origin} of run {run}: a candidate, not a result. No declaration listed for it '
                 'became a test: {why}')
 
 
@@ -158,25 +164,28 @@ def not_reproduced(proposals, conversions, executions):
 
 
 def carried(proposals, ref, conversions, items, settled):
-    """The threats from the model that an earlier run raised and this run has declarations for
+    """The candidate threats that an earlier run raised and this run has declarations for
     (〈定義：威脅清單與受控轉換〉 候選來源的宣告): one for each candidate group of the candidate declarations file that a declaration
     of this run names. proposals is that file and ref its reference, conversions the run's conversion records,
     items the confirmation items by id, settled the threats from the requirements. A threat is scheduled when one
     of its declarations became a test, and untested, with why, when none did. A group whose confirmation item
-    the list no longer holds gets no threat: its declarations were refused for that, and say so."""
+    the list no longer holds gets no threat: its declarations were refused for that, and say so. A group bounded
+    feedback listed (its rule is FEEDBACK_RULE) is a threat from an observation; any other, from the model."""
     out = []
     for group in (proposals or {}).get('groups', []):
         converted, refused = candidate_tests(group['group_id'], conversions)
         item = items.get(group['requirement_id'])
         if not (converted or refused) or item is None:
             continue
-        threat = {'threat_id': group['threat_id'], 'source': 'model', 'rule': group['rule'],
+        source = OBSERVATION if group['rule'] == FEEDBACK_RULE else MODEL
+        origin = _ORIGINS[source]
+        threat = {'threat_id': group['threat_id'], 'source': source, 'rule': group['rule'],
                   'requirement_id': group['requirement_id'], 'requirement_version': item['version'],
                   'requirement_status': item['status'], 'resource': group['resource'], 'operation': None,
                   'weakness': group['weakness'], 'stride': [], 'entries': [],
                   'state': 'scheduled' if converted else 'untested',
-                  'reason': (CARRIED_TESTED.format(run=proposals['run_id'], n=len(converted)) if converted
-                             else CARRIED_NONE.format(run=proposals['run_id'], why='; '.join(refused))),
+                  'reason': (CARRIED_TESTED.format(origin=origin, run=proposals['run_id'], n=len(converted)) if converted
+                             else CARRIED_NONE.format(origin=origin, run=proposals['run_id'], why='; '.join(refused))),
                   'templates': [], 'declarations': converted,
                   'candidate_id': group['candidate_id'], 'checklist_item': group['checklist_item'],
                   'group_id': group['group_id'], 'candidate_ids': list(group['candidate_ids']),

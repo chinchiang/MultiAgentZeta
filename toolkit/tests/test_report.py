@@ -2357,3 +2357,49 @@ class TheAuthorizationARunNamesIsChecked(unittest.TestCase):
         del doc['authorization']['checked_at']
         self.assertTrue(report.validate(doc))
 
+
+
+class TheFeedbackRecord(unittest.TestCase):
+    """〈定義：有界回饋流程〉 (TK-RUN-011, #196), CODING_STANDARDS rule 9: the feedback record has the fields the
+    schema lists and no other, and its stop says why; the example report holds one written here by hand."""
+
+    def problems(self, change):
+        doc = valid_report()
+        change(doc['feedback'])
+        return report.validate(doc)
+
+    def test_the_example_is_valid_and_its_stop_is_shown(self):
+        self.assertEqual(self.problems(lambda fb: None), [])
+        md = report.render_markdown(valid_report())
+        self.assertIn('### 有界回饋（TK-RUN-011）', md)
+        self.assertIn('已啟用，第 1 回合，累計費用 $0.0000、累計時間 12.00 秒', md)
+        self.assertIn(f'- **停止條件**：{report.FEEDBACK_STOP_LABELS["no_new_information"]}', md)
+
+    def test_a_report_without_feedback_is_valid(self):
+        doc = valid_report()
+        del doc['feedback']
+        self.assertEqual(report.validate(doc), [])
+        self.assertNotIn('有界回饋', report.render_markdown(doc))
+
+    def test_a_missing_or_undeclared_field_is_refused(self):
+        for field in ('stop_reason', 'state', 'truncated'):
+            with self.subTest(missing=field):
+                self.assertNotEqual(self.problems(lambda fb: fb.pop(field)), [])
+        self.assertNotEqual(self.problems(lambda fb: fb.update(verdict='safe')), [])
+        self.assertNotEqual(self.problems(lambda fb: fb['state'].update(extra=1)), [])
+
+    def test_a_stop_reason_is_one_of_the_spec(self):
+        self.assertNotEqual(self.problems(lambda fb: fb.update(stop_reason='tired')), [])
+        self.assertNotEqual(self.problems(lambda fb: fb['state'].update(seen_digests=['not-a-digest'])), [])
+
+    def test_a_stop_says_why_and_a_run_that_did_not_stop_says_no_reason(self):
+        self.assertTrue(any('stop_reason is null' in p for p in self.problems(lambda fb: fb.update(stop_reason=None))))
+        self.assertTrue(any('stopped is false' in p
+                            for p in self.problems(lambda fb: fb.update(stopped=False))))
+        self.assertEqual(self.problems(lambda fb: fb.update(stopped=False, stop_reason=None, stop_detail=None)), [])
+
+    def test_only_the_cap_stops_with_declarations_proposed(self):
+        some = {'in_scope_new': 1, 'proposed_groups': 1, 'proposed_declarations': 2}
+        self.assertTrue(any('must propose 0 declarations' in p for p in self.problems(lambda fb: fb.update(**some))))
+        self.assertEqual(self.problems(lambda fb: fb.update(**some, stop_reason='max_new_declarations_reached',
+                                                            truncated=1)), [])
