@@ -44,6 +44,11 @@ def state_record(prior=None):
     return path
 
 
+def valid_feedback_report():
+    """The example report of tests/fixtures, which holds a feedback record written by hand."""
+    return json.loads((Path(__file__).with_name('fixtures') / 'report-valid.json').read_text(encoding='utf-8'))
+
+
 def run_with_feedback(location, fb_policy=POLICY, prior=None, status=302, record=None):
     """A run whose actor request is redirected to location. Its feedback state record is `record`, or a new one
     holding `prior` (the state an earlier round left; none for a first round)."""
@@ -66,17 +71,19 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
                          '/rest/v1/documents/<id>/versions/<id>')
         self.assertEqual(feedback.normalize_route('/rest/v1/documents/export'), '/rest/v1/documents/export')
 
-    def test_unconfigured_policy_disables_feedback_and_proposes_nothing(self):
-        obs = [{'id': 'obs-1', 'kind': 'route', 'subject': '/rest/v1/documents/export', 'scope': 'in_scope'}]
-        rec, groups = feedback.evaluate(
-            obs, None, target=feedback.Target(commit='abc', target_digest='sha256:' + 'a' * 64,
-                                  scope={'endpoints': ['/rest/v1/documents'], 'resources': ['documents']}),
-            env_failed=False, run_cost_usd=0.0, run_duration_seconds=1.0,
-        )
-        self.assertFalse(rec['enabled'])
-        self.assertTrue(rec['stopped'])
-        self.assertEqual(rec['stop_reason'], 'feedback_limits_not_set')
-        self.assertEqual(groups, [])
+    def test_without_limits_there_is_no_round_and_no_feedback_record(self):
+        record = state_record()
+        res, _ = run_with_feedback('/rest/v1/documents/export', fb_policy=None, record=record)
+        self.assertEqual(report.validate(res.report), [])
+        self.assertNotIn('feedback', res.report)
+        self.assertIsNone(res.candidate_declarations)
+        self.assertFalse(record.exists())  # the record is not touched
+        with self.assertRaises(ValueError):
+            feedback.evaluate([], None, target=feedback.Target(commit='abc', target_digest=None, scope={}),
+                              env_failed=False, run_cost_usd=0.0, run_duration_seconds=1.0)
+        doc = copy.deepcopy(valid_feedback_report())
+        doc['feedback']['stop_reason'] = 'feedback_limits_not_set'  # a reason no report can have
+        self.assertNotEqual(report.validate(doc), [])
 
     def test_malformed_policy_blocks_preflight(self):
         for bad in (
@@ -172,6 +179,44 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
                                                            'reason': 'the run was blocked: it ran no round'})
         self.assertEqual(rep['feedback']['stop_reason'], 'environment_failed')
         self.assertEqual(record.read_text(encoding='utf-8'), before)
+
+    def evaluate_with(self, made_per_group, cap, room=None):
+        """evaluate() for one observation and one confirmation item whose group the rule makes made_per_group
+        declarations for."""
+        from unittest import mock
+        from toolkit import candidate_declarations
+        obs = [{'id': 'obs-1', 'kind': 'route', 'subject': '/rest/v1/documents/export', 'scope': 'in_scope'}]
+        items = {'S2-OWNER-ONLY@documents': {'item_id': 'S2-OWNER-ONLY@documents', 'status': 'accepted',
+                                             'clause_id': 'S2-OWNER-ONLY', 'resource': 'documents'}}
+        made = [{'test_id': f'T{i}'} for i in range(made_per_group)]
+        with mock.patch.object(candidate_declarations, 'declarations_for', return_value=('listed', None, made)):
+            return feedback.evaluate(
+                obs, {**POLICY, 'max_new_declarations': cap},
+                target=feedback.Target(commit='abc', target_digest='sha256:' + 'a' * 64,
+                                       scope={'endpoints': ['/rest/v1/documents'], 'resources': ['documents']}),
+                env_failed=False, run_cost_usd=0.0, run_duration_seconds=1.0, items=items,
+                **({} if room is None else {'room': room}))
+
+    def test_the_per_group_limit_is_not_the_round_cap_and_does_not_hold_the_observation_back(self):
+        # 10 made, the group lists 8 (TK-RUN-008) as a group from the model does; the round's cap of 20 is not hit
+        rec, groups = self.evaluate_with(10, cap=20)
+        self.assertEqual([(len(g['declarations']), g['truncated']) for g in groups], [(8, 2)])
+        self.assertEqual((rec['stopped'], rec['stop_reason'], rec['truncated']), (False, None, 0))
+        self.assertEqual(len(rec['state']['seen_digests']), 1)  # not proposed again next round
+
+    def test_the_round_cap_cuts_and_holds_the_observation_back(self):
+        rec, groups = self.evaluate_with(10, cap=5)
+        self.assertEqual([(len(g['declarations']), g['truncated']) for g in groups], [(5, 5)])
+        self.assertEqual((rec['stop_reason'], rec['truncated']), ('max_new_declarations_reached', 3))
+        self.assertEqual(rec['state']['seen_digests'], [])
+
+    def test_the_room_left_in_the_file_bounds_the_round_too(self):
+        # the file holds at most PER_RUN declarations in all (TK-RUN-008): what the model's groups left
+        rec, groups = self.evaluate_with(8, cap=20, room=3)
+        self.assertEqual([len(g['declarations']) for g in groups], [3])
+        self.assertEqual((rec['stop_reason'], rec['truncated']), ('max_new_declarations_reached', 5))
+        rec, groups = self.evaluate_with(8, cap=20, room=0)
+        self.assertEqual([(g['result'], len(g['declarations'])) for g in groups], [('not_listed', 0)])
 
     def test_an_observation_with_no_confirmation_item_is_an_unsupported_group_and_is_seen(self):
         obs = [{'id': 'obs-1', 'kind': 'route', 'subject': '/rest/v1/documents/export', 'scope': 'in_scope'}]
@@ -391,6 +436,44 @@ class TheStateRecordOnTheCommandLine(unittest.TestCase):
         self.assertFalse(inside.exists())
         self.assertFalse((work / 'report').exists())
         self.assertEqual(world.http_calls, [])
+
+
+class TheCandidateDeclarationsFileOfARound(unittest.TestCase):
+    """〈定義：候選測試宣告〉 檔案, 〈定義：有界回饋流程〉: the groups a round lists for observations are in the
+    candidate declarations file, and the report names that file whether or not the run had a model review."""
+
+    def test_with_a_model_review_the_file_holds_both_and_the_report_counts_both(self):
+        from toolkit import adapters, control
+        from toolkit.tests.test_model_review_path import CANDIDATE, blocks, output, recorded
+        m = one_case('READ-other-tenant')
+        m['limits']['feedback'] = {**POLICY, 'max_new_declarations': 20}
+        adapter = adapters.Replay(recorded(documents=blocks(output([CANDIDATE], **{'CL-AUTHZ-OBJ-001': 'candidate'}))))
+        world = scripted.World(attempt=(302, None), location='/rest/v1/documents/export')
+        prepare, _ = scripted.prepare_with(world, declaration_map=sample_map())
+        res = scan.run(m, prepare=prepare, model=adapter, feedback_state=state_record())
+        self.assertEqual(report.validate(res.report), [])
+        rules = sorted({g['rule'] for g in res.candidate_declarations['groups']})
+        self.assertEqual(len(rules), 2)  # a review bundle's and bounded feedback's
+        self.assertIn(feedback.RULE, rules)
+        said = res.report['model_review']['candidate_declarations']
+        self.assertEqual(said['digest'], control.json_digest(res.candidate_declarations))
+        self.assertEqual(said['counts']['groups'], len(res.candidate_declarations['groups']))
+        self.assertNotIn('candidate_declarations', res.report['feedback'])
+
+    def test_without_a_model_review_the_feedback_record_names_the_file(self):
+        from toolkit import control
+        res, _ = run_with_feedback('/rest/v1/documents/export', fb_policy={**POLICY, 'max_new_declarations': 20})
+        self.assertEqual(report.validate(res.report), [])
+        self.assertIsNone(res.report['model_review'])
+        said = res.report['feedback']['candidate_declarations']
+        self.assertEqual((said['file'], said['digest']),
+                         ('candidate-declarations.json', control.json_digest(res.candidate_declarations)))
+        doc = copy.deepcopy(res.report)
+        del doc['feedback']['candidate_declarations']
+        self.assertTrue(any('candidate_declarations' in p for p in report.validate(doc)))
+        doc = copy.deepcopy(res.report)
+        doc['feedback']['candidate_declarations']['counts']['groups'] += 1
+        self.assertTrue(any('candidate_declarations' in p for p in report.validate(doc)))
 
 
 if __name__ == '__main__':

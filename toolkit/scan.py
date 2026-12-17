@@ -767,7 +767,8 @@ def _bounded_feedback(state, doc, cleanup, proposed):
         run_duration_seconds=doc['limits']['elapsed_seconds'],
         prior=prior, prior_unavailable=unavailable,
         items=getattr(state.listed, 'items', None) or {}, declaration_map=state.declaration_map,
-        declared=_planned_tests(manifest))
+        declared=_planned_tests(manifest),
+        room=candidate_declarations.PER_RUN - sum(len(g['declarations']) for g in (proposed or {}).get('groups', [])))
     # what this run did with the record: a state that could not be read is never written over, and a blocked run
     # ran no round to count
     not_written = ('the run was blocked: it ran no round' if blocked else
@@ -780,8 +781,9 @@ def _bounded_feedback(state, doc, cleanup, proposed):
     if not groups:
         return proposed
     proposed = _proposals_file((list(proposed['groups']) if proposed else []) + groups, records, doc['created_at'])
-    if doc.get('model_review'):
-        doc['model_review']['candidate_declarations'] = candidate_declarations.summary(proposed)
+    # the report names the file once: in the model review when there is one, else in the feedback record
+    (doc['model_review'] if doc.get('model_review') else record)['candidate_declarations'] = \
+        candidate_declarations.summary(proposed)
     return proposed
 
 

@@ -11,7 +11,7 @@ Interface:
   scope_digest(scope) -> sha256 digest
   Target(commit, target_digest, scope)  what a round is of: its scope_digest, changed_since(prior), digest_of(...)
   evaluate(observations, policy, *, target, env_failed, run_cost_usd, run_duration_seconds, prior=None,
-           prior_unavailable=None, items=None, declaration_map=None, declared=()) -> (record, groups)
+           prior_unavailable=None, items=None, declaration_map=None, declared=(), room=PER_RUN) -> (record, groups)
 
 In-scope dynamic observations follow the exact same controlled path as model candidates: they only propose
 candidate test declarations for human confirmation and a later run, never triggering execution in the current
@@ -28,7 +28,6 @@ RULE = threats.FEEDBACK_RULE
 POLICY_KEYS = ('max_rounds', 'max_new_declarations', 'max_total_cost_usd', 'max_total_duration_seconds')
 PRIOR_KEYS = ('round', 'commit', 'target_digest', 'scope_digest', 'total_cost_usd', 'total_duration_seconds', 'seen_digests')
 STOP_REASONS = (
-    'feedback_limits_not_set',
     'feedback_state_unavailable',
     'environment_failed',
     'scope_changed',
@@ -268,12 +267,14 @@ def _observation_group(group_id, obs, norm, requirement_id, resource, result, re
 
 
 def evaluate(observations, policy, *, target, env_failed, run_cost_usd, run_duration_seconds,
-             prior=None, prior_unavailable=None, items=None, declaration_map=None, declared=()):
+             prior=None, prior_unavailable=None, items=None, declaration_map=None, declared=(),
+             room=candidate_declarations.PER_RUN):
     """Evaluate bounded feedback for a run's observations (TK-RUN-010, TK-RUN-011).
     Returns (feedback_record, proposed_groups). None of the proposed declarations is executed in this run.
     prior is the state the last round left (None for the first round); prior_unavailable says why there is no state
     to go on from, when there is none: a round that cannot know what came before it proposes nothing, or the limits
-    across rounds would not hold."""
+    across rounds would not hold. room is how many declarations the candidate declarations file can still take
+    (PER_RUN less what the model's groups listed)."""
     prior_round = prior['round'] if isinstance(prior, dict) else 0
     current_round = prior_round + 1
     prior_cost = float(prior['total_cost_usd']) if isinstance(prior, dict) else 0.0
@@ -305,29 +306,27 @@ def evaluate(observations, policy, *, target, env_failed, run_cost_usd, run_dura
             'state': _state(current_round if enabled else prior_round, target, cum_cost, cum_dur, seen),
         }, list(groups))
 
-    # 1. Policy not configured -> disabled, no observation-derived declarations (TK-RUN-011)
+    # Without limits.feedback there is no round, and no feedback record (scan does not call this then)
     if not isinstance(policy, dict):
-        return done(True, 'feedback_limits_not_set',
-                    'limits.feedback is not configured in ScanManifest; no observation-derived candidate declarations are generated',
-                    enabled=False)
+        raise ValueError('evaluate() needs the limits.feedback of the ScanManifest: without it there is no round')
 
-    # 2. No state of the earlier rounds to go on from -> nothing is proposed (TK-RUN-011)
+    # 1. No state of the earlier rounds to go on from -> nothing is proposed (TK-RUN-011)
     if prior_unavailable:
         return done(True, 'feedback_state_unavailable', prior_unavailable, enabled=False)
 
-    # 3. Environment failed -> stop immediately (TK-RUN-011)
+    # 2. Environment failed -> stop immediately (TK-RUN-011)
     if env_failed:
         return done(True, 'environment_failed',
                     'the test environment failed or was blocked; bounded feedback stopped without proposing new declarations')
 
-    # 4. Scope, commit, or target changed since prior round -> stop immediately (TK-RUN-011)
+    # 3. Scope, commit, or target changed since prior round -> stop immediately (TK-RUN-011)
     if isinstance(prior, dict):
         diffs = target.changed_since(prior)
         if diffs:
             return done(True, 'scope_changed',
                         f'feedback stopped because {", ".join(diffs)} changed since the previous round')
 
-    # 5. Round, cumulative cost, or cumulative duration limit exceeded -> stop immediately (TK-RUN-011)
+    # 4. Round, cumulative cost, or cumulative duration limit exceeded -> stop immediately (TK-RUN-011)
     if current_round > policy['max_rounds']:
         return done(True, 'max_rounds_exceeded',
                     f'feedback round {current_round} exceeds max_rounds ({policy["max_rounds"]})')
@@ -338,7 +337,7 @@ def evaluate(observations, policy, *, target, env_failed, run_cost_usd, run_dura
         return done(True, 'max_total_duration_exceeded',
                     f'cumulative duration {cum_dur:.2f}s exceeds max_total_duration_seconds ({policy["max_total_duration_seconds"]}s)')
 
-    # 6. Filter in-scope observations and deduplicate by (commit, target_digest, kind, normalized_subject)
+    # 5. Filter in-scope observations and deduplicate by (commit, target_digest, kind, normalized_subject)
     in_scope = [o for o in obs_list if isinstance(o, dict) and o.get('scope') == 'in_scope']
     # An observation is recorded as seen only once all its declarations were proposed (below): the per-round cap
     # throttles, and what it cut off comes back in the next round instead of being taken for a repeat.
@@ -357,9 +356,13 @@ def evaluate(observations, policy, *, target, env_failed, run_cost_usd, run_dura
                   else 'no new in-scope observations were recorded' + (' (out-of-scope redirects remain held)' if out_of_scope_held else ''))
         return done(True, 'no_new_information', detail, in_scope_new=0, duplicates=duplicates)
 
-    # 7. Propose candidate test declarations for novel in-scope observations within max_new_declarations
+    # 6. Propose candidate test declarations for novel in-scope observations. A group lists at most PER_GROUP, as a
+    # group from the model does, and what that cuts is the group's (TK-RUN-008). The round lists at most
+    # max_new_declarations, and no more than the room left in the file (PER_RUN in all): what those cut comes back
+    # in the next round, and the round stops for it (TK-RUN-011).
     items = items or {}
-    left = policy['max_new_declarations']
+    cap = min(policy['max_new_declarations'], max(room, 0))
+    left = cap
     groups = []
     total_truncated = 0
     capped = False
@@ -388,18 +391,20 @@ def evaluate(observations, policy, *, target, env_failed, run_cost_usd, run_dura
                 'resource': resource,
             }
             result, reason, made = candidate_declarations.declarations_for(pseudo_threat, items, declaration_map, declared)
-            kept = made[:min(candidate_declarations.PER_GROUP, left)]
-            trunc = len(made) - len(kept)
-            if trunc > 0:
+            in_group = made[:candidate_declarations.PER_GROUP]
+            kept = in_group[:left]
+            cut = len(in_group) - len(kept)  # by the round's cap: comes back next round
+            if cut > 0:
                 capped = True
-                total_truncated += trunc
-                obs_truncated += trunc
+                total_truncated += cut
+                obs_truncated += cut
             if result == 'listed' and not kept:
                 result = 'not_listed'
-                reason = f'feedback round lists at most {policy["max_new_declarations"]} new declarations; cap reached'
+                reason = (f'feedback round lists at most {cap} new declarations (max_new_declarations '
+                          f'{policy["max_new_declarations"]}, room left in the file {max(room, 0)}); cap reached')
             left -= len(kept)
             groups.append(_observation_group(gid, obs, norm, item['item_id'], resource, result, reason,
-                                             truncated=trunc, kept=kept))
+                                             truncated=len(made) - len(kept), kept=kept))
         if not obs_truncated:
             seen.add(dig)
 

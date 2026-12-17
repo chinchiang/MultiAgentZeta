@@ -2422,7 +2422,10 @@ class TheFeedbackRecord(unittest.TestCase):
         return doc
 
     def test_only_the_cap_stops_with_declarations_proposed(self):
-        some = {'in_scope_new': 1, 'proposed_groups': 1, 'proposed_declarations': 2}
+        named = {'file': 'candidate-declarations.json', 'rule': 'candidate-declarations-v2', 'digest': 'sha256:' + '4' * 64,
+                 'counts': {'groups': 1, 'declarations': 2, 'truncated': 1, 'listed': 1, 'unsupported': 0,
+                            'needs_manual': 0, 'not_listed': 0}}
+        some = {'in_scope_new': 1, 'proposed_groups': 1, 'proposed_declarations': 2, 'candidate_declarations': named}
         self.assertTrue(any('must propose 0 declarations' in p for p in self.problems(lambda fb: fb.update(**some))))
         self.assertEqual(self.problems(lambda fb: fb.update(**some, stop_reason='max_new_declarations_reached',
                                                             truncated=1)), [])

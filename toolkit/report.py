@@ -423,15 +423,25 @@ def _model_review_problems(doc):
             problems.append(f'threats: {t.get("threat_id")!r} is from the requirements and names related threats or tests')
     # 〈定義：候選測試宣告〉 (#192): the file is one group for each threat from the model that names no related test
     uncovered = sum(t.get('source') == 'model' and not t.get('related_tests') and not carried_only(t) for t in found)
+    # 〈定義：有界回饋流程〉: the groups a feedback round listed for observations are in the same file
+    feedback_round = doc.get('feedback') if isinstance(doc.get('feedback'), dict) else {}
+    observed = feedback_round.get('proposed_groups') if isinstance(feedback_round.get('proposed_groups'), int) else 0
     proposed = (reviewed or {}).get('candidate_declarations')
-    if (proposed is not None) != bool(reviewed and uncovered):
-        problems.append('model_review: candidate_declarations is there exactly when a threat from the model names no related test')
+    if (proposed is not None) != bool(reviewed and (uncovered or observed)):
+        problems.append('model_review: candidate_declarations is there exactly when a threat from the model names no '
+                        'related test, or the feedback round listed groups')
     elif isinstance(proposed, dict) and isinstance(proposed.get('counts'), dict):
         said = proposed['counts']
-        if said.get('groups') != uncovered or said.get('groups') != sum(
+        if said.get('groups') != uncovered + observed or said.get('groups') != sum(
                 said.get(r) if isinstance(said.get(r), int) else -1 for r in ('listed', 'unsupported', 'needs_manual', 'not_listed')):
             problems.append('model_review: the counts of candidate_declarations are not one group for each threat from '
-                            'the model that names no related test, each with one result')
+                            'the model that names no related test and each group of the feedback round, each with one result')
+    named = feedback_round.get('candidate_declarations')
+    if (named is not None) != bool(not reviewed and observed):
+        problems.append('feedback: candidate_declarations is there exactly when the round listed groups and the run had '
+                        'no model review')
+    elif isinstance(named, dict) and isinstance(named.get('counts'), dict) and named['counts'].get('groups') != observed:
+        problems.append('feedback: the counts of candidate_declarations are not the groups the round listed')
     candidates = [c for c in (reviewed or {}).get('candidates') or [] if isinstance(c, dict)]
     grouped = [g for g in (reviewed or {}).get('groups') or [] if isinstance(g, dict)]
     members = lambda g: sorted(str(m.get('candidate_id')) for m in g.get('members') or [] if isinstance(m, dict))  # noqa: E731
@@ -1144,7 +1154,6 @@ FEEDBACK_STATE_READ_LABELS = {'read': '讀回前一輪的狀態', 'absent': '沒
                               'not_given': '沒有指定紀錄檔', 'not_read': '執行受阻，未讀取'}
 FEEDBACK_STATE_WRITTEN_LABELS = {True: '已寫入這一輪的狀態', False: '未寫入'}
 FEEDBACK_STOP_LABELS = {
-    'feedback_limits_not_set': '未設定回饋上限，不產生觀測候選宣告',
     'feedback_state_unavailable': '沒有可用的跨輪狀態紀錄，不提出觀測候選宣告',
     'environment_failed': '環境失效或受阻',
     'scope_changed': '範圍、提交或受測目標變更',

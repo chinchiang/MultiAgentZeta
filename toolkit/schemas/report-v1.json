@@ -388,10 +388,11 @@
         "truncated": {"type": "integer", "minimum": 0},
         "stopped": {"type": "boolean"},
         "stop_reason": {"type": ["string", "null"],
-                        "enum": ["feedback_limits_not_set", "feedback_state_unavailable", "environment_failed", "scope_changed",
+                        "enum": ["feedback_state_unavailable", "environment_failed", "scope_changed",
                                  "max_rounds_exceeded", "max_total_cost_exceeded", "max_total_duration_exceeded",
                                  "no_new_information", "max_new_declarations_reached", null]},
         "stop_detail": {"type": ["string", "null"]},
+        "candidate_declarations": {"type": "object", "additionalProperties": false, "required": ["file", "rule", "digest", "counts"], "properties": {"file": {"$ref": "#/$defs/text"}, "rule": {"$ref": "#/$defs/text"}, "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "counts": {"type": "object", "additionalProperties": false, "required": ["groups", "listed", "unsupported", "needs_manual", "not_listed", "declarations", "truncated"], "properties": {"groups": {"type": "integer", "minimum": 1}, "listed": {"type": "integer", "minimum": 0}, "unsupported": {"type": "integer", "minimum": 0}, "needs_manual": {"type": "integer", "minimum": 0}, "not_listed": {"type": "integer", "minimum": 0}, "declarations": {"type": "integer", "minimum": 0}, "truncated": {"type": "integer", "minimum": 0}}}}, "description": "The candidate declarations file, when the round listed groups and the run had no model review (the model review names it otherwise)."},
         "state_record": {
           "type": "object", "additionalProperties": false, "required": ["read", "written", "reason"],
           "properties": {
