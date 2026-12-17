@@ -62,7 +62,8 @@ def _declarations(threat, resource, clause, anonymous):
 
 
 def declarations_for(threat, items, declaration_map, declared):
-    """One group before the limits: (result, reason, declarations). threat needs requirement_id and resource."""
+    """One group before the limits: (result, reason, declarations). threat needs group_id, requirement_id and
+    resource."""
     item = items.get(threat['requirement_id']) or {}
     if declaration_map is None:
         return 'unsupported', 'the BuildRecipe has no test data map; without it no declaration can be made', []

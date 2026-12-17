@@ -202,7 +202,9 @@ def _observation_group(group_id, obs, norm, requirement_id, resource, result, re
     the fields a group from the model has (candidate_declarations.propose), with the observation in its place."""
     return {
         'group_id': group_id,
-        'threat_id': f'OBS:{obs["id"]}',
+        # one group for each confirmation item the observation is on: the item is part of the threat's identity, so
+        # the groups of one observation are different threats when a later run uses their declarations
+        'threat_id': f'OBS:{obs["id"]}:{requirement_id}',
         'candidate_id': obs['id'],
         'candidate_ids': [obs['id']],
         'checklist_item': 'observation:route',
@@ -336,13 +338,8 @@ def evaluate(observations, policy, *, target, outcome, earlier=Earlier(ABSENT), 
             continue
         for idx, item in enumerate(matching_items):
             gid = f'FB-{dig[7:15]}' if idx == 0 else f'FB-{dig[7:15]}-{idx + 1}'
-            pseudo_threat = {
-                'group_id': gid,
-                'threat_id': f'OBS:{obs["id"]}',
-                'requirement_id': item['item_id'],
-                'resource': resource,
-            }
-            result, reason, made = candidate_declarations.declarations_for(pseudo_threat, items, declaration_map, declared)
+            of_group = {'group_id': gid, 'requirement_id': item['item_id'], 'resource': resource}
+            result, reason, made = candidate_declarations.declarations_for(of_group, items, declaration_map, declared)
             in_group = made[:candidate_declarations.PER_GROUP]
             kept = in_group[:left]
             cut = len(in_group) - len(kept)  # by the round's cap: comes back next round

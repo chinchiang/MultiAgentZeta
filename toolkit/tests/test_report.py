@@ -2373,7 +2373,8 @@ class TheFeedbackRecord(unittest.TestCase):
         md = report.render_markdown(valid_report())
         self.assertIn('### 有界回饋（TK-RUN-011）', md)
         self.assertIn('已啟用，第 1 回合，累計費用 $0.0000、累計時間 12.00 秒', md)
-        self.assertIn(f'- **停止條件**：{report.FEEDBACK_STOP_LABELS["no_new_information"]}', md)
+        # written here, not taken from FEEDBACK_STOP_LABELS (CODING_STANDARDS rule 10)
+        self.assertIn('- **停止條件**：無新增有效範圍內觀測（no new in-scope observations were recorded）', md)
         self.assertIn('- **跨輪狀態紀錄**：沒有前一輪的紀錄（第 1 輪）；已寫入這一輪的狀態', md)
 
     def test_a_report_without_feedback_is_valid(self):

@@ -376,15 +376,13 @@ class AnAcceptedObservationDeclarationInTheNextRun(unittest.TestCase):
     accepted by a person runs in the next run, and the threat it belongs to says it came from an observation,
     not from a model."""
 
-    def test_the_carried_threat_is_from_an_observation(self):
+    def two_runs(self, groups_accepted):
+        """The first run lists declarations for an observation; a person accepts the first declaration of each of
+        the first groups_accepted groups that have one; the second run uses them. (report, groups, chosen)."""
         import io
-        import json
-        import tempfile
-        from pathlib import Path
-        from toolkit import control, declaration_decisions as decisions, scan_cli, threats
+        from toolkit import declaration_decisions as decisions, scan_cli
         from toolkit.tests.test_declaration_decisions import NOW, PROJECT
-        work = Path(tempfile.mkdtemp())
-        self.addCleanup(__import__('shutil').rmtree, work)
+        work = Path(tempfile.mkdtemp(dir=_RECORDS.name))
         m = one_case('READ-other-tenant')
         m['limits']['feedback'] = {**POLICY, 'max_new_declarations': 20}
         (work / 'manifest.json').write_text(json.dumps(m), encoding='utf-8')
@@ -395,15 +393,17 @@ class AnAcceptedObservationDeclarationInTheNextRun(unittest.TestCase):
                                         '--feedback-state', str(work / 'control' / 'feedback-state.json')],
                                        io.StringIO(), err, prepare=prepare, clear=lambda project: 'absent'), 0, err.getvalue())
         self.assertTrue((work / 'control' / 'feedback-state.json').exists())
-        proposals = work / 'report' / 'candidate-declarations.json'
-        group = next(g for g in json.loads(proposals.read_text(encoding='utf-8'))['groups']
-                     if g['rule'] == feedback.RULE and g['declarations'])
-        record = work / 'control' / 'declaration-decisions.json'
-        chosen = group['declarations'][0]['declaration']['test_id']
-        common = ['--proposals', str(proposals), '--record', str(record), '--project', str(PROJECT)]
+        self.proposals = work / 'report' / 'candidate-declarations.json'
+        groups = [g for g in json.loads(self.proposals.read_text(encoding='utf-8'))['groups']
+                  if g['rule'] == feedback.RULE and g['declarations']][:groups_accepted]
+        self.assertEqual(len(groups), groups_accepted)
+        chosen = [g['declarations'][0]['declaration']['test_id'] for g in groups]
+        common = ['--proposals', str(self.proposals), '--record', str(work / 'control' / 'declaration-decisions.json'),
+                  '--project', str(PROJECT)]
         out = io.StringIO()
         self.assertEqual(decisions.main(['accept', *common, '--confirmer', 'alice', '--reason', 'worth a test',
-                                         '--declaration', chosen, '--new'], out, now=NOW), 0, out.getvalue())
+                                         *[x for t in chosen for x in ('--declaration', t)], '--new'], out, now=NOW),
+                         0, out.getvalue())
         out = io.StringIO()
         self.assertEqual(decisions.main(['export', *common], out), 0, out.getvalue())
         given = json.loads(out.getvalue())
@@ -413,12 +413,26 @@ class AnAcceptedObservationDeclarationInTheNextRun(unittest.TestCase):
         prepare, _ = scripted.prepare_with(scripted.World(attempt=(403, [])), declaration_map=sample_map())
         rep = scan.run(m2, prepare=prepare).report
         self.assertEqual(report.validate(rep), [])
+        return rep, groups, chosen
+
+    def test_the_carried_threat_is_from_an_observation(self):
+        from toolkit import control, threats
+        rep, (group,), (chosen,) = self.two_runs(1)
         found = [t for t in rep['threats'] if t.get('group_id') == group['group_id']]
         self.assertEqual(len(found), 1)
         self.assertEqual((found[0]['source'], found[0]['state'], found[0]['declarations']),
                          (threats.OBSERVATION, 'scheduled', [chosen]))
-        self.assertEqual(found[0]['carried_from']['digest'], control.file_digest(proposals))
+        self.assertEqual(found[0]['carried_from']['digest'], control.file_digest(self.proposals))
         self.assertFalse([t for t in rep['threats'] if t['source'] == 'model'])
+
+    def test_each_group_of_one_observation_is_a_threat_of_its_own(self):
+        # one observation on a table with several S2 items lists a group for each item; each is its own threat
+        rep, groups, chosen = self.two_runs(2)
+        self.assertEqual(len({g['threat_id'] for g in groups}), 2)
+        found = {t['group_id']: t for t in rep['threats'] if t.get('group_id') in {g['group_id'] for g in groups}}
+        self.assertEqual(sorted(found), sorted(g['group_id'] for g in groups))
+        self.assertEqual([found[g['group_id']]['declarations'] for g in groups], [[c] for c in chosen])
+        self.assertEqual([found[g['group_id']]['threat_id'] for g in groups], [g['threat_id'] for g in groups])
 
 
 class TheStateRecordOnTheCommandLine(unittest.TestCase):
