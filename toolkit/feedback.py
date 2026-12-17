@@ -182,7 +182,9 @@ def _resource_for_route(subject, scope):
     return None
 
 
-def _state(round_num, target, cost, duration, seen):
+def _round_state(round_num, target, cost, duration, seen):
+    """The state a round leaves for the next (feedback_state.PRIOR_KEYS): the report's feedback.state and the
+    record's."""
     return {
         'round': round_num,
         'commit': target.commit,
@@ -223,16 +225,10 @@ def evaluate(observations, policy, *, target, outcome, earlier=Earlier(ABSENT), 
     target is what the round is of (Target), outcome what this run came to (RunOutcome), earlier what the round
     knows of the rounds before it (Earlier: a round with no state to go on from proposes nothing, or the limits
     across rounds would not hold), listing what its declarations are listed from (Listing)."""
-    prior, prior_unavailable = earlier.state, earlier.unavailable
-    env_failed, run_cost_usd, run_duration_seconds = outcome.env_failed, outcome.cost_usd, outcome.duration_seconds
-    items, declaration_map, declared, room = listing.items, listing.declaration_map, listing.declared, listing.room
-    prior_round = prior['round'] if isinstance(prior, dict) else 0
-    current_round = prior_round + 1
-    prior_cost = float(prior['total_cost_usd']) if isinstance(prior, dict) else 0.0
-    prior_dur = float(prior['total_duration_seconds']) if isinstance(prior, dict) else 0.0
-    cum_cost = round(prior_cost + float(run_cost_usd or 0.0), 12)
-    cum_dur = round(prior_dur + float(run_duration_seconds or 0.0), 6)
-    seen = set(prior['seen_digests']) if isinstance(prior, dict) else set()
+    current_round = earlier.last_round + 1
+    cum_cost = round(earlier.cost_usd + float(outcome.cost_usd or 0.0), 12)
+    cum_dur = round(earlier.duration_seconds + float(outcome.duration_seconds or 0.0), 6)
+    seen = earlier.seen_digests
     obs_list = list(observations or [])
     out_of_scope_held = sum(1 for o in obs_list if isinstance(o, dict) and o.get('scope') != 'in_scope')
 
@@ -254,7 +250,7 @@ def evaluate(observations, policy, *, target, outcome, earlier=Earlier(ABSENT), 
             'stopped': stopped,
             'stop_reason': reason,
             'stop_detail': detail,
-            'state': _state(current_round if enabled else prior_round, target, cum_cost, cum_dur, seen),
+            'state': _round_state(current_round if enabled else earlier.last_round, target, cum_cost, cum_dur, seen),
         }, list(groups))
 
     # Without limits.feedback there is no round, and no feedback record (scan does not call this then)
@@ -262,17 +258,17 @@ def evaluate(observations, policy, *, target, outcome, earlier=Earlier(ABSENT), 
         raise ValueError('evaluate() needs the limits.feedback of the ScanManifest: without it there is no round')
 
     # 1. No state of the earlier rounds to go on from -> nothing is proposed (TK-RUN-011)
-    if prior_unavailable:
-        return done(True, 'feedback_state_unavailable', prior_unavailable, enabled=False)
+    if earlier.unavailable:
+        return done(True, 'feedback_state_unavailable', earlier.unavailable, enabled=False)
 
     # 2. Environment failed -> stop immediately (TK-RUN-011)
-    if env_failed:
+    if outcome.env_failed:
         return done(True, 'environment_failed',
                     'the test environment failed or was blocked; bounded feedback stopped without proposing new declarations')
 
     # 3. Scope, commit, or target changed since prior round -> stop immediately (TK-RUN-011)
-    if isinstance(prior, dict):
-        diffs = target.changed_since(prior)
+    if earlier.state is not None:
+        diffs = target.changed_since(earlier.state)
         if diffs:
             return done(True, 'scope_changed',
                         f'feedback stopped because {", ".join(diffs)} changed since the previous round')
@@ -311,8 +307,9 @@ def evaluate(observations, policy, *, target, outcome, earlier=Earlier(ABSENT), 
     # group from the model does, and what that cuts is the group's (TK-RUN-008). The round lists at most
     # max_new_declarations, and no more than the room left in the file (PER_RUN in all): what those cut comes back
     # in the next round, and the round stops for it (TK-RUN-011).
-    items = items or {}
-    cap = min(policy['max_new_declarations'], max(room, 0))
+    items = listing.items or {}
+    room = max(listing.room, 0)
+    cap = min(policy['max_new_declarations'], room)
     left = cap
     groups = []
     total_truncated = 0
@@ -336,7 +333,7 @@ def evaluate(observations, policy, *, target, outcome, earlier=Earlier(ABSENT), 
         for idx, item in enumerate(matching_items):
             gid = f'FB-{dig[7:15]}' if idx == 0 else f'FB-{dig[7:15]}-{idx + 1}'
             of_group = {'group_id': gid, 'requirement_id': item['item_id'], 'resource': resource}
-            result, reason, made = candidate_declarations.declarations_for(of_group, items, declaration_map, declared)
+            result, reason, made = candidate_declarations.declarations_for(of_group, items, listing.declaration_map, listing.declared)
             in_group = made[:candidate_declarations.PER_GROUP]
             kept = in_group[:left]
             cut = len(in_group) - len(kept)  # by the round's cap: comes back next round
@@ -347,7 +344,7 @@ def evaluate(observations, policy, *, target, outcome, earlier=Earlier(ABSENT), 
             if result == 'listed' and not kept:
                 result = 'not_listed'
                 reason = (f'feedback round lists at most {cap} new declarations (max_new_declarations '
-                          f'{policy["max_new_declarations"]}, room left in the file {max(room, 0)}); cap reached')
+                          f'{policy["max_new_declarations"]}, room left in the file {room}); cap reached')
             left -= len(kept)
             groups.append(_observation_group(gid, obs, norm, item['item_id'], resource, result, reason,
                                              truncated=len(made) - len(kept), kept=kept))
@@ -356,6 +353,8 @@ def evaluate(observations, policy, *, target, outcome, earlier=Earlier(ABSENT), 
 
     if capped:
         return done(True, 'max_new_declarations_reached',
-                    f'per-round cap max_new_declarations ({policy["max_new_declarations"]}) reached; {total_truncated} declarations truncated',
+                    f'the round lists at most {cap} declarations (max_new_declarations {policy["max_new_declarations"]}, '
+                    f'room left in the candidate declarations file {room}); {total_truncated} declarations were cut and '
+                    f'come back in the next round',
                     in_scope_new=len(novel), duplicates=duplicates, groups=groups, truncated=total_truncated)
     return done(False, None, None, in_scope_new=len(novel), duplicates=duplicates, groups=groups, truncated=0)

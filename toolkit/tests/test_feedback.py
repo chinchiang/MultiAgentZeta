@@ -259,6 +259,9 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
         rec, groups = self.evaluate_with(8, cap=20, room=3)
         self.assertEqual([len(g['declarations']) for g in groups], [3])
         self.assertEqual((rec['stop_reason'], rec['truncated']), ('max_new_declarations_reached', 5))
+        # the detail says which limit held the round: here the room left in the file, not max_new_declarations
+        self.assertIn('at most 3 declarations (max_new_declarations 20, room left in the candidate declarations '
+                      'file 3)', rec['stop_detail'])
         rec, groups = self.evaluate_with(8, cap=20, room=0)
         self.assertEqual([(g['result'], len(g['declarations'])) for g in groups], [('not_listed', 0)])
 

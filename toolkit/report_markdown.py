@@ -234,10 +234,10 @@ def _feedback_lines(record):
         lines.append(f'- **觀測摘要**：新增範圍內 {record["in_scope_new"]} 筆、重複略過 {record["duplicates_skipped"]} 筆、'
                      f'範圍外保留 {record["out_of_scope_held"]} 筆；提出候選宣告 {record["proposed_declarations"]} 筆'
                      + (f'（截斷 {record["truncated"]} 筆）' if record['truncated'] else ''))
-        kept = record['state_record']
-        lines.append(f'- **跨輪狀態紀錄**：{FEEDBACK_STATE_READ_LABELS[kept["read"]]}；'
-                     + FEEDBACK_STATE_WRITTEN_LABELS[kept['written']]
-                     + ('' if kept['written'] else f'（{_inline(kept["reason"])}）'))
+        state_record = record['state_record']
+        lines.append(f'- **跨輪狀態紀錄**：{FEEDBACK_STATE_READ_LABELS[state_record["read"]]}；'
+                     + FEEDBACK_STATE_WRITTEN_LABELS[state_record['written']]
+                     + ('' if state_record['written'] else f'（{_inline(state_record["reason"])}）'))
         if record['stopped']:
             label = FEEDBACK_STOP_LABELS.get(record['stop_reason'], record['stop_reason'])
             lines.append(f'- **停止條件**：{label}' + (f'（{_inline(record["stop_detail"])}）' if record.get('stop_detail') else ''))

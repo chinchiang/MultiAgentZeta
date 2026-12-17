@@ -3,7 +3,7 @@
 Interface:
   state_problems(state) -> [problem]         what makes the state a round left unusable to go on from
   StateRecord(path, source_root)             the record: .read() -> Earlier, .write(state) -> why not written, or None
-  Earlier(how, state, why)                   what a round knows of the rounds before it; how is one of READ_STATES
+  Earlier(read, state, why)                  what a round knows of the rounds before it; read is one of READ_STATES
   READ_STATES, WITHOUT_STATE                 the ways a run reads the record (the report's feedback.state_record.read)
 
 Apart from toolkit.feedback, which evaluates a round, so that the report can name these without the rules that
@@ -57,19 +57,39 @@ WITHOUT_STATE = (UNREADABLE, NOT_GIVEN)  # a round with no state to go on from: 
 
 @dataclass(frozen=True)
 class Earlier:
-    """What a round knows of the rounds before it: how the record was read (READ_STATES), the state the last round
-    left when it was READ, and why it could not be read when it is UNREADABLE. ABSENT is a first round; NOT_READ, a
-    blocked run that ran no round."""
-    how: str
+    """What a round knows of the rounds before it: read, how the record was read (one of READ_STATES, as the
+    report's feedback.state_record.read); the state the last round left when it was READ; and why it could not be
+    read when it is UNREADABLE. ABSENT is a first round; NOT_READ, a blocked run that ran no round."""
+    read: str
     state: dict | None = None
     why: str | None = None
 
     @property
+    def last_round(self):
+        """The round the last run counted; 0 when there is no state (a first round)."""
+        return self.state['round'] if self.state is not None else 0
+
+    @property
+    def cost_usd(self):
+        """What the rounds so far cost in all; 0 when there is no state."""
+        return float(self.state['total_cost_usd']) if self.state is not None else 0.0
+
+    @property
+    def duration_seconds(self):
+        """How long the rounds so far took in all; 0 when there is no state."""
+        return float(self.state['total_duration_seconds']) if self.state is not None else 0.0
+
+    @property
+    def seen_digests(self):
+        """The observation digests the rounds so far recorded as seen."""
+        return set(self.state['seen_digests']) if self.state is not None else set()
+
+    @property
     def unavailable(self):
         """Why the round has no state to go on from, or None when it has one (or needs none)."""
-        if self.how == NOT_GIVEN:
+        if self.read == NOT_GIVEN:
             return 'no feedback state record was named: the limits across rounds cannot hold'
-        if self.how == UNREADABLE:
+        if self.read == UNREADABLE:
             return f'the feedback state record cannot be read: {self.why}'
         return None
 

@@ -365,8 +365,8 @@ def _observation_problems(doc):
             problems.append(f'feedback: stopped is false but stop_reason is {reason!r} (TK-RUN-011)')
         if stopped and reason != 'max_new_declarations_reached' and (record.get('proposed_declarations') or 0) > 0:
             problems.append(f'feedback: stopped for {reason!r} must propose 0 declarations (TK-RUN-011)')
-        kept = record.get('state_record') if isinstance(record.get('state_record'), dict) else {}
-        if (reason == 'feedback_state_unavailable') != (kept.get('read') in feedback_state.WITHOUT_STATE):
+        state_record = record.get('state_record') if isinstance(record.get('state_record'), dict) else {}
+        if (reason == 'feedback_state_unavailable') != (state_record.get('read') in feedback_state.WITHOUT_STATE):
             problems.append('feedback: a round without a usable feedback state record stops for '
                             'feedback_state_unavailable, and only such a round does (TK-RUN-011)')
     return problems
@@ -422,7 +422,7 @@ def _model_review_problems(doc):
         if not from_model and ('related_threats' in t or 'related_tests' in t):
             problems.append(f'threats: {t.get("threat_id")!r} is from the requirements and names related threats or tests')
     # 〈定義：候選測試宣告〉 (#192): the file is one group for each threat from the model that names no related test
-    uncovered = sum(t.get('source') == 'model' and not t.get('related_tests') and not carried_only(t) for t in found)
+    uncovered = sum(t.get('source') == threats.MODEL and not t.get('related_tests') and not carried_only(t) for t in found)
     # 〈定義：有界回饋流程〉: the groups a feedback round listed for observations are in the same file
     feedback_round = doc.get('feedback') if isinstance(doc.get('feedback'), dict) else {}
     observed = feedback_round.get('proposed_groups') if isinstance(feedback_round.get('proposed_groups'), int) else 0
@@ -447,7 +447,7 @@ def _model_review_problems(doc):
     members = lambda g: sorted(str(m.get('candidate_id')) for m in g.get('members') or [] if isinstance(m, dict))  # noqa: E731
     accepted = sorted((str(g.get('group_id')), members(g)) for g in grouped if g.get('status') == 'accepted')
     if accepted != sorted((str(t.get('group_id')), sorted(map(str, t.get('candidate_ids') or [])))
-                          for t in found if t.get('source') == 'model' and not carried_only(t)):
+                          for t in found if t.get('source') == threats.MODEL and not carried_only(t)):
         problems.append('model_review: the threats from the model are not the accepted candidate groups')
     # TK-DAT-005: every candidate that was not refused is in exactly one group, with its own decision; no
     # original is lost in a merge, and a group is accepted exactly when one of its candidates is.

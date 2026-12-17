@@ -690,7 +690,7 @@ def _model_threats(state, reviewed, settled):
             continue
         c = next(by_id[m['candidate_id']] for m in group['members'] if m['decision'] == 'accepted')
         item = state.listed.items[c['requirement_id']]
-        out.append({'threat_id': f'THR-M:{c["candidate_id"]}', 'source': 'model', 'rule': c['bundle_version'],
+        out.append({'threat_id': f'THR-M:{c["candidate_id"]}', 'source': threats.MODEL, 'rule': c['bundle_version'],
                     'requirement_id': c['requirement_id'], 'requirement_version': item['version'],
                     'requirement_status': item['status'], 'resource': c['object_ref'], 'operation': None,
                     'weakness': c['root_cause'], 'stride': [], 'entries': [], 'state': 'untested',
@@ -789,9 +789,9 @@ def _bounded_feedback(state, doc, cleanup, proposed):
     # ran no round to count
     not_written = ('the run was blocked: it ran no round' if blocked else
                    'no feedback state record was named' if store is None else
-                   'it could not be read, and is not written over' if earlier.how == feedback_state.UNREADABLE else
+                   'it could not be read, and is not written over' if earlier.read == feedback_state.UNREADABLE else
                    store.write(record['state']))
-    record['state_record'] = {'read': earlier.how, 'written': not_written is None, 'reason': not_written}
+    record['state_record'] = {'read': earlier.read, 'written': not_written is None, 'reason': not_written}
     doc['feedback'] = record
     if not groups:
         return proposed

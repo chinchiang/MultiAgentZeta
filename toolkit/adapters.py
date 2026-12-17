@@ -129,6 +129,15 @@ class _RestAdapter:
     def _request(self, data):
         return urllib.request.Request(self.endpoint, data=data, headers=self._headers(), method='POST')
 
+    @staticmethod
+    def _error_body(error):
+        """The start of what the provider said with an HTTP error (at most 4096 bytes, as text), or '' when it cannot
+        be read: what it says is read to tell refusals apart, never trusted further."""
+        try:
+            return error.read(4096).decode('utf-8', 'replace')
+        except (OSError, http.client.HTTPException):
+            return ''
+
     def credential_tag(self, salt):
         """What this adapter's credential is known by in the control zone's capability verification record
         (TK-MOD-011): a hash keyed with the project's salt, never the credential. None without a credential."""
@@ -152,11 +161,7 @@ class _RestAdapter:
             body = transport.loads_bounded(raw)  # nested too deeply: RecursionError on every stack
         except urllib.error.HTTPError as e:
             with e:
-                try:
-                    said = e.read(4096).decode('utf-8', 'replace')
-                except (OSError, http.client.HTTPException):
-                    said = ''
-                refused = self._probe_refusal(e.code, said)
+                refused = self._probe_refusal(e.code, self._error_body(e))
                 if refused is None:
                     raise ProbeUndetermined(f'HTTP {e.code} from provider') from None
                 return {**unknown, refused: False}
@@ -194,10 +199,7 @@ class _RestAdapter:
                 if e.code == 429:
                     return Answer('rate_limited', detail='HTTP 429 from provider')
                 if e.code == 400:
-                    try:
-                        said = e.read(4096).decode('utf-8', 'replace').strip()
-                    except (OSError, http.client.HTTPException):
-                        said = ''
+                    said = self._error_body(e).strip()
                     detail = f'HTTP 400: {said}' if said else 'HTTP 400: unsupported parameter or invalid request'
                     return Answer('format_error', detail=detail)
                 return Answer('unavailable', detail=f'HTTP {e.code} from provider')
