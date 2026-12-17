@@ -2387,6 +2387,23 @@ class TheFeedbackRecord(unittest.TestCase):
         del doc['feedback']['candidate_declarations']
         self.assertTrue(any('candidate_declarations' in p for p in report.validate(doc)))
 
+    def test_the_groups_the_round_kept_out_are_told_apart_from_the_runs(self):
+        doc = fixture('report-partial-fault')
+        fb = doc['feedback']
+        fb['candidate_declarations']['counts'].update(groups=1, listed=0, declarations=0, not_listed=1)
+        fb.update(proposed_declarations=0, not_listed_groups=1)
+        self.assertEqual(report.validate(doc), [])
+        md = report.render_markdown(doc)
+        self.assertIn('因單輪上限未列出 1 組', md)
+        self.assertNotIn('因整次執行上限未列出', md)
+        for name, change in (('more than the round listed', lambda f: f.update(not_listed_groups=2)),
+                             ('not what the file counts', lambda f: f['candidate_declarations']['counts'].update(not_listed=0)),
+                             ('not a count', lambda f: f.update(not_listed_groups=-1))):
+            with self.subTest(name):
+                bad = copy.deepcopy(doc)
+                change(bad['feedback'])
+                self.assertNotEqual(report.validate(bad), [])
+
     def test_a_report_without_feedback_is_valid(self):
         doc = valid_report()
         del doc['feedback']
@@ -2394,7 +2411,7 @@ class TheFeedbackRecord(unittest.TestCase):
         self.assertNotIn('有界回饋', report.render_markdown(doc))
 
     def test_a_missing_or_undeclared_field_is_refused(self):
-        for field in ('stop_reason', 'state', 'truncated', 'state_record'):
+        for field in ('stop_reason', 'state', 'truncated', 'state_record', 'not_listed_groups'):
             with self.subTest(missing=field):
                 self.assertNotEqual(self.problems(lambda fb: fb.pop(field)), [])
         self.assertNotEqual(self.problems(lambda fb: fb.update(verdict='safe')), [])

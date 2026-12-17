@@ -43,7 +43,7 @@
   "feedback": {"rule": "bounded-feedback-v1", "enabled": true, "round": 1,
                "limits": {"max_rounds": 3, "max_new_declarations": 4, "max_total_cost_usd": 1.0, "max_total_duration_seconds": 600},
                "cumulative_cost_usd": 0.0, "cumulative_duration_seconds": 12, "observations_seen": 0, "in_scope_new": 0,
-               "duplicates_skipped": 0, "out_of_scope_held": 0, "proposed_groups": 0, "proposed_declarations": 0, "truncated": 0,
+               "duplicates_skipped": 0, "out_of_scope_held": 0, "proposed_groups": 0, "not_listed_groups": 0, "proposed_declarations": 0, "truncated": 0,
                "stopped": true, "stop_reason": "no_new_information", "stop_detail": "no new in-scope observations were recorded",
                "state": {"round": 1, "commit": "a89be51", "target_digest": "sha256:f937851802dc4ee4478d082763bd47409abd432c7032dce9384a66ef2a4e4882",
                          "scope_digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",

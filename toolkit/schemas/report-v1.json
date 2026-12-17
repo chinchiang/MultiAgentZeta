@@ -370,7 +370,8 @@
       "additionalProperties": false,
       "required": ["rule", "enabled", "round", "limits", "cumulative_cost_usd", "cumulative_duration_seconds",
                    "observations_seen", "in_scope_new", "duplicates_skipped", "out_of_scope_held",
-                   "proposed_groups", "proposed_declarations", "truncated", "stopped", "stop_reason", "stop_detail", "state",
+                   "proposed_groups", "proposed_declarations", "not_listed_groups", "truncated", "stopped", "stop_reason",
+                   "stop_detail", "state",
                    "state_record"],
       "properties": {
         "rule": {"$ref": "#/$defs/text"},
@@ -385,6 +386,7 @@
         "out_of_scope_held": {"type": "integer", "minimum": 0},
         "proposed_groups": {"type": "integer", "minimum": 0},
         "proposed_declarations": {"type": "integer", "minimum": 0},
+        "not_listed_groups": {"type": "integer", "minimum": 0, "description": "Groups of the round that its cap (max_new_declarations, or the room left in the candidate declarations file) kept out: not_listed."},
         "truncated": {"type": "integer", "minimum": 0},
         "stopped": {"type": "boolean"},
         "stop_reason": {"type": ["string", "null"],

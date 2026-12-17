@@ -436,12 +436,21 @@ def _model_review_problems(doc):
                 said.get(r) if isinstance(said.get(r), int) else -1 for r in ('listed', 'unsupported', 'needs_manual', 'not_listed')):
             problems.append('model_review: the counts of candidate_declarations are not one group for each threat from '
                             'the model that names no related test and each group of the feedback round, each with one result')
+    # the round's not_listed groups are of the file's not_listed: the rest are the model's, kept out by the run's limit
+    kept_out = feedback_round.get('not_listed_groups') if isinstance(feedback_round.get('not_listed_groups'), int) else 0
+    if kept_out > observed:
+        problems.append('feedback: not_listed_groups is more than the groups the round listed')
     named = feedback_round.get('candidate_declarations')
     if (named is not None) != bool(not reviewed and observed):
         problems.append('feedback: candidate_declarations is there exactly when the round listed groups and the run had '
                         'no model review')
-    elif isinstance(named, dict) and isinstance(named.get('counts'), dict) and named['counts'].get('groups') != observed:
+    elif isinstance(named, dict) and isinstance(named.get('counts'), dict) and (
+            named['counts'].get('groups') != observed or named['counts'].get('not_listed') != kept_out):
         problems.append('feedback: the counts of candidate_declarations are not the groups the round listed')
+    whole = proposed if isinstance(proposed, dict) else named
+    if (isinstance(whole, dict) and isinstance(whole.get('counts'), dict) and isinstance(whole['counts'].get('not_listed'), int)
+            and whole['counts']['not_listed'] < kept_out):
+        problems.append('feedback: not_listed_groups is more than the not_listed groups of candidate_declarations')
     candidates = [c for c in (reviewed or {}).get('candidates') or [] if isinstance(c, dict)]
     grouped = [g for g in (reviewed or {}).get('groups') or [] if isinstance(g, dict)]
     members = lambda g: sorted(str(m.get('candidate_id')) for m in g.get('members') or [] if isinstance(m, dict))  # noqa: E731

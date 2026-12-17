@@ -85,7 +85,12 @@ class TheResponse(unittest.TestCase):
             (body(ok, status='incomplete', incomplete_details=None), 'unavailable'),
             (body(ok, status='incomplete', incomplete_details={'reason': 'some_new_reason'}), 'unavailable'),
             (body(ok, status='failed'), 'unavailable'),
+            # a request that is not run in the background ends completed, incomplete or failed; any other status
+            # (still queued or in progress, cancelled) is not the documented shape of its response (TK-MOD-006)
             (body(ok, status='in_progress'), 'format_error'),
+            (body(ok, status='queued'), 'format_error'),
+            (body(ok, status='cancelled'), 'format_error'),
+            (body(ok, status=None), 'format_error'),
             (body(parts=[]), 'empty'),
             (body('   '), 'empty'),
             # a body of an unexpected shape is the provider's format error, not an exception that loses the report

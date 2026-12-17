@@ -382,6 +382,10 @@ class BoundedFeedbackAcceptanceScenarios(unittest.TestCase):
         self.assertEqual([(g['result'], len(g['declarations'])) for g in groups], [('listed', 8), ('not_listed', 0), ('not_listed', 0)])
         self.assertTrue(all('cap reached' in g['reason'] for g in groups[1:]))
         self.assertEqual(res.report['feedback']['stop_reason'], 'max_new_declarations_reached')
+        self.assertEqual(res.report['feedback']['not_listed_groups'], 2)
+        # the Markdown says which limit kept them out: the round's, not the whole run's
+        self.assertIn('因單輪上限未列出 2 組', res.markdown)
+        self.assertNotIn('因整次執行上限未列出', res.markdown)
 
     def test_an_observation_cut_off_by_the_cap_is_not_seen_and_comes_back_in_the_next_round(self):
         # the per-round cap throttles; it does not drop what it cut off (TK-RUN-011)

@@ -223,15 +223,19 @@ def _observations_section(doc):
     return lines + _feedback_lines(doc.get('feedback'))
 
 
-def _proposals_line(proposed, from_model, from_observations):
+def _proposals_line(proposed, from_model, from_observations, round_kept_out):
     """〈定義：候選測試宣告〉 檔案: what the candidate declarations file holds, and from where its groups came: the
-    threats from the model that no test covers, and the in-scope observations of a feedback round."""
+    threats from the model that no test covers, and the in-scope observations of a feedback round. Of the groups not
+    listed, round_kept_out are the feedback round's, kept out by its cap; the rest, the model's, by the whole run's."""
     n = proposed['counts']
+    run_kept_out = n['not_listed'] - round_kept_out
+    kept_out = '、'.join(([f'因整次執行上限未列出 {run_kept_out} 組'] if run_kept_out or not round_kept_out else [])
+                        + ([f'因單輪上限未列出 {round_kept_out} 組'] if round_kept_out else []))
     came = '、'.join(([f'沒有相關測試的模型威脅 {from_model} 組'] if from_model else [])
                     + ([f'有界回饋的範圍內觀測 {from_observations} 組'] if from_observations else []))
     return (f'- **候選測試宣告（TK-THR-005）**：{came}；已列出宣告 {n["listed"]} 組'
             f'（共 {n["declarations"]} 筆，另有 {n["truncated"]} 筆因上限未列出）、不支援 {n["unsupported"]} 組、'
-            f'需人工驗證 {n["needs_manual"]} 組、因整次執行上限未列出 {n["not_listed"]} 組。宣告在 '
+            f'需人工驗證 {n["needs_manual"]} 組、{kept_out}。宣告在 '
             f'{_code(proposed["file"])}（規則 {_code(proposed["rule"])}，內容摘要 {_code(proposed["digest"])}），'
             '由規則依確認項目、資源與建置配方的測試資料對照表列出，不採用模型的任何說法；'
             '這次執行沒有轉換或執行其中任何一筆，要執行須先經人確認。')
@@ -253,7 +257,8 @@ def _feedback_lines(record):
                      + FEEDBACK_STATE_WRITTEN_LABELS[state_record['written']]
                      + ('' if state_record['written'] else f'（{_inline(state_record["reason"])}）'))
         if isinstance(record.get('candidate_declarations'), dict):  # named here when there is no model review
-            lines.append(_proposals_line(record['candidate_declarations'], 0, record['proposed_groups']))
+            lines.append(_proposals_line(record['candidate_declarations'], 0, record['proposed_groups'],
+                                         record['not_listed_groups']))
         if record['stopped']:
             label = FEEDBACK_STOP_LABELS.get(record['stop_reason'], record['stop_reason'])
             lines.append(f'- **停止條件**：{label}' + (f'（{_inline(record["stop_detail"])}）' if record.get('stop_detail') else ''))
@@ -374,7 +379,8 @@ def _model_review_section(doc):
                      + '、'.join(MISSING_LABELS[m] for m in q['missing']) + f'；{paths}；原因：{_inline(q["reason"])}')
     if isinstance(proposed, dict):  # 〈定義：候選測試宣告〉 (#192); the file holds a feedback round's groups too
         observed = (doc.get('feedback') or {}).get('proposed_groups') or 0
-        lines += ['', _proposals_line(proposed, proposed['counts']['groups'] - observed, observed)]
+        kept_out = (doc.get('feedback') or {}).get('not_listed_groups') or 0
+        lines += ['', _proposals_line(proposed, proposed['counts']['groups'] - observed, observed, kept_out)]
     lines += _secrets_lines(reviewed['secrets'])
     guard = reviewed['injection']
     lines += ['', f'- **類指令內容警示（TK-PIJ-004，交由覆核）**：規則版本 {_code(guard["rule_version"])}，{len(guard["warnings"])} 處。'

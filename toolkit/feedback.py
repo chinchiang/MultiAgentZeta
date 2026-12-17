@@ -246,6 +246,8 @@ def evaluate(observations, policy, *, target, outcome, earlier=Earlier(ABSENT), 
             'out_of_scope_held': out_of_scope_held,
             'proposed_groups': len(groups),
             'proposed_declarations': sum(len(g['declarations']) for g in groups),
+            # the groups the round's cap kept out (not_listed): told apart from those the whole run's limit kept out
+            'not_listed_groups': sum(g['result'] == 'not_listed' for g in groups),
             'truncated': truncated,
             'stopped': stopped,
             'stop_reason': reason,
