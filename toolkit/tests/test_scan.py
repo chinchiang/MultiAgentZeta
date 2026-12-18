@@ -484,6 +484,20 @@ class BlockedRun(unittest.TestCase):
             (Path(m['target']['project']) / e1.RECIPE_FILE).write_text('[' * 100000 + ']' * 100000, encoding='utf-8')
             self.assert_blocked(scan.run(m).report, 'BuildRecipe')
 
+    def test_a_recipe_that_cannot_be_read_blocks_the_run_in_a_report(self):
+        # 〈定義：建置配方最低內容〉 讀取配方: before, the PermissionError went past the preflight, and no report was made
+        import os
+        import tempfile
+        from toolkit import e1
+        if os.geteuid() == 0:
+            self.skipTest('root reads a file without read permission, so the failure cannot be produced')
+        with tempfile.TemporaryDirectory() as d:
+            m = manifest_for_recipe_change(d, lambda r: None)
+            recipe = Path(m['target']['project']) / e1.RECIPE_FILE
+            os.chmod(recipe, 0)  # removing it with the directory needs no permission on the file
+            rep = scan.run(m).report
+        self.assert_blocked(rep, 'BuildRecipe')
+
 
 class ObservationTemplatesOnly(unittest.TestCase):
     """TK-IDN-006: a test can only name an allow-listed observation template with a typed identifier."""
