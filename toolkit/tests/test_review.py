@@ -615,6 +615,22 @@ class CommandLine(ControlZone):
                 self.assertIn(reason, out)
                 self.assertNotIn('Traceback', out)
 
+    def test_a_report_without_read_permission_names_its_path_once(self):
+        import os
+        if os.geteuid() == 0:
+            self.skipTest('root reads a file without read permission, so the failure cannot be produced')
+        control.write(self.path, self.kept(), self.source)
+        publish = self.publish_args()
+        report_path = Path(publish[4])
+        os.chmod(report_path, 0)
+        self.addCleanup(os.chmod, report_path, 0o644)
+        platform = FakePlatform()
+        code, out, _ = self.run_main(*publish, platform=platform)
+        self.assertEqual(code, 1)
+        self.assertIn(f'the report {report_path} cannot be read: Permission denied', out)
+        self.assertEqual(out.count(str(report_path)), 1, out)
+        self.assertEqual(platform.created, [])
+
     def test_a_report_nested_too_deeply_is_not_published(self):
         # deeper than Python 3.14 reads on its stack: before the fixed limit it raised RecursionError, a traceback
         control.write(self.path, self.kept(), self.source)

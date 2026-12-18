@@ -91,8 +91,11 @@ def seal_problems(directory):
             continue
         try:
             actual = control.file_digest(directory / name)
-        except (OSError, ValueError):
+        except transport.MISSING:
             problems.append(f'{name} is missing')
+            continue
+        except OSError as e:  # there, but cannot be opened: unreadable, not missing (〈定義：JSON 檔的巢狀上限〉)
+            problems.append(f'{name} cannot be read: {transport.unreadable_reason(e)}')
             continue
         if actual != digest:
             problems.append(f'{name} was changed after it was sealed')
@@ -111,7 +114,7 @@ def _read_manifest(path):
     not an object. What the object lacks is for run()'s preflight to say, in a report (TK-SCP-002)."""
     try:
         manifest = transport.read_json(path)
-    except FileNotFoundError as e:  # missing, which is not unreadable (〈定義：命令列入口〉 開始前拒絕)
+    except transport.MISSING as e:  # missing, which is not unreadable (〈定義：命令列入口〉 開始前拒絕)
         raise _Refused(f'the ScanManifest {path} does not exist') from e
     except OSError as e:
         raise _Refused(f'the ScanManifest {path} cannot be read: {e.strerror or e}') from e

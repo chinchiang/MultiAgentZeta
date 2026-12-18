@@ -153,16 +153,16 @@ def reference_authorization(control_dir):
     try:
         manifest = transport.read_json(manifest_path)
     except (OSError, ValueError) as e:
-        raise Refused(f'{manifest_path} cannot be read: {e}') from e
+        raise Refused(f'{manifest_path} cannot be read: {transport.unreadable_reason(e)}') from e
     if not isinstance(manifest, dict):
         raise Refused(f'{manifest_path} is not a ScanManifest')
     try:
         record, data = transport.read_json_file(record_path)
-    except FileNotFoundError as e:  # missing, which is not unreadable (〈定義：測試授權紀錄〉 檔案遺失)
+    except transport.MISSING as e:  # missing, which is not unreadable (〈定義：測試授權紀錄〉 檔案遺失)
         raise Refused(f'{record_path} does not exist. The application owner fills in {TEMPLATE} and saves it '
                       f'as {AUTHORIZATION}') from e
     except (OSError, ValueError) as e:
-        raise Refused(f'{record_path} cannot be read: {e}. The application owner fills in {TEMPLATE} and saves it '
+        raise Refused(f'{record_path} cannot be read: {transport.unreadable_reason(e)}. The application owner fills in {TEMPLATE} and saves it '
                       f'as {AUTHORIZATION}') from e
     problems = authorization.validate(record) if isinstance(record, dict) else ['the record is not an object']
     if problems:

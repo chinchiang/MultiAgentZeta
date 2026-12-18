@@ -200,7 +200,10 @@ class CommandLine(unittest.TestCase):
         def prepare(project):
             prepared.append(project)
             raise AssertionError('the environment must not be prepared')
+        a_file = self.work / 'a-file'
+        a_file.write_text('', encoding='utf-8')
         cases = [('does not exist', self.work / 'gone.json'), ('not valid JSON', '<html>'),
+                 ('does not exist', a_file / 'manifest.json'),  # ENOTDIR: nothing can be under a file
                  ('must be a JSON object', '[1, 2]'),
                  # 900 levels are read, 901 are not, on every Python and stack, valid JSON or not: unreadable
                  # (〈定義：JSON 檔的巢狀上限〉), not "not valid JSON"

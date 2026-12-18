@@ -120,6 +120,17 @@ def read_json_file(path):
         raise ValueError(str(e)) from e  # the caller names the file, as for any other ValueError
 
 
+# What says there is no file at a path: none there (ENOENT), or a part of the path is a file (ENOTDIR), so nothing can
+# be under it. Every other OSError means a file may be there but cannot be opened, which is unreadable.
+MISSING = (FileNotFoundError, NotADirectoryError)
+
+
+def unreadable_reason(e):
+    """Why a file could not be read, without its path, for a message that names the file once: an OSError's own
+    text repeats the path ("[Errno 13] Permission denied: '...'"), its strerror does not."""
+    return (e.strerror if isinstance(e, OSError) else None) or str(e)
+
+
 def exists(path):
     """Whether there is a file at path: False only when there is none (ENOENT, or ENOTDIR: a part of the path is a
     file, so nothing can be under it). Any other failure to look, such as a directory that cannot be searched, is
@@ -127,7 +138,7 @@ def exists(path):
     (〈定義：JSON 檔的巢狀上限〉). Path.exists() says False for all of them."""
     try:
         os.stat(path)
-    except (FileNotFoundError, NotADirectoryError):
+    except MISSING:
         return False
     return True
 

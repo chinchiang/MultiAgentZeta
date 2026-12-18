@@ -37,7 +37,7 @@ def _load_manifest(path):
     try:
         doc = transport.read_json(path)
     except (OSError, ValueError) as e:
-        raise Refused(f'{path} cannot be read: {e}') from e
+        raise Refused(f'{path} cannot be read: {transport.unreadable_reason(e)}') from e
     if not isinstance(doc, dict):
         raise Refused(f'{path} is not a ScanManifest object')
     return doc
@@ -136,10 +136,10 @@ def reference(control_dir, *, manifest=None):
     lpath = control.outside_source(_list_path(mdoc, control_dir), project, 'confirmation list')
     try:
         doc, raw = transport.read_json_file(lpath)
-    except FileNotFoundError as e:  # missing, which is not unreadable
+    except transport.MISSING as e:  # missing, which is not unreadable
         raise Refused(f'{lpath} does not exist; "generate" makes a new one') from e
     except (OSError, ValueError) as e:
-        raise Refused(f'{lpath} cannot be read: {e}') from e
+        raise Refused(f'{lpath} cannot be read: {transport.unreadable_reason(e)}') from e
     problems = confirmation.validate(doc) if isinstance(doc, dict) else ['confirmation list is not an object']
     if problems:
         raise Refused(f'{lpath} is not a valid confirmation list: ' + '; '.join(problems[:3]))
@@ -157,10 +157,10 @@ def status(control_dir, *, manifest=None):
     lpath = control.outside_source(_list_path(mdoc, control_dir), project, 'confirmation list')
     try:
         doc, raw = transport.read_json_file(lpath)
-    except FileNotFoundError as e:  # missing, which is not unreadable
+    except transport.MISSING as e:  # missing, which is not unreadable
         raise Refused(f'{lpath} does not exist; "generate" makes a new one') from e
     except (OSError, ValueError) as e:
-        raise Refused(f'{lpath} cannot be read: {e}') from e
+        raise Refused(f'{lpath} cannot be read: {transport.unreadable_reason(e)}') from e
     problems = confirmation.validate(doc) if isinstance(doc, dict) else ['confirmation list is not an object']
     if problems:
         raise Refused(f'{lpath} is not a valid confirmation list: ' + '; '.join(problems[:3]))

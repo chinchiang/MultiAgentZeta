@@ -81,7 +81,7 @@ def read(path, digest, source_root, what='record'):
         doc, data = transport.read_json_file(path)  # the fixed nesting limit (〈定義：JSON 檔的巢狀上限〉)
         actual = bytes_digest(data)
     except (OSError, ValueError) as e:
-        raise RecordUnusable(f'{path} cannot be read: {e}') from e
+        raise RecordUnusable(f'{path} cannot be read: {transport.unreadable_reason(e)}') from e
     if actual != digest:
         raise RecordUnusable(f'digest of {path} is {actual}, the ScanManifest says {digest}')
     return doc
@@ -96,7 +96,7 @@ def current(path, source_root, what='record'):
     try:
         return transport.read_json(path)
     except (OSError, ValueError) as e:
-        raise RecordUnusable(f'{path} cannot be read: {e}') from e
+        raise RecordUnusable(f'{path} cannot be read: {transport.unreadable_reason(e)}') from e
 
 
 # The times control-zone records carry: ISO 8601 UTC such as 2027-05-01T00:00:00Z (〈定義：確認清單〉 到期,

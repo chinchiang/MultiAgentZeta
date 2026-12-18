@@ -201,6 +201,23 @@ class InitManifestTests(unittest.TestCase):
                 self.assertIn(f'{path} cannot be read', err.getvalue())
                 self.assertEqual(manifest.read_bytes(), before)
 
+    def test_a_record_or_manifest_without_read_permission_names_its_path_once(self):
+        import os
+        if os.geteuid() == 0:
+            self.skipTest('root reads a file without read permission, so the failure cannot be produced')
+        self.scaffold()
+        record, manifest = self.ctrl / 'authorization.json', self.ctrl / 'manifest.json'
+        record.write_text(json.dumps(self.issued(), indent=2), encoding='utf-8')
+        for path in (record, manifest):
+            os.chmod(path, 0)
+            try:
+                with self.subTest(path.name), self.assertRaises(init_manifest.Refused) as cm:
+                    init_manifest.reference_authorization(self.ctrl)
+                self.assertIn(f'{path} cannot be read: Permission denied', str(cm.exception))
+                self.assertEqual(str(cm.exception).count(str(path)), 1, str(cm.exception))
+            finally:
+                os.chmod(path, 0o644)
+
     def test_without_a_manifest_there_is_nothing_to_put_the_reference_in(self):
         self.ctrl.mkdir()
         with self.assertRaisesRegex(init_manifest.Refused, 'manifest.json cannot be read'):

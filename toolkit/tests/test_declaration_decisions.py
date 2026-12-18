@@ -176,6 +176,16 @@ class Decisions(unittest.TestCase):
         self.assertEqual(scan_cli.seal_problems(directory), [])
         self.refused(f'{self.proposals} does not exist', 'accept', self.ids[0], new=True)
 
+    def test_a_file_without_read_permission_is_refused_as_unreadable_not_missing(self):
+        import os
+        if os.geteuid() == 0:
+            self.skipTest('root reads a file without read permission, so the failure cannot be produced')
+        os.chmod(self.proposals, 0)
+        self.addCleanup(os.chmod, self.proposals, 0o444)
+        self.refused(f'candidate-declarations.json cannot be read: Permission denied', 'accept', self.ids[0], new=True)
+        code, out, err = self.run_tool('accept', self.ids[0], new=True)
+        self.assertNotIn('is missing', err)
+
     def test_a_seal_nested_too_deeply_is_refused_as_unreadable(self):
         # deeper than Python 3.14 reads on its stack: before the fixed limit it raised RecursionError, a traceback
         seal_file = self.proposals.parent / 'seal.json'

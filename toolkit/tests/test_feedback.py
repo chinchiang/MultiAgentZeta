@@ -183,6 +183,19 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
         self.assertEqual(earlier.read, feedback_state.UNREADABLE)
         self.assertIn(str(record), earlier.why)
 
+    def test_a_record_without_read_permission_names_its_path_once(self):
+        import os
+        if os.geteuid() == 0:
+            self.skipTest('root reads a file without read permission, so the failure cannot be produced')
+        record = state_record({'round': 1, 'commit': 'abc', 'target_digest': None, 'scope_digest': 'sha256:' + 'a' * 64,
+                               'total_cost_usd': 0.0, 'total_duration_seconds': 1.0, 'seen_digests': []})
+        os.chmod(record, 0)
+        self.addCleanup(os.chmod, record, 0o644)
+        earlier = feedback_state.StateRecord(record, Path(tempfile.mkdtemp())).read()
+        self.assertEqual(earlier.read, feedback_state.UNREADABLE)
+        self.assertIn('Permission denied', earlier.why)
+        self.assertEqual(earlier.why.count(str(record)), 1, earlier.why)
+
     def test_without_a_record_the_round_proposes_nothing(self):
         m = one_case('READ-other-tenant')
         m['limits']['feedback'] = dict(POLICY)

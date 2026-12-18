@@ -122,7 +122,7 @@ class StateRecord:
         except control.RecordUnusable as e:
             return Earlier(UNREADABLE, why=str(e))
         except (OSError, ValueError) as e:
-            return Earlier(UNREADABLE, why=f'{self.path} cannot be read: {type(e).__name__}: {e}'[:300])
+            return Earlier(UNREADABLE, why=f'{self.path} cannot be read: {transport.unreadable_reason(e)}'[:300])
         if not isinstance(doc, dict) or doc.get('schema') != STATE_SCHEMA or set(doc) != {'schema', 'state'}:
             return Earlier(UNREADABLE, why=f'{self.path} is not a {STATE_WHAT} ({STATE_SCHEMA})')
         problems = state_problems(doc['state'])

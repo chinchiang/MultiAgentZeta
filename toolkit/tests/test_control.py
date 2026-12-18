@@ -96,6 +96,21 @@ class ReadWrite(unittest.TestCase):
         self.assertEqual(str(cm.exception).count(str(self.path)), 1, str(cm.exception))
         self.assertIn('900', str(cm.exception))
 
+    def test_a_record_without_read_permission_names_its_path_once(self):
+        import os
+        if os.geteuid() == 0:
+            self.skipTest('root reads a file without read permission, so the failure cannot be produced')
+        digest = control.write(self.path, self.doc, self.source)
+        os.chmod(self.path, 0)
+        self.addCleanup(os.chmod, self.path, 0o644)
+        for name, read in (('current', lambda: control.current(self.path, self.source)),
+                           ('read', lambda: control.read(self.path, digest, self.source))):
+            with self.subTest(name):
+                with self.assertRaises(control.RecordUnusable) as cm:
+                    read()
+                self.assertEqual(str(cm.exception).count(str(self.path)), 1, str(cm.exception))
+                self.assertIn('Permission denied', str(cm.exception))
+
     def test_a_record_read_with_its_digest_is_unreadable_past_900_levels_of_nesting(self):
         self.path.parent.mkdir()
         self.path.write_text('[' * 900 + ']' * 900, encoding='utf-8')

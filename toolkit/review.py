@@ -567,7 +567,7 @@ def _report(path):
     try:
         return transport.read_json(path)
     except (OSError, ValueError) as e:
-        raise ReportUnusable(f'the report {path} cannot be read: {e}') from e
+        raise ReportUnusable(f'the report {path} cannot be read: {transport.unreadable_reason(e)}') from e
 
 
 def main(argv, environ, platform_factory, out, err=None):

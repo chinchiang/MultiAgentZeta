@@ -164,10 +164,10 @@ def _proposals_file(path):
         raise Refused(f'the report directory {path.parent} does not match its seal: ' + '; '.join(changed))
     try:
         return transport.read_json(path)
-    except FileNotFoundError as e:  # missing, which is not unreadable
+    except transport.MISSING as e:  # missing, which is not unreadable
         raise Refused(f'{path} does not exist') from e
     except (OSError, ValueError) as e:
-        raise Refused(f'{path} cannot be read: {e}') from e
+        raise Refused(f'{path} cannot be read: {transport.unreadable_reason(e)}') from e
 
 
 def _parser():

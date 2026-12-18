@@ -111,6 +111,24 @@ class ConfirmationListCliTests(unittest.TestCase):
                 self.assertIn(f'{lpath} does not exist', err)
                 self.assertNotIn('cannot be read', err)
 
+    def test_a_list_or_manifest_without_read_permission_names_its_path_once(self):
+        import os
+        if os.geteuid() == 0:
+            self.skipTest('root reads a file without read permission, so the failure cannot be produced')
+        self.assertEqual(self.run_cli('generate', '--control-dir', str(self.ctrl))[0], 0)
+        mpath, lpath = self.ctrl / 'manifest.json', self.ctrl / 'confirmation-list.json'
+        for path, actions in ((lpath, ('reference', 'status')), (mpath, ('reference',))):
+            os.chmod(path, 0)
+            try:
+                for action in actions:
+                    with self.subTest(path=path.name, action=action):
+                        code, _, err = self.run_cli(action, '--control-dir', str(self.ctrl))
+                        self.assertEqual(code, 2)
+                        self.assertIn(f'{path} cannot be read: Permission denied', err)
+                        self.assertEqual(err.count(str(path)), 1, err)
+            finally:
+                os.chmod(path, 0o644)
+
     def test_a_list_or_manifest_nested_too_deeply_is_refused_as_unreadable(self):
         # deeper than Python 3.14 reads on its stack: before the fixed limit it raised RecursionError, a traceback
         deep = '[' * 100000 + ']' * 100000
