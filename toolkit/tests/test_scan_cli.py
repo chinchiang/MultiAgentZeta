@@ -200,8 +200,11 @@ class CommandLine(unittest.TestCase):
         def prepare(project):
             prepared.append(project)
             raise AssertionError('the environment must not be prepared')
-        cases = {'cannot be read': self.work / 'gone.json', 'not valid JSON': '<html>', 'must be a JSON object': '[1, 2]'}
-        for said, manifest in cases.items():
+        cases = [('cannot be read', self.work / 'gone.json'), ('not valid JSON', '<html>'),
+                 ('must be a JSON object', '[1, 2]'),
+                 # 900 levels are read, 901 are not, on every Python and stack (transport.loads_bounded)
+                 ('must be a JSON object', '[' * 900 + ']' * 900), ('not valid JSON', '[' * 901 + ']' * 901)]
+        for said, manifest in cases:
             with self.subTest(said=said):
                 out, err = io.StringIO(), io.StringIO()
                 path = manifest if isinstance(manifest, Path) else self.manifest_file(manifest)

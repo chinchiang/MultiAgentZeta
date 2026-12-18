@@ -475,6 +475,15 @@ class BlockedRun(unittest.TestCase):
             m['target'] = {'project': d, 'source_digest': e1.source_digest(d)}
             self.assert_blocked(scan.run(m).report, 'BuildRecipe')
 
+    def test_a_recipe_nested_too_deeply_blocks_the_run_in_a_report(self):
+        # deeper than Python 3.14 reads on its stack: before transport.loads_bounded it raised RecursionError, no report
+        import tempfile
+        from toolkit import e1
+        with tempfile.TemporaryDirectory() as d:
+            m = manifest_for_recipe_change(d, lambda r: None)
+            (Path(m['target']['project']) / e1.RECIPE_FILE).write_text('[' * 100000 + ']' * 100000, encoding='utf-8')
+            self.assert_blocked(scan.run(m).report, 'BuildRecipe')
+
 
 class ObservationTemplatesOnly(unittest.TestCase):
     """TK-IDN-006: a test can only name an allow-listed observation template with a typed identifier."""

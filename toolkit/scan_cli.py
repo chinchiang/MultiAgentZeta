@@ -8,7 +8,7 @@ import signal
 import socket
 from pathlib import Path
 
-from toolkit import candidate_declarations, control, e1, environment, journal as run_journal, report, scan, scan_common
+from toolkit import candidate_declarations, control, e1, environment, journal as run_journal, report, scan, scan_common, transport
 
 # --- command line (〈定義：命令列入口〉) -----------------------------------------------
 
@@ -110,7 +110,8 @@ def _read_manifest(path):
     """The ScanManifest in the file at path, or _Refused when there is no such file, it is not JSON or it is
     not an object. What the object lacks is for run()'s preflight to say, in a report (TK-SCP-002)."""
     try:
-        manifest = json.loads(Path(path).read_text(encoding='utf-8'))
+        # the fixed nesting limit: a manifest nested too deeply is not JSON on every Python and stack
+        manifest = transport.loads_bounded(Path(path).read_text(encoding='utf-8'))
     except OSError as e:
         raise _Refused(f'the ScanManifest {path} cannot be read: {e.strerror or e}') from e
     except (ValueError, RecursionError) as e:

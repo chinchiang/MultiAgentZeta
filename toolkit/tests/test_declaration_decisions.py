@@ -159,11 +159,17 @@ class Decisions(unittest.TestCase):
         self.reseal(doc)
         self.refused('its content was changed after it was listed', 'accept', self.ids[0], new=True)
 
+    def test_a_file_nested_too_deeply_under_its_seal_is_refused_as_unreadable(self):
+        # deeper than Python 3.14 reads on its stack: before transport.loads_bounded it raised RecursionError
+        self.reseal('[' * 100000 + ']' * 100000)
+        self.refused('cannot be read', 'accept', self.ids[0], new=True)
+
     def reseal(self, doc):
-        """Write doc as the candidate declarations file and make the seal again, as someone who may write there can."""
+        """Write doc (or the text given) as the candidate declarations file and make the seal again, as someone who
+        may write there can."""
         for name in ('candidate-declarations.json', 'seal.json'):
             (self.proposals.parent / name).chmod(0o644)
-        self.proposals.write_text(json.dumps(doc), encoding='utf-8')
+        self.proposals.write_text(doc if isinstance(doc, str) else json.dumps(doc), encoding='utf-8')
         seal_file = self.proposals.parent / 'seal.json'
         seal = json.loads(seal_file.read_text(encoding='utf-8'))
         seal['files']['candidate-declarations.json'] = control.file_digest(self.proposals)

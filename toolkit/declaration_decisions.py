@@ -25,7 +25,7 @@ from pathlib import Path
 
 import jsonschema
 
-from toolkit import candidate_declarations, control
+from toolkit import candidate_declarations, control, transport
 
 FILE = 'declaration-decisions.json'
 DECISIONS = ('accept', 'reject')
@@ -163,8 +163,9 @@ def _proposals_file(path):
     if changed:
         raise Refused(f'the report directory {path.parent} does not match its seal: ' + '; '.join(changed))
     try:
-        return json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError) as e:
+        # the fixed nesting limit: a file nested too deeply is unreadable on every Python and stack
+        return transport.loads_bounded(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, RecursionError) as e:
         raise Refused(f'{path} cannot be read: {e}') from e
 
 

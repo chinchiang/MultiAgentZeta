@@ -306,8 +306,9 @@ def load_recipe(project_dir):
     if not path.is_file():
         return None, Blocked('recipe', f'no BuildRecipe ({RECIPE_FILE}); a confirmed recipe must be supplied by a person')
     try:
-        recipe = json.loads(path.read_text(encoding='utf-8'))
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        # the fixed nesting limit: a recipe nested too deeply is unreadable on every Python and stack
+        recipe = transport.loads_bounded(path.read_text(encoding='utf-8'))
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as e:
         return None, Blocked('recipe', f'BuildRecipe is not valid JSON: {e}')
     problems = recipe_problems(recipe)
     if problems:
