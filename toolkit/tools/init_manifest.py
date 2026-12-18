@@ -151,7 +151,7 @@ def reference_authorization(control_dir):
     out = Path(control_dir)
     manifest_path, record_path = out / MANIFEST, out / AUTHORIZATION
     try:
-        manifest, _ = transport.read_json_file(manifest_path)
+        manifest = transport.read_json(manifest_path)
     except (OSError, ValueError) as e:
         raise Refused(f'{manifest_path} cannot be read: {e}') from e
     if not isinstance(manifest, dict):

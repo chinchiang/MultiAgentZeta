@@ -565,7 +565,7 @@ def _parser():
 
 def _report(path):
     try:
-        return transport.read_json_file(path)[0]
+        return transport.read_json(path)
     except (OSError, ValueError) as e:
         raise ReportUnusable(f'the report {path} cannot be read: {e}') from e
 

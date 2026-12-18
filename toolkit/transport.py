@@ -120,6 +120,11 @@ def read_json_file(path):
         raise ValueError(f'{path} cannot be read as JSON: {e}') from e
 
 
+def read_json(path):
+    """The JSON value of the file at path, by the rules of read_json_file, for a caller that takes no digest of it."""
+    return read_json_file(path)[0]
+
+
 def read_bounded(stream, limit=RESPONSE_BODY_LIMIT):
     """Read at most `limit` bytes from a response stream; raise ValueError if the body exceeds `limit`,
     and raise IncompleteRead if a Content-Length response ends early."""

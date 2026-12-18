@@ -85,7 +85,7 @@ def current(path, source_root, what='record'):
     if not path.exists():
         raise RecordUnusable(f'{path} does not exist; restore the file, or create a new {what} explicitly')
     try:
-        return transport.read_json_file(path)[0]
+        return transport.read_json(path)
     except (OSError, ValueError) as e:
         raise RecordUnusable(f'{path} cannot be read: {e}') from e
 

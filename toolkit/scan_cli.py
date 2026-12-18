@@ -73,7 +73,7 @@ def seal_problems(directory):
     file, changed bytes. The seal does not decide what it covers: an empty list is a seal that covers nothing."""
     directory = Path(directory)
     try:
-        seal, _ = transport.read_json_file(directory / SEAL)
+        seal = transport.read_json(directory / SEAL)
     except (OSError, ValueError):
         return [f'{SEAL} is missing or unreadable']
     sealed = seal.get('files') if isinstance(seal, dict) else None
@@ -110,7 +110,7 @@ def _read_manifest(path):
     """The ScanManifest in the file at path, or _Refused when there is no such file, it is not JSON or it is
     not an object. What the object lacks is for run()'s preflight to say, in a report (TK-SCP-002)."""
     try:
-        manifest = transport.read_json_file(path)[0]
+        manifest = transport.read_json(path)
     except OSError as e:
         raise _Refused(f'the ScanManifest {path} cannot be read: {e.strerror or e}') from e
     except ValueError as e:  # not UTF-8, not JSON, or nested too deeply (〈定義：JSON 檔的巢狀上限〉)

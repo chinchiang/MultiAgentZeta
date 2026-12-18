@@ -634,5 +634,15 @@ class AJsonFileIsReadOnceWithTheFixedLimit(unittest.TestCase):
             transport.read_json_file(self.path.with_name('gone.json'))
 
 
+    def test_read_json_gives_only_the_value_by_the_same_rules(self):
+        self.path.write_text('{"a": ["確認"]}', encoding='utf-8')
+        self.assertEqual(transport.read_json(self.path), {'a': ['確認']})
+        self.path.write_text('[' * 901 + ']' * 901, encoding='utf-8')
+        with self.assertRaises(ValueError):
+            transport.read_json(self.path)
+        with self.assertRaises(OSError):
+            transport.read_json(self.path.with_name('gone.json'))
+
+
 if __name__ == '__main__':
     unittest.main()

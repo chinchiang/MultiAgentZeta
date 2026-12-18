@@ -35,7 +35,7 @@ def _manifest_path(control_dir, manifest=None):
 
 def _load_manifest(path):
     try:
-        doc, _ = transport.read_json_file(path)
+        doc = transport.read_json(path)
     except (OSError, ValueError) as e:
         raise Refused(f'{path} cannot be read: {e}') from e
     if not isinstance(doc, dict):

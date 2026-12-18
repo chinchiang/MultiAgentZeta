@@ -477,7 +477,7 @@ def main(argv, out, err):
     parser.add_argument('--out', required=True, help='directory for acceptance.json and acceptance.md')
     args = parser.parse_args(argv)
     try:
-        ground_truth = transport.read_json_file(args.ground_truth)[0]
+        ground_truth = transport.read_json(args.ground_truth)
         problems = ground_truth_problems(ground_truth)
         if problems:
             raise ValueError('; '.join(problems))
@@ -490,7 +490,7 @@ def main(argv, out, err):
             changed = scan_cli.seal_problems(directory)  # TK-DAT-009: a report that was changed is no evidence
             if changed:
                 raise ValueError(f'the report of run {name} in {directory} does not match its seal: ' + '; '.join(changed))
-            reports[name] = transport.read_json_file(Path(directory) / scan_cli.REPORT_JSON)[0]
+            reports[name] = transport.read_json(Path(directory) / scan_cli.REPORT_JSON)
         unknown = sorted(set(reports) - {r['run'] for r in ground_truth['runs']})
         if unknown:
             raise ValueError(f'the ground truth has no run named {unknown}')
