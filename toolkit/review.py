@@ -14,7 +14,7 @@ from pathlib import Path
 
 import jsonschema
 
-from toolkit import control, report
+from toolkit import control, report, transport
 
 SCHEMAS = Path(__file__).parent / 'schemas'
 SCHEMA = json.loads((SCHEMAS / 'review-record-v1.json').read_text(encoding='utf-8'))
@@ -565,7 +565,7 @@ def _parser():
 
 def _report(path):
     try:
-        return json.loads(Path(path).read_text(encoding='utf-8'))
+        return transport.read_json_file(path)[0]
     except (OSError, ValueError) as e:
         raise ReportUnusable(f'the report {path} cannot be read: {e}') from e
 

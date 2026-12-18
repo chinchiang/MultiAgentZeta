@@ -183,6 +183,24 @@ class InitManifestTests(unittest.TestCase):
                     init_manifest.reference_authorization(self.ctrl)
                 self.assertEqual((self.ctrl / 'manifest.json').read_bytes(), before)
 
+    def test_a_record_or_manifest_nested_too_deeply_is_refused_on_the_command_line(self):
+        # deeper than Python 3.14 reads on its stack: before the fixed limit it raised RecursionError, a traceback
+        import contextlib
+        import io
+        self.scaffold()
+        deep = '[' * 100000 + ']' * 100000
+        record, manifest = self.ctrl / 'authorization.json', self.ctrl / 'manifest.json'
+        record.write_text(deep, encoding='utf-8')
+        for path in (record, manifest):
+            with self.subTest(path=path.name):
+                path.write_text(deep, encoding='utf-8')
+                before, err = manifest.read_bytes(), io.StringIO()
+                with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                    code = init_manifest.main(['--control-dir', str(self.ctrl), '--reference-authorization'])
+                self.assertEqual(code, 2)
+                self.assertIn(f'{path} cannot be read', err.getvalue())
+                self.assertEqual(manifest.read_bytes(), before)
+
     def test_without_a_manifest_there_is_nothing_to_put_the_reference_in(self):
         self.ctrl.mkdir()
         with self.assertRaisesRegex(init_manifest.Refused, 'manifest.json cannot be read'):

@@ -164,6 +164,13 @@ class Decisions(unittest.TestCase):
         self.reseal('[' * 100000 + ']' * 100000)
         self.refused('cannot be read', 'accept', self.ids[0], new=True)
 
+    def test_a_seal_nested_too_deeply_is_refused_as_unreadable(self):
+        # deeper than Python 3.14 reads on its stack: before the fixed limit it raised RecursionError, a traceback
+        seal_file = self.proposals.parent / 'seal.json'
+        seal_file.chmod(0o644)
+        seal_file.write_text('[' * 100000 + ']' * 100000, encoding='utf-8')
+        self.refused('seal.json is missing or unreadable', 'accept', self.ids[0], new=True)
+
     def reseal(self, doc):
         """Write doc (or the text given) as the candidate declarations file and make the seal again, as someone who
         may write there can."""

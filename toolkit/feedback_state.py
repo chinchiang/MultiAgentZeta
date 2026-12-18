@@ -118,11 +118,10 @@ class StateRecord:
             path = control.outside_source(self.path, self.source_root, STATE_WHAT)
             if not path.exists():
                 return Earlier(ABSENT)
-            # read with the fixed nesting limit: a record nested too deeply is unreadable on every Python and stack
-            doc = transport.loads_bounded(path.read_text(encoding='utf-8'))
+            doc = transport.read_json_file(path)[0]  # 〈定義：JSON 檔的巢狀上限〉
         except control.RecordUnusable as e:
             return Earlier(UNREADABLE, why=str(e))
-        except (OSError, ValueError, RecursionError) as e:
+        except (OSError, ValueError) as e:
             return Earlier(UNREADABLE, why=f'{self.path} cannot be read: {type(e).__name__}: {e}'[:300])
         if not isinstance(doc, dict) or doc.get('schema') != STATE_SCHEMA or set(doc) != {'schema', 'state'}:
             return Earlier(UNREADABLE, why=f'{self.path} is not a {STATE_WHAT} ({STATE_SCHEMA})')

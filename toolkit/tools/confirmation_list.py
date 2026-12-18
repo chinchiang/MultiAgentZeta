@@ -19,7 +19,7 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from toolkit import confirmation, control, policy  # noqa: E402
+from toolkit import confirmation, control, policy, transport  # noqa: E402
 
 MANIFEST = 'manifest.json'
 CONFIRMATION_LIST = 'confirmation-list.json'
@@ -35,7 +35,7 @@ def _manifest_path(control_dir, manifest=None):
 
 def _load_manifest(path):
     try:
-        doc = json.loads(path.read_text(encoding='utf-8'))
+        doc, _ = transport.read_json_file(path)
     except (OSError, ValueError) as e:
         raise Refused(f'{path} cannot be read: {e}') from e
     if not isinstance(doc, dict):
@@ -135,8 +135,7 @@ def reference(control_dir, *, manifest=None):
     project = _target_project(mdoc, mpath)
     lpath = control.outside_source(_list_path(mdoc, control_dir), project, 'confirmation list')
     try:
-        raw = lpath.read_bytes()
-        doc = json.loads(raw.decode('utf-8'))
+        doc, raw = transport.read_json_file(lpath)
     except (OSError, ValueError) as e:
         raise Refused(f'{lpath} cannot be read: {e}') from e
     problems = confirmation.validate(doc) if isinstance(doc, dict) else ['confirmation list is not an object']
@@ -155,8 +154,7 @@ def status(control_dir, *, manifest=None):
     project = _target_project(mdoc, mpath)
     lpath = control.outside_source(_list_path(mdoc, control_dir), project, 'confirmation list')
     try:
-        raw = lpath.read_bytes()
-        doc = json.loads(raw.decode('utf-8'))
+        doc, raw = transport.read_json_file(lpath)
     except (OSError, ValueError) as e:
         raise Refused(f'{lpath} cannot be read: {e}') from e
     problems = confirmation.validate(doc) if isinstance(doc, dict) else ['confirmation list is not an object']

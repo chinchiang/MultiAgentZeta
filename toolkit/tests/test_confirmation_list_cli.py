@@ -101,6 +101,24 @@ class ConfirmationListCliTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('not a valid confirmation list', err)
 
+    def test_a_list_or_manifest_nested_too_deeply_is_refused_as_unreadable(self):
+        # deeper than Python 3.14 reads on its stack: before the fixed limit it raised RecursionError, a traceback
+        deep = '[' * 100000 + ']' * 100000
+        self.assertEqual(self.run_cli('generate', '--control-dir', str(self.ctrl))[0], 0)
+        mpath, lpath = self.ctrl / 'manifest.json', self.ctrl / 'confirmation-list.json'
+        manifest = mpath.read_bytes()
+        lpath.write_text(deep, encoding='utf-8')
+        for action in ('reference', 'status'):
+            with self.subTest(action=action):
+                code, _, err = self.run_cli(action, '--control-dir', str(self.ctrl))
+                self.assertEqual(code, 2)
+                self.assertIn(f'{lpath} cannot be read', err)
+                self.assertEqual(mpath.read_bytes(), manifest)
+        mpath.write_text(deep, encoding='utf-8')
+        code, _, err = self.run_cli('reference', '--control-dir', str(self.ctrl))
+        self.assertEqual(code, 2)
+        self.assertIn(f'{mpath} cannot be read', err)
+
 
 class PyprojectPackagingTests(unittest.TestCase):
     def test_pyproject_version_and_cli_entry_points_resolve(self):

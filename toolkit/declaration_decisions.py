@@ -163,9 +163,8 @@ def _proposals_file(path):
     if changed:
         raise Refused(f'the report directory {path.parent} does not match its seal: ' + '; '.join(changed))
     try:
-        # the fixed nesting limit: a file nested too deeply is unreadable on every Python and stack
-        return transport.loads_bounded(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError, RecursionError) as e:
+        return transport.read_json_file(path)[0]
+    except (OSError, ValueError) as e:
         raise Refused(f'{path} cannot be read: {e}') from e
 
 

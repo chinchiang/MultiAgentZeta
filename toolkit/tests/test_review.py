@@ -598,6 +598,19 @@ class CommandLine(ControlZone):
                 self.assertIn(reason, out)
                 self.assertNotIn('Traceback', out)
 
+    def test_a_report_nested_too_deeply_is_not_published(self):
+        # deeper than Python 3.14 reads on its stack: before the fixed limit it raised RecursionError, a traceback
+        control.write(self.path, self.kept(), self.source)
+        before = self.path.read_bytes()
+        deep = self.control / 'deep-report.json'
+        deep.write_text('[' * 100000 + ']' * 100000, encoding='utf-8')
+        publish = self.publish_args()
+        platform = FakePlatform()
+        code, out, _ = self.run_main(*publish[:3], '--report', str(deep), *publish[5:], platform=platform)
+        self.assertEqual(code, 1)
+        self.assertIn(f'the report {deep} cannot be read', out)
+        self.assertEqual((platform.created, self.path.read_bytes()), ([], before))
+
     def test_a_record_that_cannot_be_written_opens_no_issue(self):
         import os
         if os.geteuid() == 0:

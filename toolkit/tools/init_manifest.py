@@ -25,7 +25,7 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from toolkit import authorization, control, e1  # noqa: E402
+from toolkit import authorization, control, e1, transport  # noqa: E402
 
 MANIFEST, SALT, AUTHORIZATION, TEMPLATE = 'manifest.json', 'secret-salt.json', 'authorization.json', 'authorization.template.json'
 
@@ -151,14 +151,13 @@ def reference_authorization(control_dir):
     out = Path(control_dir)
     manifest_path, record_path = out / MANIFEST, out / AUTHORIZATION
     try:
-        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        manifest, _ = transport.read_json_file(manifest_path)
     except (OSError, ValueError) as e:
         raise Refused(f'{manifest_path} cannot be read: {e}') from e
     if not isinstance(manifest, dict):
         raise Refused(f'{manifest_path} is not a ScanManifest')
     try:
-        data = record_path.read_bytes()
-        record = json.loads(data.decode('utf-8'))
+        record, data = transport.read_json_file(record_path)
     except (OSError, ValueError) as e:
         raise Refused(f'{record_path} cannot be read: {e}. The application owner fills in {TEMPLATE} and saves it '
                       f'as {AUTHORIZATION}') from e

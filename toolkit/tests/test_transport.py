@@ -596,5 +596,43 @@ class JsonNestedTooDeeply(unittest.TestCase):
         self.assertEqual(self.on_a_large_stack(self.nested(self.LIMIT)).get('value'), json.loads(self.nested(self.LIMIT)))
 
 
+
+class AJsonFileIsReadOnceWithTheFixedLimit(unittest.TestCase):
+    """〈定義：JSON 檔的巢狀上限〉: read_json_file gives the value and the bytes it was parsed from; a file it cannot
+    read is OSError, one that is not UTF-8, not JSON or nested past 900 levels is ValueError."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.path = Path(d.name) / 'file.json'
+
+    def test_the_value_and_the_bytes_it_was_parsed_from(self):
+        self.path.write_bytes('{"a": ["確認"]}'.encode('utf-8'))
+        self.assertEqual(transport.read_json_file(self.path), ({'a': ['確認']}, '{"a": ["確認"]}'.encode('utf-8')))
+
+    def test_900_levels_are_read_and_901_are_not(self):
+        self.path.write_text('[' * 900 + ']' * 900, encoding='utf-8')
+        doc, _ = transport.read_json_file(self.path)
+        for _ in range(899):
+            doc = doc[0]
+        self.assertEqual(doc, [])
+        for levels in (901, 100000):
+            with self.subTest(levels=levels):
+                self.path.write_text('[' * levels + ']' * levels, encoding='utf-8')
+                with self.assertRaises(ValueError):
+                    transport.read_json_file(self.path)
+
+    def test_what_is_not_json_is_a_value_error_and_a_missing_file_an_os_error(self):
+        for data in (b'\xff\xfe', b'not json', b''):
+            with self.subTest(data=data):
+                self.path.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    transport.read_json_file(self.path)
+        with self.assertRaises(OSError):
+            transport.read_json_file(self.path.with_name('gone.json'))
+
+
 if __name__ == '__main__':
     unittest.main()

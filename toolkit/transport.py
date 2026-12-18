@@ -19,6 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from http.client import HTTPConnection, HTTPException, HTTPSConnection, IncompleteRead
+from pathlib import Path
 
 
 class RequestTimeout(Exception):
@@ -75,7 +76,7 @@ ERROR_BODY_LIMIT = 4096
 RESPONSE_BODY_LIMIT = 10 * 1024 * 1024  # 10 MiB cap on HTTP response reads to prevent OOM in the control zone
 
 
-# TK-RUN-001, TK-MOD-006: a JSON text nested deeper than this is unreadable. A fixed number of levels, so the result
+# TK-RUN-001, TK-MOD-006, 〈定義：JSON 檔的巢狀上限〉: a JSON text nested deeper than this is unreadable. A fixed number of levels, so the result
 # does not depend on the Python or its stack: from Python 3.14 json.loads is bounded by the C stack, and reads (or
 # fails to decode) 100000 levels on a large one where a small one raises RecursionError. The secret scanner's bound.
 MAX_JSON_DEPTH = 900
@@ -106,6 +107,17 @@ def loads_bounded(text, **options):
             elif c in ']}':
                 depth = max(depth - 1, 0)
     return json.loads(text, **options)
+
+
+def read_json_file(path):
+    """(the JSON value, the bytes it was parsed from) of the file at path, read once: what a digest is taken of is
+    what was parsed (#113). OSError when the file cannot be read; ValueError when it is not UTF-8, not JSON, or
+    nested deeper than MAX_JSON_DEPTH (〈定義：JSON 檔的巢狀上限〉), so a caller has the two to catch."""
+    data = Path(path).read_bytes()
+    try:
+        return loads_bounded(data.decode('utf-8')), data
+    except RecursionError as e:
+        raise ValueError(f'{path} cannot be read as JSON: {e}') from e
 
 
 def read_bounded(stream, limit=RESPONSE_BODY_LIMIT):
