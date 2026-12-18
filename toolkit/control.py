@@ -22,7 +22,10 @@ class RecordUnusable(Exception):
 def outside_source(path, source_root, what):
     """path resolved, when it is outside source_root; a record inside the sample source could be written by
     the code under test. Check it before acting on the record's behalf, e.g. before opening an issue."""
-    path, root = Path(path).resolve(), Path(source_root).resolve()
+    try:
+        path, root = Path(path).resolve(), Path(source_root).resolve()
+    except ValueError as e:  # a path no file can have, such as one with a NUL: no record there to use
+        raise RecordUnusable(f'{path!r} is not a path a {what} can have: {e}') from e
     if path == root or root in path.parents:
         raise RecordUnusable(f'{path} is inside the sample source; the {what} belongs in the control zone')
     return path

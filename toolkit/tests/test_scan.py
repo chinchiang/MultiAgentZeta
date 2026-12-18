@@ -1195,6 +1195,12 @@ class ConfirmationListInScan(unittest.TestCase):
             self.assertIn('does not match the rule' if e['template_id'] in scan.ALLOWED_TEMPLATES else 'BuildRecipe',
                           e['error'])
 
+    def test_a_list_path_no_file_can_have_blocks_the_run_in_a_report(self):
+        # a NUL in the path: resolve() raised ValueError out of the preflight, and the run made no report
+        self.m['confirmation_list'] = {'path': str(Path(tempfile.mkdtemp(dir=CONTROL)) / 'list\x00.json')}
+        rep = self.blocked(self.m)
+        self.assertIn('confirmation list unusable', rep['status_reason'])
+
     def test_a_list_that_is_there_but_cannot_be_reached_is_not_generated_again(self):
         # 〈定義：確認清單〉 保存位置: a list that cannot be read is not used. Without a digest, Path.exists() said
         # False for a list whose directory cannot be searched, and a new, all-pending list was generated for it.
