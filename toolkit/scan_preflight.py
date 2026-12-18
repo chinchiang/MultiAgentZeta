@@ -283,7 +283,7 @@ def _load_confirmation_list(manifest, now):
             doc = confirmation.update(existing, template, resources, s1, now=now)
             updated = doc != existing
             on_disk = _listed_from(path, ref['digest'], existing, False)
-        elif Path(path).exists():
+        elif control.present(path):  # RecordUnusable when it may be there but cannot be reached
             return None, f'confirmation_list.digest is missing: the list at {path} is read only with its digest'
         else:
             doc, updated, on_disk = confirmation.generate(template, resources, s1), True, _Listed()

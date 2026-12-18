@@ -249,6 +249,37 @@ class Decisions(unittest.TestCase):
         self.assertTrue(lines[1].endswith('\tundecided'))
         self.assertTrue(lines[3].endswith(f'\treject by bob at {NOW}'))
 
+    def test_list_refuses_a_record_that_is_there_but_cannot_be_reached(self):
+        # 〈定義：JSON 檔的巢狀上限〉: there but cannot be opened is unreadable, not "no decision yet";
+        # Path.exists() said False for a record whose directory cannot be searched
+        import os
+        if os.geteuid() == 0:
+            self.skipTest('root searches a directory without permission, so the failure cannot be produced')
+        self.run_tool('accept', self.ids[0], new=True)
+        os.chmod(self.record.parent, 0o600)  # readable, not searchable
+        try:
+            code, out, err = self.run_tool('list')
+        finally:
+            os.chmod(self.record.parent, 0o700)
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn('cannot be read', err)
+
+    def test_a_new_record_is_refused_where_one_is_there_but_cannot_be_reached(self):
+        # --new never replaces a record; one that may be there but cannot be reached is not known to be absent
+        import os
+        if os.geteuid() == 0:
+            self.skipTest('root searches a directory without permission, so the failure cannot be produced')
+        self.run_tool('accept', self.ids[0], new=True)
+        before = self.record.read_bytes()
+        os.chmod(self.record.parent, 0o600)  # readable, not searchable
+        try:
+            code, out, err = self.run_tool('accept', self.ids[1], new=True)
+        finally:
+            os.chmod(self.record.parent, 0o700)
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn('cannot be read', err)
+        self.assertEqual(self.record.read_bytes(), before)
+
     def test_the_script_runs_under_isolated_python(self):
         proc = subprocess.run([sys.executable, '-I', str(REPO / 'toolkit' / 'tools' / 'declaration_decisions.py'), 'accept',
                                '--proposals', str(self.proposals), '--record', str(self.record), '--project', str(PROJECT),

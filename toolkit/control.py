@@ -48,6 +48,15 @@ def nonempty_str(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def present(path):
+    """Whether there is a file at path. RecordUnusable when one may be there but cannot be reached, such as in a
+    directory that cannot be searched: that is unreadable, not missing (〈定義：JSON 檔的巢狀上限〉)."""
+    try:
+        return transport.exists(path)
+    except OSError as e:
+        raise RecordUnusable(f'{path} cannot be read: {e.strerror or e}') from e
+
+
 def write(path, doc, source_root, what='record'):
     """Write the record to the control zone and return its digest, for the ScanManifest to reference.
     what names the record in errors."""
@@ -63,7 +72,7 @@ def read(path, digest, source_root, what='record'):
     """The record at path, after checking where it is and its digest; what names it in errors. Its
     structure is the caller's to check."""
     path = outside_source(path, source_root, what)
-    if not path.exists():
+    if not present(path):  # RecordUnusable when it is there but cannot be reached
         # Not "no record yet": a new one would drop what people recorded in it (TK-REQ-004).
         raise RecordUnusable(f'{path} is referenced with digest {digest} but does not exist; restore the file')
     try:
@@ -82,7 +91,7 @@ def current(path, source_root, what='record'):
     """The record at path as it is now, for the tool that keeps it up to date; no digest to compare,
     since that tool writes the next one. A missing file is an error, never an empty record."""
     path = outside_source(path, source_root, what)
-    if not path.exists():
+    if not present(path):  # RecordUnusable when it is there but cannot be reached
         raise RecordUnusable(f'{path} does not exist; restore the file, or create a new {what} explicitly')
     try:
         return transport.read_json(path)

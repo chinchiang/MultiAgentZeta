@@ -397,6 +397,23 @@ class RecordFiles(ControlZone):
                                 new={'platform': 'fake', 'repo': 'owner/reviews'})
         self.assertEqual((self.path.read_bytes(), platform.created), (before, []))
 
+    def test_a_new_record_is_refused_where_one_is_there_but_cannot_be_reached(self):
+        # a record that may be there but cannot be reached is not known to be absent: no issue, nothing written
+        import os
+        if os.geteuid() == 0:
+            self.skipTest('root searches a directory without permission, so the failure cannot be produced')
+        control.write(self.path, record(issue=7), self.source)
+        before, platform = self.path.read_bytes(), FakePlatform()
+        os.chmod(self.path.parent, 0o600)  # readable, not searchable
+        try:
+            with self.assertRaises(control.RecordUnusable) as caught:
+                review.publish_file(self.path, valid_report(), platform, self.NOW, self.source,
+                                    new={'platform': 'fake', 'repo': 'owner/reviews'})
+        finally:
+            os.chmod(self.path.parent, 0o700)
+        self.assertIn('cannot be read', str(caught.exception))
+        self.assertEqual((self.path.read_bytes(), platform.created), (before, []))
+
     def test_a_new_record_inside_the_sample_source_opens_no_issue(self):
         platform = FakePlatform()
         with self.assertRaises(control.RecordUnusable) as caught:

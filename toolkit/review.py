@@ -422,7 +422,7 @@ def publish_file(path, report_doc, platform, now, source_root, new=None):
     its digest."""
     if new:
         control.outside_source(path, source_root, 'review record')  # before any issue is opened
-        if Path(path).exists():
+        if control.present(path):  # RecordUnusable when one may be there but cannot be reached
             raise control.RecordUnusable(f'{path} exists; a new review record never replaces one, which would '
                                          f'drop the decisions in it')
         record = {'schema_version': '1', 'platform': new['platform'], 'repo': new['repo'], 'items': []}

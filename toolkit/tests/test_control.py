@@ -69,6 +69,25 @@ class ReadWrite(unittest.TestCase):
                     control.current(self.path, self.source)
                 self.assertIn('cannot be read', str(cm.exception))
 
+    def test_a_record_that_is_there_but_cannot_be_reached_is_unreadable_not_missing(self):
+        # 〈定義：JSON 檔的巢狀上限〉: Path.exists() said False in a directory that cannot be searched, and the record
+        # was "missing", with the advice to create a new one in its place
+        import os
+        if os.geteuid() == 0:
+            self.skipTest('root searches a directory without permission, so the failure cannot be produced')
+        digest = control.write(self.path, self.doc, self.source)
+        os.chmod(self.path.parent, 0o600)  # readable, not searchable
+        try:
+            for name, read in (('current', lambda: control.current(self.path, self.source)),
+                               ('read', lambda: control.read(self.path, digest, self.source))):
+                with self.subTest(name), self.assertRaises(control.RecordUnusable) as cm:
+                    read()
+                self.assertIn('cannot be read', str(cm.exception))
+                self.assertNotIn('does not exist', str(cm.exception))
+                self.assertNotIn('create a new', str(cm.exception))
+        finally:
+            os.chmod(self.path.parent, 0o700)
+
     def test_an_unreadable_record_names_its_path_once(self):
         self.path.parent.mkdir()
         self.path.write_text('[' * 901 + ']' * 901, encoding='utf-8')

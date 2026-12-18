@@ -139,7 +139,7 @@ def decide_file(path, proposals, test_ids, decision, confirmer, reason, now, sou
     replaces one; without it the record must exist, since a new one in its place would drop the decisions in
     it. Returns the record's digest, for the ScanManifest to reference."""
     if new:  # where the record may be is checked when it is written (control.write)
-        if Path(path).exists():
+        if control.present(path):  # RecordUnusable when one may be there but cannot be reached
             raise control.RecordUnusable(f'{path} exists; a new record never replaces one, which would drop the '
                                          f'decisions in it')
         record = {'schema_version': '1', 'decisions': []}
@@ -231,7 +231,7 @@ def main(argv, out, err=None, now=None):
             return 0
         if args.action == 'list':
             control.outside_source(args.record, args.project, WHAT)
-            _list(proposals, _current(args.record, args.project) if Path(args.record).exists() else None, out)
+            _list(proposals, _current(args.record, args.project) if control.present(args.record) else None, out)
             return 0
         digest = decide_file(args.record, proposals, args.declaration, args.action, args.confirmer, args.reason,
                              now or control.utc_text(datetime.now(timezone.utc)), args.project, new=args.new)

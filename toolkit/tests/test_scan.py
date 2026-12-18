@@ -1195,6 +1195,24 @@ class ConfirmationListInScan(unittest.TestCase):
             self.assertIn('does not match the rule' if e['template_id'] in scan.ALLOWED_TEMPLATES else 'BuildRecipe',
                           e['error'])
 
+    def test_a_list_that_is_there_but_cannot_be_reached_is_not_generated_again(self):
+        # 〈定義：確認清單〉 保存位置: a list that cannot be read is not used. Without a digest, Path.exists() said
+        # False for a list whose directory cannot be searched, and a new, all-pending list was generated for it.
+        import os
+        if os.geteuid() == 0:
+            self.skipTest('root searches a directory without permission, so the failure cannot be produced')
+        path = Path(tempfile.mkdtemp(dir=CONTROL)) / 'kept-list.json'
+        path.write_text('{"kept": true}', encoding='utf-8')
+        self.m['confirmation_list'] = {'path': str(path)}
+        os.chmod(path.parent, 0o600)  # readable, not searchable
+        try:
+            rep = self.blocked(self.m)
+        finally:
+            os.chmod(path.parent, 0o700)
+        self.assertIn('confirmation list unusable', rep['status_reason'])
+        self.assertIn('cannot be read', rep['status_reason'])
+        self.assertEqual(path.read_text(encoding='utf-8'), '{"kept": true}')
+
     def test_a_list_referenced_with_its_digest_but_missing_is_blocked_not_regenerated(self):
         # A digest means the list existed; generating a new, all-pending one would drop the owner's
         # review states and break the confirmation record (TK-REQ-004). Without a digest, see above.
