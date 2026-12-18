@@ -158,6 +158,9 @@ def reference_authorization(control_dir):
         raise Refused(f'{manifest_path} is not a ScanManifest')
     try:
         record, data = transport.read_json_file(record_path)
+    except FileNotFoundError as e:  # missing, which is not unreadable (〈定義：測試授權紀錄〉 檔案遺失)
+        raise Refused(f'{record_path} does not exist. The application owner fills in {TEMPLATE} and saves it '
+                      f'as {AUTHORIZATION}') from e
     except (OSError, ValueError) as e:
         raise Refused(f'{record_path} cannot be read: {e}. The application owner fills in {TEMPLATE} and saves it '
                       f'as {AUTHORIZATION}') from e

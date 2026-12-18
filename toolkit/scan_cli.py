@@ -113,8 +113,10 @@ def _read_manifest(path):
         manifest = transport.read_json(path)
     except OSError as e:
         raise _Refused(f'the ScanManifest {path} cannot be read: {e.strerror or e}') from e
-    except ValueError as e:  # not UTF-8, not JSON, or nested too deeply (〈定義：JSON 檔的巢狀上限〉)
+    except json.JSONDecodeError as e:
         raise _Refused(f'the ScanManifest {path} is not valid JSON: {e}') from e
+    except ValueError as e:  # not UTF-8, or nested too deeply: unreadable, valid JSON or not (〈定義：JSON 檔的巢狀上限〉)
+        raise _Refused(f'the ScanManifest {path} cannot be read: {e}') from e
     if not isinstance(manifest, dict):
         raise _Refused(f'the ScanManifest {path} must be a JSON object')
     return manifest

@@ -69,6 +69,14 @@ class ReadWrite(unittest.TestCase):
                     control.current(self.path, self.source)
                 self.assertIn('cannot be read', str(cm.exception))
 
+    def test_an_unreadable_record_names_its_path_once(self):
+        self.path.parent.mkdir()
+        self.path.write_text('[' * 901 + ']' * 901, encoding='utf-8')
+        with self.assertRaises(control.RecordUnusable) as cm:
+            control.current(self.path, self.source)
+        self.assertEqual(str(cm.exception).count(str(self.path)), 1, str(cm.exception))
+        self.assertIn('900', str(cm.exception))
+
     def test_a_record_read_with_its_digest_is_unreadable_past_900_levels_of_nesting(self):
         self.path.parent.mkdir()
         self.path.write_text('[' * 900 + ']' * 900, encoding='utf-8')

@@ -117,7 +117,7 @@ def read_json_file(path):
     try:
         return loads_bounded(data.decode('utf-8')), data
     except RecursionError as e:
-        raise ValueError(f'{path} cannot be read as JSON: {e}') from e
+        raise ValueError(str(e)) from e  # the caller names the file, as for any other ValueError
 
 
 def exists(path):

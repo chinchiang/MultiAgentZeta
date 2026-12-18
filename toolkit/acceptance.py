@@ -466,6 +466,15 @@ def repository_components():
     return found, matrix.get('changes'), kind_pins(found, lock)
 
 
+def _read_json(path):
+    """The JSON value of the file at path; ValueError naming the file when it cannot be read as one
+    (〈定義：JSON 檔的巢狀上限〉). An OSError names the file already."""
+    try:
+        return transport.read_json(path)
+    except ValueError as e:
+        raise ValueError(f'{path} cannot be read: {e}') from e
+
+
 def main(argv, out, err):
     """Evaluate sealed reports against a ground truth and write acceptance.json and acceptance.md. Nothing is
     run here: the reports come from scan runs (toolkit/tools/scan_run.py). Returns 0 when every evaluated
@@ -477,7 +486,7 @@ def main(argv, out, err):
     parser.add_argument('--out', required=True, help='directory for acceptance.json and acceptance.md')
     args = parser.parse_args(argv)
     try:
-        ground_truth = transport.read_json(args.ground_truth)
+        ground_truth = _read_json(args.ground_truth)
         problems = ground_truth_problems(ground_truth)
         if problems:
             raise ValueError('; '.join(problems))
@@ -490,7 +499,7 @@ def main(argv, out, err):
             changed = scan_cli.seal_problems(directory)  # TK-DAT-009: a report that was changed is no evidence
             if changed:
                 raise ValueError(f'the report of run {name} in {directory} does not match its seal: ' + '; '.join(changed))
-            reports[name] = transport.read_json(Path(directory) / scan_cli.REPORT_JSON)
+            reports[name] = _read_json(Path(directory) / scan_cli.REPORT_JSON)
         unknown = sorted(set(reports) - {r['run'] for r in ground_truth['runs']})
         if unknown:
             raise ValueError(f'the ground truth has no run named {unknown}')

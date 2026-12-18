@@ -171,7 +171,7 @@ class InitManifestTests(unittest.TestCase):
     def test_a_record_that_is_missing_unfilled_or_malformed_is_not_referenced(self):
         self.scaffold()
         template = (self.ctrl / 'authorization.template.json').read_text(encoding='utf-8')
-        for name, text, said in (('missing', None, 'cannot be read'), ('the template as it is', template, 'not a valid test authorization'),
+        for name, text, said in (('missing', None, 'does not exist'), ('the template as it is', template, 'not a valid test authorization'),
                                  ('not json', 'record', 'cannot be read'), ('not an object', '[]', 'not a valid test authorization')):
             with self.subTest(name):
                 record = self.ctrl / 'authorization.json'

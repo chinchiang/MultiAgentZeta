@@ -164,6 +164,18 @@ class Decisions(unittest.TestCase):
         self.reseal('[' * 100000 + ']' * 100000)
         self.refused('cannot be read', 'accept', self.ids[0], new=True)
 
+    def test_a_file_that_does_not_exist_is_refused_as_missing_not_unreadable(self):
+        # a seal that does not cover the file, so it is the read that finds the file is not there
+        directory = self.proposals.parent
+        for name in ('candidate-declarations.json', 'seal.json'):
+            (directory / name).chmod(0o644)
+        self.proposals.unlink()
+        seal = json.loads((directory / 'seal.json').read_text(encoding='utf-8'))
+        del seal['files']['candidate-declarations.json']
+        (directory / 'seal.json').write_text(json.dumps(seal), encoding='utf-8')
+        self.assertEqual(scan_cli.seal_problems(directory), [])
+        self.refused(f'{self.proposals} does not exist', 'accept', self.ids[0], new=True)
+
     def test_a_seal_nested_too_deeply_is_refused_as_unreadable(self):
         # deeper than Python 3.14 reads on its stack: before the fixed limit it raised RecursionError, a traceback
         seal_file = self.proposals.parent / 'seal.json'

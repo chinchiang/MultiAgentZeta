@@ -136,6 +136,8 @@ def reference(control_dir, *, manifest=None):
     lpath = control.outside_source(_list_path(mdoc, control_dir), project, 'confirmation list')
     try:
         doc, raw = transport.read_json_file(lpath)
+    except FileNotFoundError as e:  # missing, which is not unreadable
+        raise Refused(f'{lpath} does not exist; "generate" makes a new one') from e
     except (OSError, ValueError) as e:
         raise Refused(f'{lpath} cannot be read: {e}') from e
     problems = confirmation.validate(doc) if isinstance(doc, dict) else ['confirmation list is not an object']
@@ -155,6 +157,8 @@ def status(control_dir, *, manifest=None):
     lpath = control.outside_source(_list_path(mdoc, control_dir), project, 'confirmation list')
     try:
         doc, raw = transport.read_json_file(lpath)
+    except FileNotFoundError as e:  # missing, which is not unreadable
+        raise Refused(f'{lpath} does not exist; "generate" makes a new one') from e
     except (OSError, ValueError) as e:
         raise Refused(f'{lpath} cannot be read: {e}') from e
     problems = confirmation.validate(doc) if isinstance(doc, dict) else ['confirmation list is not an object']

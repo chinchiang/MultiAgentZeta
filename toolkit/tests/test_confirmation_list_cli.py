@@ -101,6 +101,16 @@ class ConfirmationListCliTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('not a valid confirmation list', err)
 
+    def test_a_list_that_does_not_exist_is_refused_as_missing_not_unreadable(self):
+        lpath = self.ctrl / 'confirmation-list.json'
+        self.assertFalse(lpath.exists())
+        for action in ('reference', 'status'):
+            with self.subTest(action=action):
+                code, _, err = self.run_cli(action, '--control-dir', str(self.ctrl))
+                self.assertEqual(code, 2)
+                self.assertIn(f'{lpath} does not exist', err)
+                self.assertNotIn('cannot be read', err)
+
     def test_a_list_or_manifest_nested_too_deeply_is_refused_as_unreadable(self):
         # deeper than Python 3.14 reads on its stack: before the fixed limit it raised RecursionError, a traceback
         deep = '[' * 100000 + ']' * 100000
