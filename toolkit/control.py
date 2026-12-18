@@ -12,6 +12,8 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
+from toolkit import transport
+
 
 class RecordUnusable(Exception):
     """A control-zone record cannot be used: inside the sample source, missing, unreadable or with another digest."""
@@ -69,8 +71,8 @@ def read(path, digest, source_root, what='record'):
         # time would let it be replaced in between, and the run would use content the digest never covered.
         data = path.read_bytes()
         actual = bytes_digest(data)
-        doc = json.loads(data.decode('utf-8'))
-    except (OSError, ValueError) as e:
+        doc = transport.loads_bounded(data.decode('utf-8'))  # the fixed nesting limit, as in current()
+    except (OSError, ValueError, RecursionError) as e:
         raise RecordUnusable(f'{path} cannot be read: {e}') from e
     if actual != digest:
         raise RecordUnusable(f'digest of {path} is {actual}, the ScanManifest says {digest}')
@@ -84,8 +86,9 @@ def current(path, source_root, what='record'):
     if not path.exists():
         raise RecordUnusable(f'{path} does not exist; restore the file, or create a new {what} explicitly')
     try:
-        return json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError) as e:
+        # the fixed nesting limit: a record nested too deeply is unreadable on every Python and stack
+        return transport.loads_bounded(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, RecursionError) as e:
         raise RecordUnusable(f'{path} cannot be read: {e}') from e
 
 

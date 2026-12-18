@@ -250,6 +250,17 @@ class TheReviewKeepsWhatItsProbeFound(Workspace):
         self.assertIn('cannot be read', check['verification_record'])
         self.assertEqual(self.path.read_text(encoding='utf-8'), 'not json')
 
+    def test_a_record_nested_too_deeply_is_unreadable_and_the_run_still_reports(self):
+        # deeper than Python 3.14 reads on its stack: before transport.loads_bounded it raised RecursionError, no report
+        nested = '[' * 100000 + ']' * 100000
+        self.path.parent.mkdir()
+        self.path.write_text(nested, encoding='utf-8')
+        check, adapter, rec = self.review()
+        self.assertEqual((adapter.probes, len(adapter.requests)), (1, len(TABLES)))
+        self.assertIn('not written:', check['verification_record'])
+        self.assertIn('cannot be read', check['verification_record'])
+        self.assertEqual(self.path.read_text(encoding='utf-8'), nested)
+
     def test_an_unreadable_record_is_reported_when_the_probe_fails_too(self):
         self.path.parent.mkdir()
         self.path.write_text('not json', encoding='utf-8')

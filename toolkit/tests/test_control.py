@@ -54,6 +54,35 @@ class ReadWrite(unittest.TestCase):
             control.read(self.path, control.file_digest(self.path), self.source)
         self.assertIn('cannot be read', str(cm.exception))
 
+    def test_a_record_read_as_it_is_now_is_unreadable_past_900_levels_of_nesting(self):
+        # TK-RUN-001: a fixed limit, so a record reads the same on every Python and stack
+        self.path.parent.mkdir()
+        self.path.write_text('[' * 900 + ']' * 900, encoding='utf-8')
+        doc = control.current(self.path, self.source)
+        for _ in range(899):
+            doc = doc[0]
+        self.assertEqual(doc, [])
+        for levels in (901, 100000):
+            with self.subTest(levels=levels):
+                self.path.write_text('[' * levels + ']' * levels, encoding='utf-8')
+                with self.assertRaises(control.RecordUnusable) as cm:
+                    control.current(self.path, self.source)
+                self.assertIn('cannot be read', str(cm.exception))
+
+    def test_a_record_read_with_its_digest_is_unreadable_past_900_levels_of_nesting(self):
+        self.path.parent.mkdir()
+        self.path.write_text('[' * 900 + ']' * 900, encoding='utf-8')
+        doc = control.read(self.path, control.file_digest(self.path), self.source)
+        for _ in range(899):
+            doc = doc[0]
+        self.assertEqual(doc, [])
+        for levels in (901, 100000):
+            with self.subTest(levels=levels):
+                self.path.write_text('[' * levels + ']' * levels, encoding='utf-8')
+                with self.assertRaises(control.RecordUnusable) as cm:
+                    control.read(self.path, control.file_digest(self.path), self.source)
+                self.assertIn('cannot be read', str(cm.exception))
+
     def test_a_file_replaced_after_its_digest_was_checked_is_not_what_is_read(self):
         # #113: the bytes whose digest is checked are the bytes that are parsed; there is no second read in which
         # the file could be swapped for content the digest never covered.
