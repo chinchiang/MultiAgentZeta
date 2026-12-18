@@ -200,7 +200,7 @@ class CommandLine(unittest.TestCase):
         def prepare(project):
             prepared.append(project)
             raise AssertionError('the environment must not be prepared')
-        cases = [('cannot be read', self.work / 'gone.json'), ('not valid JSON', '<html>'),
+        cases = [('does not exist', self.work / 'gone.json'), ('not valid JSON', '<html>'),
                  ('must be a JSON object', '[1, 2]'),
                  # 900 levels are read, 901 are not, on every Python and stack, valid JSON or not: unreadable
                  # (〈定義：JSON 檔的巢狀上限〉), not "not valid JSON"
@@ -580,7 +580,7 @@ class CommandLine(unittest.TestCase):
                                '--manifest', str(self.work / 'gone.json'), '--out', str(self.out)],
                               cwd=self.work, capture_output=True, text=True, timeout=60)
         self.assertEqual((done.returncode, done.stdout), (2, ''), done.stderr)
-        self.assertIn('cannot be read', done.stderr)
+        self.assertIn('does not exist', done.stderr)
         self.assertEqual(self.written(), [])
 
 
