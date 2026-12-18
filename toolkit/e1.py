@@ -309,8 +309,8 @@ def load_recipe(project_dir):
         recipe = transport.read_json_file(path)[0]
     except OSError as e:  # there, but not readable: 〈定義：建置配方最低內容〉 讀取配方
         return None, Blocked('recipe', f'BuildRecipe cannot be read: {e.strerror or e}')
-    except ValueError as e:  # not UTF-8, not JSON, or nested too deeply (〈定義：JSON 檔的巢狀上限〉)
-        return None, Blocked('recipe', f'BuildRecipe is not valid JSON: {e}')
+    except ValueError as e:  # not UTF-8, not JSON, or nested too deeply: unreadable too (〈定義：JSON 檔的巢狀上限〉)
+        return None, Blocked('recipe', f'BuildRecipe cannot be read: {e}')
     problems = recipe_problems(recipe)
     if problems:
         return None, Blocked('recipe', 'BuildRecipe is incomplete; missing: ' + ', '.join(problems))

@@ -482,7 +482,10 @@ class BlockedRun(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             m = manifest_for_recipe_change(d, lambda r: None)
             (Path(m['target']['project']) / e1.RECIPE_FILE).write_text('[' * 100000 + ']' * 100000, encoding='utf-8')
-            self.assert_blocked(scan.run(m).report, 'BuildRecipe')
+            rep = scan.run(m).report
+        # 〈定義：JSON 檔的巢狀上限〉: nested too deeply is unreadable, valid JSON or not, so not "not valid JSON"
+        self.assert_blocked(rep, 'BuildRecipe cannot be read')
+        self.assertNotIn('not valid JSON', rep['status_reason'])
 
     def test_a_recipe_that_cannot_be_read_blocks_the_run_in_a_report(self):
         # 〈定義：建置配方最低內容〉 讀取配方: before, the PermissionError went past the preflight, and no report was made
