@@ -623,6 +623,22 @@ class CommandLine(unittest.TestCase):
         self.assertIn('the report of this run is not valid', problem)
         self.assertIn('does not match its digest', problem)
 
+    def test_a_sealed_report_nested_past_900_levels_is_refused_as_unreadable(self):
+        # 〈定義：JSON 檔的巢狀上限〉: 901 levels are unreadable on every Python and stack, sealed or not
+        directory = self.scanned('fixed', scripted.World(attempt=DENIED), 'R1')
+        path = directory / 'report.json'
+        for name in ('report.json', 'seal.json'):
+            os.chmod(directory / name, 0o644)
+        path.write_text('[' * 901 + ']' * 901, encoding='utf-8')
+        seal = json.loads((directory / 'seal.json').read_text(encoding='utf-8'))
+        seal['files']['report.json'] = 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()
+        (directory / 'seal.json').write_text(json.dumps(seal), encoding='utf-8')
+        self.not_started(truth(fixed=('control', {'R1': 'passed'})), [('fixed', directory)], f'{path} cannot be read')
+
+    def test_a_ground_truth_nested_past_900_levels_is_refused_as_unreadable(self):
+        directory = self.scanned('fixed', scripted.World(attempt=DENIED), 'R1')
+        self.not_started('[' * 901 + ']' * 901, [('fixed', directory)], f'{self.work / "truth.json"} cannot be read')
+
     def test_inputs_that_cannot_be_used_start_nothing(self):
         good = truth(fixed=('control', {'R1': 'passed'}))
         directory = self.scanned('fixed', scripted.World(attempt=DENIED), 'R1')
