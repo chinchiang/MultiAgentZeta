@@ -186,6 +186,18 @@ class Decisions(unittest.TestCase):
         code, out, err = self.run_tool('accept', self.ids[0], new=True)
         self.assertNotIn('is missing', err)
 
+    def test_a_seal_naming_a_file_no_path_can_hold_is_a_problem_not_a_traceback(self):
+        # 〈定義：最低證據包的項目〉 封存: what does not hold is reported as a problem, never as an exception.
+        # A name with a NUL passes the "a file of this directory" check, and reading it raises ValueError.
+        seal_file = self.proposals.parent / 'seal.json'
+        seal_file.chmod(0o644)
+        seal = json.loads(seal_file.read_text(encoding='utf-8'))
+        seal['files']['a\u0000b'] = 'sha256:' + '0' * 64
+        seal_file.write_text(json.dumps(seal), encoding='utf-8')
+        self.refused('does not match its seal', 'accept', self.ids[0], new=True)
+        code, out, err = self.run_tool('accept', self.ids[0], new=True)
+        self.assertIn('cannot be read', err)
+
     def test_a_seal_nested_too_deeply_is_refused_as_unreadable(self):
         # deeper than Python 3.14 reads on its stack: before the fixed limit it raised RecursionError, a traceback
         seal_file = self.proposals.parent / 'seal.json'

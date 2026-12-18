@@ -94,7 +94,8 @@ def seal_problems(directory):
         except transport.MISSING:
             problems.append(f'{name} is missing')
             continue
-        except OSError as e:  # there, but cannot be opened: unreadable, not missing (〈定義：JSON 檔的巢狀上限〉)
+        except (OSError, ValueError) as e:  # there but cannot be opened, or a name no path can hold (a NUL):
+            # unreadable, not missing (〈定義：JSON 檔的巢狀上限〉), and a problem, never an exception (封存)
             problems.append(f'{name} cannot be read: {transport.unreadable_reason(e)}')
             continue
         if actual != digest:
