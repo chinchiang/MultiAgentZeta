@@ -187,8 +187,8 @@ class Decisions(unittest.TestCase):
         self.assertNotIn('is missing', err)
 
     def test_a_seal_naming_a_file_no_path_can_hold_is_a_problem_not_a_traceback(self):
-        # 〈定義：最低證據包的項目〉 封存: what does not hold is reported as a problem, never as an exception.
-        # A name with a NUL passes the "a file of this directory" check, and reading it raises ValueError.
+        # 〈定義：最低證據包的項目〉 封存: what does not hold is reported as a problem, never as an exception. A name
+        # with a NUL is no file of this directory (清單列了不在輸出目錄內的檔名), not a file that cannot be read.
         seal_file = self.proposals.parent / 'seal.json'
         seal_file.chmod(0o644)
         seal = json.loads(seal_file.read_text(encoding='utf-8'))
@@ -196,7 +196,7 @@ class Decisions(unittest.TestCase):
         seal_file.write_text(json.dumps(seal), encoding='utf-8')
         self.refused('does not match its seal', 'accept', self.ids[0], new=True)
         code, out, err = self.run_tool('accept', self.ids[0], new=True)
-        self.assertIn('cannot be read', err)
+        self.assertIn("'a\\x00b', which is not a file of this directory", err)
 
     def test_a_seal_nested_too_deeply_is_refused_as_unreadable(self):
         # deeper than Python 3.14 reads on its stack: before the fixed limit it raised RecursionError, a traceback
@@ -301,6 +301,12 @@ class Decisions(unittest.TestCase):
         self.assertEqual((code, out), (1, ''))
         self.assertIn('cannot be read', err)
         self.assertEqual(self.record.read_bytes(), before)
+
+    def test_a_record_path_no_file_can_have_is_refused_not_a_traceback(self):
+        # control.present looked with os.stat, which raises ValueError for a NUL, and let it out of the tool
+        code, out, err = self.run_tool('accept', self.ids[0], new=True, record=self.work / 'control' / 'r\x00.json')
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn('nothing was written', err)
 
     def test_the_script_runs_under_isolated_python(self):
         proc = subprocess.run([sys.executable, '-I', str(REPO / 'toolkit' / 'tools' / 'declaration_decisions.py'), 'accept',

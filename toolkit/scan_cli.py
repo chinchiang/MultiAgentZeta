@@ -83,7 +83,7 @@ def seal_problems(directory):
     required = [REPORT_JSON, REPORT_MARKDOWN] + [n for n in (PROPOSED, run_journal.FILE) if (directory / n).exists()]
     problems += [f'{SEAL} does not cover {name}' for name in required if name not in sealed]
     for name, digest in sealed.items():
-        if Path(name).name != name or name in ('', '.', '..'):
+        if Path(name).name != name or name in ('', '.', '..') or '\x00' in name:  # a NUL: no file can be named so
             problems.append(f'{SEAL} names {name!r}, which is not a file of this directory')
             continue
         if not isinstance(digest, str) or not SEAL_DIGEST.fullmatch(digest):
@@ -140,6 +140,10 @@ def _control_record(path, manifest, what):
     project = target.get('project') if isinstance(target, dict) else None
     if not (isinstance(project, str) and project.strip()):
         return Path(path)
+    try:
+        Path(path).resolve()
+    except ValueError:  # a path no file can have (a NUL): the record cannot be read, which does not stop the run;
+        return Path(path)  # its reader says so in the report, as its definition has it. Only inside the source is refused.
     try:
         return control.outside_source(path, project, what)
     except control.RecordUnusable as e:

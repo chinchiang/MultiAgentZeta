@@ -602,6 +602,15 @@ class TheStateRecordOnTheCommandLine(unittest.TestCase):
             code = scan_cli.main(args, io.StringIO(), io.StringIO(), prepare=prepare, clear=lambda project: 'absent')
         return code, work / 'report'
 
+    def test_a_record_path_no_file_can_have_is_unreadable_and_the_run_still_reports(self):
+        # 〈定義：觀測紀錄〉 跨輪狀態: only a record inside the source under test is refused before the start; one that
+        # cannot be read (a NUL in its path) proposes nothing, and the run goes on (feedback_state_unavailable)
+        code, directory = self.run_cli(Path(tempfile.mkdtemp(dir=_RECORDS.name)) / 'state\x00.json')
+        self.assertEqual(code, 0)
+        fb = json.loads((directory / 'report.json').read_text(encoding='utf-8'))['feedback']
+        self.assertEqual((fb['stop_reason'], fb['state_record']['read'], fb['state_record']['written']),
+                         ('feedback_state_unavailable', 'unreadable', False))
+
     def test_the_record_is_as_it_was_when_the_report_could_not_be_written(self):
         # a round whose candidate declarations file was never written must not count it as seen (TK-RUN-011)
         from toolkit import scan_cli

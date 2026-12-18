@@ -57,7 +57,9 @@ def present(path):
     try:
         return transport.exists(path)
     except OSError as e:
-        raise RecordUnusable(f'{path} cannot be read: {e.strerror or e}') from e
+        raise RecordUnusable(f'{path} cannot be read: {transport.unreadable_reason(e)}') from e
+    except ValueError as e:  # a path no file can have, such as one with a NUL, as in outside_source()
+        raise RecordUnusable(f'{path!r} is not a path a record can have: {e}') from e
 
 
 def write(path, doc, source_root, what='record'):
