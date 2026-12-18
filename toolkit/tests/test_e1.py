@@ -140,6 +140,21 @@ class RecipeRequired(unittest.TestCase):
             result = e1.prepare(Path(d))
         self.assertEqual((type(result), result.step), (e1.Blocked, 'recipe'))
 
+    def test_a_recipe_that_is_there_but_cannot_be_reached_is_unreadable_not_missing(self):
+        # 〈定義：建置配方最低內容〉 讀取配方, 〈定義：JSON 檔的巢狀上限〉: there but cannot be opened is unreadable;
+        # Path.is_file() said False for a recipe in a project directory that cannot be searched ("no BuildRecipe")
+        if os.geteuid() == 0:
+            self.skipTest('root searches a directory without permission, so the failure cannot be produced')
+        with tempfile.TemporaryDirectory() as d:
+            write_recipe(d, full_recipe())
+            os.chmod(d, 0o600)  # readable, not searchable
+            try:
+                result = e1.prepare(Path(d))
+            finally:
+                os.chmod(d, 0o700)
+        self.assertEqual((type(result), result.step), (e1.Blocked, 'recipe'))
+        self.assertIn('BuildRecipe cannot be read', result.reason)
+
 
 class SourcePinned(unittest.TestCase):
     """來源與建置：固定提交. A changed project must not be built as if it were the confirmed one."""

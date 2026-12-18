@@ -167,6 +167,22 @@ class BoundedFeedbackUnitTests(unittest.TestCase):
                 self.assertIsNone(res.candidate_declarations)
                 self.assertEqual(record.read_text(encoding='utf-8'), text)
 
+    def test_a_record_that_is_there_but_cannot_be_reached_is_unreadable_not_a_first_round(self):
+        # 〈定義：JSON 檔的巢狀上限〉: there but cannot be opened is unreadable; only a file that does not exist is
+        # no earlier round. Path.exists() said False for a record whose directory cannot be searched.
+        import os
+        if os.geteuid() == 0:
+            self.skipTest('root searches a directory without permission, so the failure cannot be produced')
+        record = state_record({'round': 1, 'commit': 'abc', 'target_digest': None, 'scope_digest': 'sha256:' + 'a' * 64,
+                               'total_cost_usd': 0.0, 'total_duration_seconds': 1.0, 'seen_digests': []})
+        os.chmod(record.parent, 0o600)  # readable, not searchable
+        try:
+            earlier = feedback_state.StateRecord(record, Path(tempfile.mkdtemp())).read()
+        finally:
+            os.chmod(record.parent, 0o700)
+        self.assertEqual(earlier.read, feedback_state.UNREADABLE)
+        self.assertIn(str(record), earlier.why)
+
     def test_without_a_record_the_round_proposes_nothing(self):
         m = one_case('READ-other-tenant')
         m['limits']['feedback'] = dict(POLICY)

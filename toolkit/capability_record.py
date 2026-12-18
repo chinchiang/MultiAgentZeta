@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 
-from toolkit import control
+from toolkit import control, transport
 
 SCHEMA = 'capability-verification-v1'
 WHAT = 'capability verification record'
@@ -72,11 +72,14 @@ class Store:
         self.problem = None
         try:
             path = control.outside_source(self.path, self.source_root, WHAT)
-            if not path.exists():
+            if not transport.exists(path):  # only a record that is not there is no record
                 return []
             doc = control.current(path, self.source_root, WHAT)
         except control.RecordUnusable as e:
             self.problem = str(e)
+            return []
+        except OSError as e:  # there, but cannot be opened (〈定義：JSON 檔的巢狀上限〉)
+            self.problem = f'{self.path} cannot be read: {e.strerror or e}'
             return []
         if not isinstance(doc, dict) or doc.get('schema') != SCHEMA or not isinstance(doc.get('verifications'), list):
             self.problem = f'{self.path} is not a {WHAT} ({SCHEMA})'

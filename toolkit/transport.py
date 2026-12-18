@@ -120,6 +120,18 @@ def read_json_file(path):
         raise ValueError(f'{path} cannot be read as JSON: {e}') from e
 
 
+def exists(path):
+    """Whether there is a file at path: False only when there is none (ENOENT, or ENOTDIR: a part of the path is a
+    file, so nothing can be under it). Any other failure to look, such as a directory that cannot be searched, is
+    raised as OSError: such a file may be there but cannot be opened, which is unreadable, not missing
+    (〈定義：JSON 檔的巢狀上限〉). Path.exists() says False for all of them."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
 def read_json(path):
     """The JSON value of the file at path, by the rules of read_json_file, for a caller that takes no digest of it."""
     return read_json_file(path)[0]

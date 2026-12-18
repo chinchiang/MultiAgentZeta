@@ -116,7 +116,7 @@ class StateRecord:
         left, ABSENT when the file does not exist (a first round), or UNREADABLE with why."""
         try:
             path = control.outside_source(self.path, self.source_root, STATE_WHAT)
-            if not path.exists():
+            if not transport.exists(path):  # only a record that is not there is a first round
                 return Earlier(ABSENT)
             doc = transport.read_json(path)  # 〈定義：JSON 檔的巢狀上限〉
         except control.RecordUnusable as e:

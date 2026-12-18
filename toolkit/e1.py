@@ -303,9 +303,9 @@ MODE = 'E1'  # the environment mode this module provides (〈定義：測試授�
 def load_recipe(project_dir):
     """Return (recipe, None) or (None, Blocked)."""
     path = Path(project_dir) / RECIPE_FILE
-    if not path.is_file():
-        return None, Blocked('recipe', f'no BuildRecipe ({RECIPE_FILE}); a confirmed recipe must be supplied by a person')
     try:
+        if not transport.exists(path):  # only a recipe that is not there is no recipe
+            return None, Blocked('recipe', f'no BuildRecipe ({RECIPE_FILE}); a confirmed recipe must be supplied by a person')
         recipe = transport.read_json(path)
     except OSError as e:  # there, but not readable: 〈定義：建置配方最低內容〉 讀取配方
         return None, Blocked('recipe', f'BuildRecipe cannot be read: {e.strerror or e}')

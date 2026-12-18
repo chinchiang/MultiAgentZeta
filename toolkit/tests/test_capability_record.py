@@ -261,6 +261,23 @@ class TheReviewKeepsWhatItsProbeFound(Workspace):
         self.assertIn('cannot be read', check['verification_record'])
         self.assertEqual(self.path.read_text(encoding='utf-8'), nested)
 
+    def test_a_record_that_is_there_but_cannot_be_reached_is_unreadable_and_not_written_over(self):
+        # 〈定義：JSON 檔的巢狀上限〉: there but cannot be opened is unreadable, not "no record"; Path.exists() said
+        # False for a record whose directory cannot be searched, and the record would have been written over
+        import os
+        if os.geteuid() == 0:
+            self.skipTest('root searches a directory without permission, so the failure cannot be produced')
+        self.review()
+        kept = self.path.read_bytes()
+        os.chmod(self.path.parent, 0o600)  # readable, not searchable
+        try:
+            check, adapter, _ = self.review(now=later(1))
+        finally:
+            os.chmod(self.path.parent, 0o700)
+        self.assertEqual(adapter.probes, 1)
+        self.assertIn('cannot be read', check['verification_record'])
+        self.assertEqual(self.path.read_bytes(), kept)
+
     def test_an_unreadable_record_is_reported_when_the_probe_fails_too(self):
         self.path.parent.mkdir()
         self.path.write_text('not json', encoding='utf-8')
