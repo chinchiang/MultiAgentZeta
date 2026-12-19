@@ -116,15 +116,26 @@ class Outcome(unittest.TestCase):
 class Main(unittest.TestCase):
     """main() with git and gh replaced: what it does when gh's output cannot be read."""
 
-    def main_with_gh_output(self, stdout):
-        def fake(argv, **kwargs):
-            out = 'a' * 40 + '\n' if argv[0] == 'git' else stdout
+    def main_with_gh_output(self, stdout, view='{"jobs": []}'):
+        def fake(argv, **kwargs):  # gh run view gives a run's jobs; every gh run list gives stdout
+            out = 'a' * 40 + '\n' if argv[0] == 'git' else view if argv[1:3] == ['run', 'view'] else stdout
             return subprocess.CompletedProcess(argv, 0, stdout=out, stderr='')
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(ci_status.subprocess, 'run', fake), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = ci_status.main([])
         return code, out.getvalue(), err.getvalue()
+
+    def test_a_run_still_going_is_timed_from_when_its_job_started_not_from_its_wait_in_the_queue(self):
+        # env-tests 954d3e5: created 11:01:39 UTC behind another run on main, its job started 11:21:34
+        queued = json.dumps([{'databaseId': 7, 'name': 'env-tests', 'status': 'in_progress', 'conclusion': '',
+                              'createdAt': '2026-12-19T11:01:39Z', 'startedAt': '2026-12-19T11:01:39Z',
+                              'updatedAt': '2026-12-19T11:21:40Z'}])
+        jobs = json.dumps({'jobs': [{'name': 'env-tests', 'status': 'in_progress',
+                                     'startedAt': '2026-12-19T11:21:34Z'}]})
+        code, out, err = self.main_with_gh_output(queued, view=jobs)
+        self.assertEqual((code, err), (3, ''))
+        self.assertIn('env-tests (run 7): in progress, started 19:21:34 GMT+8', out)
 
     def test_gh_output_that_is_not_json_is_an_error_of_the_tool(self):
         code, out, err = self.main_with_gh_output('not json')

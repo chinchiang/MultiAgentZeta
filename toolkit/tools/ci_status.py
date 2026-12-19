@@ -2,9 +2,10 @@
 
     python3 -I toolkit/tools/ci_status.py [COMMIT]    # COMMIT defaults to HEAD
 
-Reads the runs with `gh run list --commit`. A run still going is estimated from its workflow's usual time:
-the median of the last PAST successful runs of that workflow on main (gh's startedAt to updatedAt); a queued
-one ends no sooner than its usual time from now. While any run is not completed, the first was created
+Reads the runs with `gh run list --commit`, and for a run still going when its first job started (`gh run
+view`), so that a wait in the queue is not counted. A run still going is estimated from its workflow's usual
+time: the median of the last PAST successful runs of that workflow on main (gh's startedAt to updatedAt);
+a queued one ends no sooner than its usual time from now. While any run is not completed, the first was created
 under SETTLE ago, or there is no run yet, the last line says when to look again, so one background `sleep`
 covers every run: the latest estimated end, RECHECK from now for a run with no estimate ahead of it (no
 past successful run, or already past its usual time), or SETTLE from now when there is no run. The
@@ -112,6 +113,15 @@ def _gh(*args):
     return data
 
 
+def _job_start(run_id):
+    """When the first job of a run started (None before any did): a run's own startedAt also counts its wait
+    in the queue, e.g. behind another run on main in the same concurrency group."""
+    data = json.loads(subprocess.run(['gh', 'run', 'view', str(run_id), '--json', 'jobs'], check=True,
+                                     capture_output=True, text=True).stdout)
+    starts = [j['startedAt'] for j in data['jobs'] if j['status'] in ('in_progress', 'completed')]
+    return min(starts, key=_time) if starts else None
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) > 1 or (argv and argv[0].startswith('-')):
@@ -121,6 +131,9 @@ def main(argv=None):
         sha = subprocess.run(['git', 'rev-parse', '--verify', (argv or ['HEAD'])[0] + '^{commit}'], check=True,
                              capture_output=True, text=True).stdout.strip()
         runs = _gh('run', 'list', '--commit', sha, '--json', FIELDS)
+        for r in runs:
+            if r['status'] == 'in_progress':
+                r['startedAt'] = _job_start(r['databaseId']) or r['startedAt']
         history = {}
         for name in {r['name'] for r in runs if r['status'] != 'completed'}:
             past = _gh('run', 'list', '--workflow', name, '--branch', 'main', '--status', 'success',
