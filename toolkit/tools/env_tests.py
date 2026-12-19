@@ -90,15 +90,20 @@ def parse_log(text):
     head = _HEADER.search(text)
     if not head or head.start() != 0:
         raise ValueError('not an env-tests log: the header line is missing')
-    results, failures, current = {}, [], None
+    results, failures, current, pending = {}, [], None, False
     for line in text.splitlines()[1:]:
         named = _TEST_ID.match(line)
         if named and not line.startswith(' '):
             current = named[1]
         label, sep, tail = line.rpartition(' ... ')
         found = _RESULT.search(tail) if sep else None
+        if not found and not sep and pending:
+            # output of the test that ended its line puts the result at the start of a line of its own
+            found = _RESULT.fullmatch(line)
         if not found:
+            pending = pending or bool(sep and named)  # a test line still waiting for its result
             continue
+        pending = False
         own = _TEST_ID.match(label)
         test = own[1] if own else current
         if found['r'] in ('FAIL', 'ERROR', 'unexpected success'):

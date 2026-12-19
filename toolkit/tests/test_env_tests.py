@@ -54,6 +54,14 @@ class ParseLog(unittest.TestCase):
         s = env_tests.parse_log(header(1) + 'test_m (toolkit.tests.test_x.C.test_m) ... noiseFAIL\n')
         self.assertEqual((s.done, s.failures), (1, ['test_m (toolkit.tests.test_x.C.test_m)']))
 
+    def test_a_result_on_its_own_line_after_output_of_the_test_itself_is_still_read(self):
+        # test_scan.AbortedRunEnv prints a MEASURE line to stderr: unittest's result then starts a line
+        s = env_tests.parse_log(header(3) + 'test_m (toolkit.tests.test_x.C.test_m) ... MEASURE {"a": 1}\nok\n'
+                                'test_n (toolkit.tests.test_x.C.test_n) ... noise\nmore noise\nFAIL\n'
+                                "test_o (toolkit.tests.test_x.C.test_o) ... noise\nskipped 'no Docker'\n")
+        self.assertEqual((s.done, s.skipped), (3, 1))
+        self.assertEqual(s.failures, ['test_n (toolkit.tests.test_x.C.test_n)'])
+
     def test_a_setupclass_error_is_a_failure_and_its_tests_are_not_run(self):
         log = header(3) + ('setUpClass (toolkit.tests.test_x.B) ... ERROR\n'
                            'test_a (toolkit.tests.test_x.A.test_a) ... ok\n\n'
