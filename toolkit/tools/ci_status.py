@@ -1,0 +1,118 @@
+"""One look at a commit's CI runs: each run's state and, for one still running, when it should end (GMT+8).
+
+    python3 -I toolkit/tools/ci_status.py [COMMIT]    # COMMIT defaults to HEAD
+
+Reads the runs with `gh run list --commit`. A run still going is estimated from its workflow's usual time:
+the median of the last PAST successful runs of that workflow on main (gh's startedAt to updatedAt). The last
+line says when to look again: the latest estimated end, so one background `sleep` covers every run.
+
+Exit codes: 0 every run completed and none failed; 1 a run failed (or was cancelled or timed out);
+2 a wrong command line, or git or gh failed; 3 a run is still going, or the commit has no run yet.
+A commit that changes only docs starts no env-tests (.github/workflows/env-tests.yml `paths`).
+"""
+import json
+import statistics
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+
+GMT8 = timezone(timedelta(hours=8))
+PAST = 5
+FIELDS = 'databaseId,name,status,conclusion,startedAt,updatedAt'
+PASSED = ('success', 'skipped', 'neutral')
+
+
+def _time(text):
+    return datetime.strptime(text, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+
+
+def _clock(dt):
+    return dt.astimezone(GMT8).strftime('%H:%M:%S')
+
+
+def _span(seconds):
+    seconds = int(seconds)
+    return f'{seconds // 60}m' if seconds >= 60 else f'{seconds}s'
+
+
+def duration(r):
+    return int((_time(r['updatedAt']) - _time(r['startedAt'])).total_seconds())
+
+
+def typical(durations):
+    return int(statistics.median(durations)) if durations else None
+
+
+def report(runs, history, now):
+    """Lines for the runs, and when the last one still running should end (None when none has an estimate
+    still ahead). history maps a workflow name to the durations, in seconds, of its past successful runs."""
+    lines, ends = [], []
+    for r in sorted(runs, key=lambda r: r['name']):
+        head = f"{r['name']} (run {r['databaseId']}):"
+        started = _time(r['startedAt'])
+        if r['status'] == 'completed':
+            lines.append(f"{head} {r['conclusion']}, {_clock(started)}-{_clock(_time(r['updatedAt']))} GMT+8"
+                         f" ({_span(duration(r))})")
+            continue
+        if r['status'] != 'in_progress':
+            lines.append(f"{head} {r['status']} since {_clock(started)} GMT+8")
+            continue
+        elapsed = (now - started).total_seconds()
+        line = f"{head} in progress, started {_clock(started)} GMT+8, {_span(elapsed)} elapsed; "
+        usual = typical(history.get(r['name'], []))
+        if usual is None:
+            lines.append(line + 'no past successful run to estimate from')
+            continue
+        end = started + timedelta(seconds=usual)
+        if end > now:
+            ends.append(end)
+            lines.append(line + f'usually {_span(usual)}, ends about {_clock(end)} GMT+8, '
+                                f'{_span((end - now).total_seconds())} left')
+        else:
+            lines.append(line + f'past its usual {_span(usual)} by {_span(elapsed - usual)}')
+    return lines, max(ends) if ends else None
+
+
+def exit_code(runs):
+    if any(r['status'] == 'completed' and r['conclusion'] not in PASSED for r in runs):
+        return 1
+    if not runs or any(r['status'] != 'completed' for r in runs):
+        return 3
+    return 0
+
+
+def _gh(*args):
+    return json.loads(subprocess.run(['gh', *args], check=True, capture_output=True, text=True).stdout)
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) > 1 or (argv and argv[0].startswith('-')):
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    try:
+        sha = subprocess.run(['git', 'rev-parse', '--verify', (argv or ['HEAD'])[0] + '^{commit}'], check=True,
+                             capture_output=True, text=True).stdout.strip()
+        runs = _gh('run', 'list', '--commit', sha, '--json', FIELDS)
+        history = {}
+        for name in {r['name'] for r in runs if r['status'] == 'in_progress'}:
+            past = _gh('run', 'list', '--workflow', name, '--branch', 'main', '--status', 'success',
+                       '--limit', str(PAST), '--json', FIELDS)
+            history[name] = [duration(p) for p in past]
+    except (OSError, subprocess.CalledProcessError) as e:
+        print(f'ci_status: {getattr(e, "stderr", None) or e}'.strip(), file=sys.stderr)
+        return 2
+    now = datetime.now(timezone.utc)
+    print(f'{sha[:7]} at {_clock(now)} GMT+8')
+    if not runs:
+        print('no run yet (none started, or no workflow covers what the commit changes)')
+    lines, wake = report(runs, history, now)
+    for line in lines:
+        print(line)
+    if wake:
+        print(f'look again at {_clock(wake)} GMT+8: sleep {int((wake - now).total_seconds()) + 60}')
+    return exit_code(runs)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
