@@ -118,7 +118,7 @@ def _read_manifest(path):
     except transport.MISSING as e:  # missing, which is not unreadable (〈定義：命令列入口〉 開始前拒絕)
         raise _Refused(f'the ScanManifest {path} does not exist') from e
     except OSError as e:
-        raise _Refused(f'the ScanManifest {path} cannot be read: {e.strerror or e}') from e
+        raise _Refused(f'the ScanManifest {path} cannot be read: {transport.unreadable_reason(e)}') from e
     except json.JSONDecodeError as e:
         raise _Refused(f'the ScanManifest {path} is not valid JSON: {e}') from e
     except ValueError as e:  # not UTF-8, or nested too deeply: unreadable, valid JSON or not (〈定義：JSON 檔的巢狀上限〉)

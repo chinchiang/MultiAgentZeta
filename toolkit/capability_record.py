@@ -79,7 +79,7 @@ class Store:
             self.problem = str(e)
             return []
         except OSError as e:  # there, but cannot be opened (〈定義：JSON 檔的巢狀上限〉)
-            self.problem = f'{self.path} cannot be read: {e.strerror or e}'
+            self.problem = f'{self.path} cannot be read: {transport.unreadable_reason(e)}'
             return []
         if not isinstance(doc, dict) or doc.get('schema') != SCHEMA or not isinstance(doc.get('verifications'), list):
             self.problem = f'{self.path} is not a {WHAT} ({SCHEMA})'

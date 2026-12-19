@@ -217,6 +217,19 @@ class CommandLine(unittest.TestCase):
                 self.assertIn(said, err.getvalue())
                 self.assertNotIn('Traceback', err.getvalue())
 
+    def test_a_manifest_without_read_permission_is_named_once_with_why(self):
+        import os
+        if os.geteuid() == 0:
+            self.skipTest('root reads a file without read permission, so the failure cannot be produced')
+        path = self.manifest_file('{}')
+        os.chmod(path, 0)
+        self.addCleanup(os.chmod, path, 0o644)
+        out, err = io.StringIO(), io.StringIO()
+        code = scan_cli.main(['--manifest', str(path), '--out', str(self.out)], out, err)
+        self.assertEqual(code, 2)
+        self.assertIn(f'the ScanManifest {path} cannot be read: Permission denied', err.getvalue())
+        self.assertEqual(err.getvalue().count(str(path)), 1, err.getvalue())
+
     def test_an_output_directory_inside_the_source_under_test_is_refused(self):
         project = self.work / 'sample'
         shutil.copytree(SAMPLES / 'vulnerable', project)

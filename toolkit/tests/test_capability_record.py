@@ -278,6 +278,17 @@ class TheReviewKeepsWhatItsProbeFound(Workspace):
         self.assertIn('cannot be read', check['verification_record'])
         self.assertEqual(self.path.read_bytes(), kept)
 
+    def test_a_record_without_read_permission_is_named_once_with_why(self):
+        import os
+        if os.geteuid() == 0:
+            self.skipTest('root reads a file without read permission, so the failure cannot be produced')
+        self.review()
+        os.chmod(self.path, 0)
+        self.addCleanup(os.chmod, self.path, 0o644)
+        check, _, _ = self.review(now=later(1))
+        self.assertIn(f'{self.path} cannot be read: Permission denied', check['verification_record'])
+        self.assertEqual(check['verification_record'].count(str(self.path)), 1, check['verification_record'])
+
     def test_an_unreadable_record_is_reported_when_the_probe_fails_too(self):
         self.path.parent.mkdir()
         self.path.write_text('not json', encoding='utf-8')
