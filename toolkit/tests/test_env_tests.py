@@ -101,12 +101,14 @@ class ParseLog(unittest.TestCase):
         self.assertEqual((s.done, s.ran, s.total, s.not_run), (1, 1, 3, 2))
         self.assertEqual(s.failures, ['setUpClass (toolkit.tests.test_x.B)'])
         self.assertIn('2 planned tests did not run', env_tests.describe(s))
+        self.assertNotIn('warning', env_tests.describe(s))  # done is ran: the tests not run are not missing results
 
     def test_a_run_that_failed_before_its_tests_says_why(self):
         log = header(0) + '# not started: fetch-supabase-cli.sh failed: curl: (6) Could not resolve host\n' + END.format(exit=2)
         s = env_tests.parse_log(log)
         self.assertEqual((s.finished, s.exit, s.problem), (True, 2, 'fetch-supabase-cli.sh failed: curl: (6) Could not resolve host'))
         self.assertIn('Could not resolve host', env_tests.describe(s))
+        self.assertNotIn('warning', env_tests.describe(s))  # no test started, none to count
 
     def test_a_finished_run_whose_count_differs_from_unittests_says_so(self):
         # five results this reader could tell, six tests unittest ran: a shape of output it does not read yet
@@ -119,6 +121,7 @@ class ParseLog(unittest.TestCase):
 
     def test_status_shows_done_of_total_running_and_finished(self):
         self.assertIn('4/5 tests done', env_tests.describe(env_tests.parse_log(RUNNING)))
+        self.assertNotIn('warning', env_tests.describe(env_tests.parse_log(RUNNING)))  # still going: no Ran line yet
         finished = env_tests.describe(env_tests.parse_log(FINISHED))
         self.assertIn('5/5 tests done', finished)
         self.assertIn('1 skipped', finished)
