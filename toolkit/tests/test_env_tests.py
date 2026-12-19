@@ -101,7 +101,7 @@ class ParseLog(unittest.TestCase):
         self.assertEqual((s.done, s.ran, s.total, s.not_run), (1, 1, 3, 2))
         self.assertEqual(s.failures, ['setUpClass (toolkit.tests.test_x.B)'])
         self.assertIn('2 planned tests did not run', env_tests.describe(s))
-        self.assertNotIn('warning', env_tests.describe(s))  # done is ran: the tests not run are not missing results
+        self.assertNotIn('warning', env_tests.describe(s))  # done == ran: the tests not run are not missing results
 
     def test_a_run_that_failed_before_its_tests_says_why(self):
         log = header(0) + '# not started: fetch-supabase-cli.sh failed: curl: (6) Could not resolve host\n' + END.format(exit=2)
