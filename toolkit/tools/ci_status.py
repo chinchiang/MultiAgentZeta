@@ -3,14 +3,16 @@
     python3 -I toolkit/tools/ci_status.py [COMMIT]    # COMMIT defaults to HEAD
 
 Reads the runs with `gh run list --commit`, and for a run going or completed when its first job started
-(`gh run view`), so that a wait in the queue is not counted in its start or its time. A run still going is
-estimated from its workflow's usual time: the median of the last PAST successful runs of that workflow on
-main (gh's startedAt to updatedAt); a queued one ends no sooner than its usual time from now. While any run
-is not completed, the first was created under SETTLE ago, or there is no run yet, the last line says when to
-look again, so one background `sleep` covers every run: the latest estimated end, RECHECK from now for a
-run with no estimate ahead of it (no past successful run, or already past its usual time), or SETTLE from
-now when there is no run. The `sleep` it gives is 60 s past that time, so the runs have ended by the next
-look.
+(`gh run view`), so that a wait in the queue is not counted in its start or its time; never before the run's
+own start (a job that never ran may carry a zero time, one of an earlier attempt its old start). A run still
+going is estimated from its workflow's usual time: the median of the last PAST successful runs of that
+workflow on main, each from the run's own startedAt to updatedAt (on purpose: a job start for each would take
+PAST more gh calls, and the median takes in a past run that waited in the queue); a queued one ends no sooner
+than its usual time from now. While any run is not completed, the first was created under SETTLE ago, or
+there is no run yet, the last line says when to look again, so one background `sleep` covers every run: the
+latest estimated end, RECHECK from now for a run with no estimate ahead of it (no past successful run, or
+already past its usual time), or SETTLE from now when there is no run. The `sleep` it gives is 60 s past that
+time, so the runs have ended by the next look.
 
 Exit codes, the first that holds: 2 a wrong command line, or git or gh failed or gave what this cannot
 read (nothing is printed on stdout); 1 a run failed (or was cancelled or timed out), even while others
@@ -134,7 +136,11 @@ def main(argv=None):
         runs = _gh('run', 'list', '--commit', sha, '--json', FIELDS)
         for r in runs:
             if r['status'] in ('in_progress', 'completed'):  # a queued run has no job started yet
-                r['startedAt'] = _job_start(r['databaseId']) or r['startedAt']
+                job = _job_start(r['databaseId'])
+                # never before the run's own start: a job that never ran may carry a zero time, and one of an
+                # earlier attempt that was not run again its old start
+                if job and _time(job) > _time(r['startedAt']):
+                    r['startedAt'] = job
         history = {}
         for name in {r['name'] for r in runs if r['status'] != 'completed'}:
             past = _gh('run', 'list', '--workflow', name, '--branch', 'main', '--status', 'success',

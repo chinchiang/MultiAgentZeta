@@ -148,6 +148,26 @@ class Main(unittest.TestCase):
         self.assertEqual((code, err), (0, ''))
         self.assertIn('env-tests (run 7): success, 19:21:34-20:03:11 GMT+8 (41m)', out)
 
+    def test_a_job_with_a_zero_start_time_does_not_start_the_run_before_itself(self):
+        # a job that never ran may carry Go's zero time; the run then starts no earlier than its own start
+        ended = json.dumps([{'databaseId': 7, 'name': 'docs-check', 'status': 'completed', 'conclusion': 'success',
+                             'createdAt': '2026-12-19T12:46:15Z', 'startedAt': '2026-12-19T12:46:15Z',
+                             'updatedAt': '2026-12-19T13:28:47Z'}])
+        jobs = json.dumps({'jobs': [{'name': 'a', 'status': 'completed', 'startedAt': '0001-01-01T00:00:00Z'},
+                                    {'name': 'b', 'status': 'completed', 'startedAt': '2026-12-19T12:46:22Z'}]})
+        code, out, err = self.main_with_gh_output(ended, view=jobs)
+        self.assertIn('docs-check (run 7): success, 20:46:15-21:28:47 GMT+8 (42m)', out)
+
+    def test_a_job_of_an_earlier_attempt_does_not_start_the_run_before_itself(self):
+        # a re-run may list a job of an earlier attempt that was not run again, with its old start
+        going = json.dumps([{'databaseId': 7, 'name': 'env-tests', 'status': 'in_progress', 'conclusion': '',
+                             'createdAt': '2026-12-19T10:00:00Z', 'startedAt': '2026-12-19T12:46:00Z',
+                             'updatedAt': '2026-12-19T12:47:00Z'}])
+        jobs = json.dumps({'jobs': [{'name': 'a', 'status': 'completed', 'startedAt': '2026-12-19T10:00:05Z'},
+                                    {'name': 'b', 'status': 'in_progress', 'startedAt': '2026-12-19T12:46:22Z'}]})
+        code, out, err = self.main_with_gh_output(going, view=jobs)
+        self.assertIn('env-tests (run 7): in progress, started 20:46:00 GMT+8', out)
+
     def test_gh_output_that_is_not_json_is_an_error_of_the_tool(self):
         code, out, err = self.main_with_gh_output('not json')
         self.assertEqual(code, 2)
