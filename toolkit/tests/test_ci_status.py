@@ -226,7 +226,9 @@ class RealGhOutput(unittest.TestCase):
                 out = commit + '0' * (40 - len(commit)) + '\n'
             elif argv[1:3] == ['run', 'view']:
                 out = (FIXTURES / f'run-view-{argv[3]}-jobs.json').read_text()
-            else:  # gh run list: the runs of the commit; no run is going, so no history is asked for
+            elif '--workflow' in argv:  # the past successful runs of a workflow of a run still going
+                out = (FIXTURES / f"run-list-history-{argv[argv.index('--workflow') + 1]}.json").read_text()
+            else:  # gh run list --commit: the runs of the commit
                 out = (FIXTURES / f'run-list-{commit}.json').read_text()
             return subprocess.CompletedProcess(argv, 0, stdout=out, stderr='')
         out, err = io.StringIO(), io.StringIO()
@@ -242,6 +244,16 @@ class RealGhOutput(unittest.TestCase):
         self.assertEqual((code, err), (0, ''))
         self.assertIn('docs-check (run 50479328477): success, 19:01:45-19:06:33 GMT+8 (4m)', out)
         self.assertIn('env-tests (run 50479328423): success, 19:21:34-20:03:11 GMT+8 (41m)', out)
+
+    def test_a_failed_run_fails_the_commit_while_another_still_goes_and_says_when_to_look_again(self):
+        # 5a78dd5 at 16:04:43 UTC: env-tests failed pulling a build image (the registry's data limit), docs-check
+        # was still going with both its jobs. The history of docs-check was captured later, so it holds that run
+        # as passed too; now is long after, so docs-check is past its usual time and looked at again in RECHECK.
+        code, out, err = self.look('5a78dd5')
+        self.assertEqual((code, err), (1, ''))
+        self.assertIn('env-tests (run 50508468523): failure, 00:02:40-00:03:47 GMT+8 (1m)', out)
+        self.assertIn('docs-check (run 50508468386): in progress, started 00:02:41 GMT+8', out)
+        self.assertIn('look again at', out.splitlines()[-1])
 
     def test_a_run_cancelled_before_any_job_started_keeps_its_own_start_and_fails_the_commit(self):
         # 87bf523: env-tests cancelled while it waited (no jobs at all); docs-check passed
