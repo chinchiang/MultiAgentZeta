@@ -1,6 +1,6 @@
 # 多代理 AI 輔助程式開發測試工具包：審查處置紀錄
 
-> **版本**：v1.4.179（四份文件共用版本號）
+> **版本**：v1.4.180（四份文件共用版本號）
 > **修訂日期**：2026-12-20（臺灣時間）
 > **文件狀態**：架構設計草案，非已實作或已驗證的聲明。
 > **文件組合**：規格 [`spec.md`](spec.md)、設計說明 [`design-notes.md`](design-notes.md)、審查處置紀錄 [`review-log.md`](review-log.md)、《v0.1 最小範圍》 [`v0.1-scope.md`](v0.1-scope.md)
@@ -244,6 +244,7 @@
 | v1.4.177 | 2026-12-19 | AGENTS.md：查 CI 時用 python3 -I toolkit/tools/ci_status.py [COMMIT] 看一次，再依最後一行給的秒數背景 sleep 一次（f767962..3e07f28 的回顧第 6 項；工具見 27aea4d、540b6bc） |
 | v1.4.178 | 2026-12-19 | AGENTS.md：ci_status.py 結束碼為 3（仍有執行未完成或剛建立）時才依最後一行的秒數背景 sleep 再查；結束碼 0、2 時沒有秒數，1 表示已有執行失敗（27aea4d..91ef7ac 的審查） |
 | v1.4.179 | 2026-12-20 | .claude/agents/reviewer.md：每項發現除了已驗證或未驗證，也標明輸入是否為真實來源會給的（素材裡看過、沒看過、沒查）；toolkit/tools/ 的開發工具裡沒看過的輸入一律算判斷題（d51bfde..1ff82fd 的回顧第 2 項） |
+| v1.4.180 | 2026-12-20 | CODING_STANDARDS.md 新增第六部分「讀外部輸出的程式」與第 22 條「每種輸入形狀都有測試」：修改讀取其他程式輸出的程式（unittest -v 紀錄、gh 的 JSON；toolkit/tools/ 也算）時，測試涵蓋 docstring 與既有測試列出的每一種形狀，有真實輸出的素材時至少一個測試讀它。新增在最後，既有第 1～21 條編號與各處引用不變。.claude/agents/reviewer.md 寫明第 22 條的審查方式（d51bfde..1ff82fd 的回顧第 4 項） |
 
 ## 5. 已取消的宣稱
 
