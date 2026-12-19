@@ -3,11 +3,15 @@
     python3 -I toolkit/tools/ci_status.py [COMMIT]    # COMMIT defaults to HEAD
 
 Reads the runs with `gh run list --commit`. A run still going is estimated from its workflow's usual time:
-the median of the last PAST successful runs of that workflow on main (gh's startedAt to updatedAt). The last
-line says when to look again: the latest estimated end, so one background `sleep` covers every run.
+the median of the last PAST successful runs of that workflow on main (gh's startedAt to updatedAt); a queued
+one ends no sooner than its usual time from now. While any run is not completed, or the first was created
+under SETTLE ago, the last line says when to look again, so one background `sleep` covers every run: the
+latest estimated end, or RECHECK from now for a run with no estimate ahead of it (no past successful run,
+or already past its usual time).
 
 Exit codes: 0 every run completed and none failed; 1 a run failed (or was cancelled or timed out);
-2 a wrong command line, or git or gh failed; 3 a run is still going, or the commit has no run yet.
+2 a wrong command line, or git or gh failed or gave what this cannot read; 3 a run is still going, the
+commit has no run yet, or its first run was created under a minute ago (more may still appear).
 A commit that changes only docs starts no env-tests (.github/workflows/env-tests.yml `paths`).
 """
 import json
@@ -18,7 +22,9 @@ from datetime import datetime, timedelta, timezone
 
 GMT8 = timezone(timedelta(hours=8))
 PAST = 5
-FIELDS = 'databaseId,name,status,conclusion,startedAt,updatedAt'
+SETTLE = timedelta(minutes=1)  # runs of one push are created within it; until then more may appear
+RECHECK = timedelta(minutes=5)  # when to look again at a run with no estimate ahead of it
+FIELDS = 'databaseId,name,status,conclusion,createdAt,startedAt,updatedAt'
 PASSED = ('success', 'skipped', 'neutral')
 
 
@@ -44,24 +50,27 @@ def typical(durations):
 
 
 def report(runs, history, now):
-    """Lines for the runs, and when the last one still running should end (None when none has an estimate
-    still ahead). history maps a workflow name to the durations, in seconds, of its past successful runs."""
+    """Lines for the runs, and when to look again: when the last one not completed should end, or RECHECK from
+    now for one with no estimate ahead of it (None when every run is completed). history maps a workflow name to the durations, in seconds, of its past successful runs."""
     lines, ends = [], []
     for r in sorted(runs, key=lambda r: r['name']):
         head = f"{r['name']} (run {r['databaseId']}):"
+        usual = typical(history.get(r['name'], []))
+        if r['status'] not in ('completed', 'in_progress'):  # queued, waiting, ...: gh may give no startedAt yet
+            lines.append(f"{head} {r['status']} since {_clock(_time(r['createdAt']))} GMT+8")
+            # it ends no sooner than its usual time from now
+            ends.append(now + (RECHECK if usual is None else timedelta(seconds=usual)))
+            continue
         started = _time(r['startedAt'])
         if r['status'] == 'completed':
             lines.append(f"{head} {r['conclusion']}, {_clock(started)}-{_clock(_time(r['updatedAt']))} GMT+8"
                          f" ({_span(duration(r))})")
             continue
-        if r['status'] != 'in_progress':
-            lines.append(f"{head} {r['status']} since {_clock(started)} GMT+8")
-            continue
         elapsed = (now - started).total_seconds()
         line = f"{head} in progress, started {_clock(started)} GMT+8, {_span(elapsed)} elapsed; "
-        usual = typical(history.get(r['name'], []))
         if usual is None:
             lines.append(line + 'no past successful run to estimate from')
+            ends.append(now + RECHECK)
             continue
         end = started + timedelta(seconds=usual)
         if end > now:
@@ -70,13 +79,22 @@ def report(runs, history, now):
                                 f'{_span((end - now).total_seconds())} left')
         else:
             lines.append(line + f'past its usual {_span(usual)} by {_span(elapsed - usual)}')
+            ends.append(now + RECHECK)
+    settled = _settled_at(runs)
+    if settled > now:
+        lines.append('the first run was created under a minute ago: more runs may still appear')
+        ends.append(settled)
     return lines, max(ends) if ends else None
 
 
-def exit_code(runs):
+def _settled_at(runs):
+    return min(_time(r['createdAt']) for r in runs) + SETTLE if runs else datetime.min.replace(tzinfo=timezone.utc)
+
+
+def exit_code(runs, now):
     if any(r['status'] == 'completed' and r['conclusion'] not in PASSED for r in runs):
         return 1
-    if not runs or any(r['status'] != 'completed' for r in runs):
+    if not runs or _settled_at(runs) > now or any(r['status'] != 'completed' for r in runs):
         return 3
     return 0
 
@@ -95,23 +113,27 @@ def main(argv=None):
                              capture_output=True, text=True).stdout.strip()
         runs = _gh('run', 'list', '--commit', sha, '--json', FIELDS)
         history = {}
-        for name in {r['name'] for r in runs if r['status'] == 'in_progress'}:
+        for name in {r['name'] for r in runs if r['status'] != 'completed'}:
             past = _gh('run', 'list', '--workflow', name, '--branch', 'main', '--status', 'success',
                        '--limit', str(PAST), '--json', FIELDS)
             history[name] = [duration(p) for p in past]
+        now = datetime.now(timezone.utc)
+        lines, wake = report(runs, history, now)
+        code = exit_code(runs, now)
     except (OSError, subprocess.CalledProcessError) as e:
         print(f'ci_status: {getattr(e, "stderr", None) or e}'.strip(), file=sys.stderr)
         return 2
-    now = datetime.now(timezone.utc)
+    except (ValueError, KeyError, TypeError) as e:  # gh gave what this cannot read: not JSON, or not runs as expected
+        print(f'ci_status: cannot read what gh gave: {e!r}', file=sys.stderr)
+        return 2
     print(f'{sha[:7]} at {_clock(now)} GMT+8')
     if not runs:
         print('no run yet (none started, or no workflow covers what the commit changes)')
-    lines, wake = report(runs, history, now)
     for line in lines:
         print(line)
     if wake:
         print(f'look again at {_clock(wake)} GMT+8: sleep {int((wake - now).total_seconds()) + 60}')
-    return exit_code(runs)
+    return code
 
 
 if __name__ == '__main__':

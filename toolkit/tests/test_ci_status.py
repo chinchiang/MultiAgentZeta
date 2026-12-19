@@ -1,15 +1,19 @@
 """toolkit/tools/ci_status.py: one look at a commit's CI runs, with when each one still running should end (GMT+8)."""
+import contextlib
+import io
+import subprocess
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 from toolkit.tools import ci_status
 
 NOW = datetime(2026, 12, 19, 3, 20, 0, tzinfo=timezone.utc)  # 11:20:00 GMT+8
 
 
-def run(name, status, conclusion='', started='2026-12-19T03:06:54Z', updated='2026-12-19T03:07:40Z'):
+def run(name, status, conclusion='', started='2026-12-19T03:06:54Z', updated='2026-12-19T03:07:40Z', created=None):
     return {'name': name, 'status': status, 'conclusion': conclusion, 'databaseId': 1,
-            'startedAt': started, 'updatedAt': updated}
+            'createdAt': created or started or updated, 'startedAt': started, 'updatedAt': updated}
 
 
 class Estimate(unittest.TestCase):
@@ -41,12 +45,16 @@ class Report(unittest.TestCase):
         lines, wake = ci_status.report([run('env-tests', 'in_progress', started='2026-12-19T02:30:00Z')],
                                        {'env-tests': [2640]}, NOW)
         self.assertIn('past its usual 44m by 6m', lines[0])
-        self.assertIsNone(wake)
+        self.assertEqual(wake, datetime(2026, 12, 19, 3, 25, 0, tzinfo=timezone.utc))  # look again in 5m
 
     def test_running_run_without_history_has_no_estimate(self):
         lines, wake = ci_status.report([run('env-tests', 'in_progress')], {}, NOW)
         self.assertIn('no past successful run to estimate from', lines[0])
-        self.assertIsNone(wake)
+        self.assertEqual(wake, datetime(2026, 12, 19, 3, 25, 0, tzinfo=timezone.utc))
+
+    def test_queued_run_without_history_looks_again_in_5m(self):
+        _, wake = ci_status.report([run('env-tests', 'queued', started='')], {}, NOW)
+        self.assertEqual(wake, datetime(2026, 12, 19, 3, 25, 0, tzinfo=timezone.utc))
 
     def test_completed_run_gives_its_conclusion_and_times(self):
         lines, wake = ci_status.report([run('docs-check', 'completed', 'success')], {}, NOW)
@@ -65,6 +73,12 @@ class Report(unittest.TestCase):
                                     {'env-tests': [2640]}, NOW)
         self.assertIn('queued since 11:18:00 GMT+8', lines[0])
 
+    def test_queued_run_without_a_start_time_says_since_it_was_created(self):
+        lines, wake = ci_status.report([run('env-tests', 'queued', started='', created='2026-12-19T03:18:00Z')],
+                                       {'env-tests': [2640]}, NOW)
+        self.assertIn('queued since 11:18:00 GMT+8', lines[0])
+        self.assertEqual(wake, datetime(2026, 12, 19, 4, 4, 0, tzinfo=timezone.utc))  # now + its usual 44m
+
 
 class Outcome(unittest.TestCase):
     def test_exit_codes(self):
@@ -72,10 +86,44 @@ class Outcome(unittest.TestCase):
         skipped = run('b', 'completed', 'skipped')
         failed = run('c', 'completed', 'failure')
         running = run('d', 'in_progress')
-        self.assertEqual(ci_status.exit_code([ok, skipped]), 0)
-        self.assertEqual(ci_status.exit_code([ok, failed, running]), 1)
-        self.assertEqual(ci_status.exit_code([ok, running]), 3)
-        self.assertEqual(ci_status.exit_code([]), 3)
+        self.assertEqual(ci_status.exit_code([ok, skipped], NOW), 0)
+        self.assertEqual(ci_status.exit_code([ok, failed, running], NOW), 1)
+        self.assertEqual(ci_status.exit_code([ok, running], NOW), 3)
+        self.assertEqual(ci_status.exit_code([], NOW), 3)
+
+    def test_runs_created_under_a_minute_ago_may_not_be_all_of_them(self):
+        fresh = run('docs-check', 'completed', 'success', started='2026-12-19T03:19:30Z',
+                    updated='2026-12-19T03:19:50Z')
+        self.assertEqual(ci_status.exit_code([fresh], NOW), 3)
+        lines, wake = ci_status.report([fresh], {}, NOW)
+        self.assertIn('created under a minute ago: more runs may still appear', lines[-1])
+        self.assertEqual(wake, datetime(2026, 12, 19, 3, 20, 30, tzinfo=timezone.utc))  # a minute after it
+
+
+class Main(unittest.TestCase):
+    """main() with git and gh replaced: what it does when gh's output cannot be read."""
+
+    def main_with_gh_output(self, stdout):
+        def fake(argv, **kwargs):
+            out = 'a' * 40 + '\n' if argv[0] == 'git' else stdout
+            return subprocess.CompletedProcess(argv, 0, stdout=out, stderr='')
+        err = io.StringIO()
+        with mock.patch.object(ci_status.subprocess, 'run', fake), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            return ci_status.main([]), err.getvalue()
+
+    def test_gh_output_that_is_not_json_is_an_error_of_the_tool(self):
+        code, err = self.main_with_gh_output('not json')
+        self.assertEqual(code, 2)
+        self.assertIn('ci_status:', err)
+
+    def test_gh_time_in_another_format_is_an_error_of_the_tool(self):
+        bad = '[{"databaseId": 1, "name": "x", "status": "completed", "conclusion": "failure", ' \
+              '"createdAt": "2026-12-19T03:00:00.5Z", "startedAt": "2026-12-19T03:00:00.5Z", ' \
+              '"updatedAt": "2026-12-19T03:01:00.5Z"}]'
+        code, err = self.main_with_gh_output(bad)
+        self.assertEqual(code, 2)
+        self.assertIn('ci_status:', err)
 
 
 if __name__ == '__main__':
