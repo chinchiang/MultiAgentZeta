@@ -106,10 +106,10 @@ def exit_code(runs, now):
 
 
 def _gh(*args):
-    runs = json.loads(subprocess.run(['gh', *args], check=True, capture_output=True, text=True).stdout)
-    if not isinstance(runs, list):
-        raise ValueError(f'not a list of runs: {type(runs).__name__}')
-    return runs
+    data = json.loads(subprocess.run(['gh', *args], check=True, capture_output=True, text=True).stdout)
+    if not isinstance(data, list):
+        raise ValueError(f'not a list of runs: {type(data).__name__}')
+    return data
 
 
 def main(argv=None):
@@ -129,6 +129,13 @@ def main(argv=None):
         now = datetime.now(timezone.utc)
         lines, wake = report(runs, history, now)
         code = exit_code(runs, now)
+        # every line is made before any is printed: one that cannot be made prints nothing (exit 2)
+        out = [f'{sha[:7]} at {_clock(now)} GMT+8']
+        if not runs:
+            out.append('no run yet (none started, or no workflow covers what the commit changes)')
+        out += lines
+        if wake:
+            out.append(f'look again at {_clock(wake)} GMT+8: sleep {int((wake - now).total_seconds()) + 60}')
     except (OSError, subprocess.CalledProcessError) as e:
         print(f'ci_status: {getattr(e, "stderr", None) or e}'.strip(), file=sys.stderr)
         return 2
@@ -136,13 +143,7 @@ def main(argv=None):
     except (ValueError, KeyError, TypeError, OverflowError, RecursionError) as e:
         print(f'ci_status: cannot read what gh gave: {e!r}', file=sys.stderr)
         return 2
-    print(f'{sha[:7]} at {_clock(now)} GMT+8')
-    if not runs:
-        print('no run yet (none started, or no workflow covers what the commit changes)')
-    for line in lines:
-        print(line)
-    if wake:
-        print(f'look again at {_clock(wake)} GMT+8: sleep {int((wake - now).total_seconds()) + 60}')
+    print('\n'.join(out))
     return code
 
 

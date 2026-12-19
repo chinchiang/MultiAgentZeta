@@ -1,6 +1,7 @@
 """toolkit/tools/ci_status.py: one look at a commit's CI runs, with when each one still running should end (GMT+8)."""
 import contextlib
 import io
+import json
 import subprocess
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -119,10 +120,12 @@ class Main(unittest.TestCase):
         def fake(argv, **kwargs):
             out = 'a' * 40 + '\n' if argv[0] == 'git' else stdout
             return subprocess.CompletedProcess(argv, 0, stdout=out, stderr='')
-        err = io.StringIO()
+        out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(ci_status.subprocess, 'run', fake), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            return ci_status.main([]), err.getvalue()
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ci_status.main([])
+        self.out = out.getvalue()
+        return code, err.getvalue()
 
     def test_gh_output_that_is_not_json_is_an_error_of_the_tool(self):
         code, err = self.main_with_gh_output('not json')
@@ -144,6 +147,18 @@ class Main(unittest.TestCase):
               '"updatedAt": "9999-12-31T00:00:00Z"}]'  # its usual time, from now, is past year 9999
         code, err = self.main_with_gh_output(far)
         self.assertEqual(code, 2)
+        self.assertIn('ci_status:', err)
+
+    def test_a_time_to_look_again_past_what_gmt8_can_show_is_an_error_of_the_tool(self):
+        # a queued run whose usual time, from now, ends late on 9999-12-31 UTC: in GMT+8 that is year 10000
+        usual = datetime(9999, 12, 31, 20, 0, tzinfo=timezone.utc) - datetime.now(timezone.utc)
+        start = datetime(2000, 1, 1, tzinfo=timezone.utc)
+        when = lambda dt: dt.strftime('%Y-%m-%dT%H:%M:%SZ')
+        late = json.dumps([{'databaseId': 1, 'name': 'x', 'status': 'queued', 'conclusion': '',
+                            'createdAt': '2026-12-19T03:00:00Z', 'startedAt': when(start),
+                            'updatedAt': when(start + usual)}])
+        code, err = self.main_with_gh_output(late)
+        self.assertEqual((code, self.out), (2, ''))
         self.assertIn('ci_status:', err)
 
     def test_gh_json_nested_too_deeply_is_an_error_of_the_tool(self):
