@@ -7,11 +7,14 @@ the median of the last PAST successful runs of that workflow on main (gh's start
 one ends no sooner than its usual time from now. While any run is not completed, the first was created
 under SETTLE ago, or there is no run yet, the last line says when to look again, so one background `sleep`
 covers every run: the latest estimated end, RECHECK from now for a run with no estimate ahead of it (no
-past successful run, or already past its usual time), or SETTLE from now when there is no run.
+past successful run, or already past its usual time), or SETTLE from now when there is no run. The
+`sleep` it gives is 60 s past that time, so the runs have ended by the next look.
 
-Exit codes: 0 every run completed and none failed; 1 a run failed (or was cancelled or timed out);
-2 a wrong command line, or git or gh failed or gave what this cannot read; 3 a run is still going, the
-commit has no run yet, or its first run was created under a minute ago (more may still appear).
+Exit codes, the first that holds: 2 a wrong command line, or git or gh failed or gave what this cannot
+read (nothing is printed on stdout); 1 a run failed (or was cancelled or timed out), even while others
+are still going (the last line then still says when to look again); 3 a run is still going, the commit
+has no run yet, or its first run was created under SETTLE ago (more may still appear); 0 every run
+completed and none failed.
 A commit that changes only docs starts no env-tests (.github/workflows/env-tests.yml `paths`).
 """
 import json
@@ -52,7 +55,7 @@ def typical(durations):
 def report(runs, history, now):
     """Lines for the runs, and when to look again: when the last one not completed should end, or RECHECK from
     now for one with no estimate ahead of it, or SETTLE from now when there is no run (None when every run is
-completed). history maps a workflow name to the durations, in seconds, of its past successful runs."""
+    completed). history maps a workflow name to the durations, in seconds, of its past successful runs."""
     lines, ends = [], []
     for r in sorted(runs, key=lambda r: r['name']):
         head = f"{r['name']} (run {r['databaseId']}):"
@@ -85,7 +88,7 @@ completed). history maps a workflow name to the durations, in seconds, of its pa
         ends.append(now + SETTLE)
     settled = _settled_at(runs)
     if settled > now:
-        lines.append('the first run was created under a minute ago: more runs may still appear')
+        lines.append(f'the first run was created under {_span(SETTLE.total_seconds())} ago: more runs may still appear')
         ends.append(settled)
     return lines, max(ends) if ends else None
 
@@ -103,7 +106,10 @@ def exit_code(runs, now):
 
 
 def _gh(*args):
-    return json.loads(subprocess.run(['gh', *args], check=True, capture_output=True, text=True).stdout)
+    runs = json.loads(subprocess.run(['gh', *args], check=True, capture_output=True, text=True).stdout)
+    if not isinstance(runs, list):
+        raise ValueError(f'not a list of runs: {type(runs).__name__}')
+    return runs
 
 
 def main(argv=None):
@@ -126,7 +132,8 @@ def main(argv=None):
     except (OSError, subprocess.CalledProcessError) as e:
         print(f'ci_status: {getattr(e, "stderr", None) or e}'.strip(), file=sys.stderr)
         return 2
-    except (ValueError, KeyError, TypeError) as e:  # gh gave what this cannot read: not JSON, or not runs as expected
+    # gh gave what this cannot read: not JSON, nested too deeply, not runs as expected, or times out of range
+    except (ValueError, KeyError, TypeError, OverflowError, RecursionError) as e:
         print(f'ci_status: cannot read what gh gave: {e!r}', file=sys.stderr)
         return 2
     print(f'{sha[:7]} at {_clock(now)} GMT+8')

@@ -3,7 +3,7 @@ import contextlib
 import io
 import subprocess
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from toolkit.tools import ci_status
@@ -100,8 +100,16 @@ class Outcome(unittest.TestCase):
                     updated='2026-12-19T03:19:50Z')
         self.assertEqual(ci_status.exit_code([fresh], NOW), 3)
         lines, wake = ci_status.report([fresh], {}, NOW)
-        self.assertIn('created under a minute ago: more runs may still appear', lines[-1])
+        self.assertIn('created under 1m ago: more runs may still appear', lines[-1])
         self.assertEqual(wake, datetime(2026, 12, 19, 3, 20, 30, tzinfo=timezone.utc))  # a minute after it
+
+    def test_the_reminder_gives_the_settle_time_it_uses(self):
+        fresh = run('docs-check', 'completed', 'success', started='2026-12-19T03:19:00Z',
+                    updated='2026-12-19T03:19:20Z')
+        with mock.patch.object(ci_status, 'SETTLE', timedelta(minutes=2)):
+            lines, wake = ci_status.report([fresh], {}, NOW)
+        self.assertIn('created under 2m ago', lines[-1])
+        self.assertEqual(wake, datetime(2026, 12, 19, 3, 21, 0, tzinfo=timezone.utc))
 
 
 class Main(unittest.TestCase):
@@ -129,6 +137,24 @@ class Main(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('ci_status:', err)
 
+
+    def test_gh_times_too_far_apart_to_add_are_an_error_of_the_tool(self):
+        far = '[{"databaseId": 1, "name": "x", "status": "queued", "conclusion": "", ' \
+              '"createdAt": "2026-12-19T03:00:00Z", "startedAt": "0001-01-01T00:00:00Z", ' \
+              '"updatedAt": "9999-12-31T00:00:00Z"}]'  # its usual time, from now, is past year 9999
+        code, err = self.main_with_gh_output(far)
+        self.assertEqual(code, 2)
+        self.assertIn('ci_status:', err)
+
+    def test_gh_json_nested_too_deeply_is_an_error_of_the_tool(self):
+        code, err = self.main_with_gh_output('[' * 100000)
+        self.assertEqual(code, 2)
+        self.assertIn('ci_status:', err)
+
+    def test_gh_giving_an_object_not_a_list_of_runs_is_an_error_of_the_tool(self):
+        code, err = self.main_with_gh_output('{}')
+        self.assertEqual(code, 2)
+        self.assertIn('ci_status:', err)
 
 if __name__ == '__main__':
     unittest.main()
