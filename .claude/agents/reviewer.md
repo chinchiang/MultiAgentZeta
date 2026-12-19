@@ -20,4 +20,4 @@ A **probe** is a short `python3 -I` snippet, run from the repo root, that import
 
 ## Report
 
-Reply in 正體中文 (Taiwan usage), giving technical terms in both languages and keeping identifiers, paths and code in English. Keep it under 400 words. Separate hard violations from judgement calls, mark each finding verified (quote what its probe printed) or unverified (name the probe that would settle it), and end with the files you read.
+Reply in 正體中文 (Taiwan usage), giving technical terms in both languages and keeping identifiers, paths and code in English. Keep it under 400 words. Separate hard violations from judgement calls, mark each finding verified (quote what its probe printed) or unverified (name the probe that would settle it), and say whether its input is one the real source gives (gh, unittest, a sample project, an operator's file): seen (name the fixture under `toolkit/tests/fixtures/` or the real output that shows it), not seen, or not checked. In a development tool under `toolkit/tools/`, a finding whose input is not seen is a judgement call. End with the files you read.
