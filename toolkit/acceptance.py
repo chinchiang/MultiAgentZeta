@@ -467,12 +467,14 @@ def repository_components():
 
 
 def _read_json(path):
-    """The JSON value of the file at path; ValueError naming the file when it cannot be read as one
-    (〈定義：JSON 檔的巢狀上限〉). An OSError names the file already."""
+    """The JSON value of the file at path; ValueError naming the file when it does not exist or cannot be read
+    (〈定義：JSON 檔的巢狀上限〉), which the command line refuses alike."""
     try:
         return transport.read_json(path)
-    except ValueError as e:
-        raise ValueError(f'{path} cannot be read: {e}') from e
+    except transport.MISSING as e:
+        raise ValueError(f'{path} does not exist') from e
+    except (OSError, ValueError) as e:
+        raise ValueError(f'{path} cannot be read: {transport.unreadable_reason(e)}') from e
 
 
 def main(argv, out, err):

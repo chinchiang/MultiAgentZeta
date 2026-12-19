@@ -566,6 +566,8 @@ def _parser():
 def _report(path):
     try:
         return transport.read_json(path)
+    except transport.MISSING as e:  # 〈定義：覆核紀錄〉 工單: 報告不存在 is not 讀不出來
+        raise ReportUnusable(f'the report {path} does not exist') from e
     except (OSError, ValueError) as e:
         raise ReportUnusable(f'the report {path} cannot be read: {transport.unreadable_reason(e)}') from e
 
