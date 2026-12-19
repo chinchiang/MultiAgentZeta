@@ -62,6 +62,18 @@ class ParseLog(unittest.TestCase):
         self.assertEqual((s.done, s.skipped), (3, 1))
         self.assertEqual(s.failures, ['test_n (toolkit.tests.test_x.C.test_n)'])
 
+    def test_a_result_on_its_own_line_after_a_docstring_line_is_still_read(self):
+        # unittest -v puts a test's docstring on the line after its name, and ' ... ' on the docstring line
+        s = env_tests.parse_log(header(1) + 'test_m (toolkit.tests.test_x.C.test_m)\nDoes a thing. ... MEASURE {}\n'
+                                'FAIL\n')
+        self.assertEqual((s.done, s.failures), (1, ['test_m (toolkit.tests.test_x.C.test_m)']))
+
+    def test_output_of_the_test_that_starts_with_skipped_is_not_its_result(self):
+        # unittest writes a skip as skipped 'reason'; a line of the test's own output is not one
+        s = env_tests.parse_log(header(1) + 'test_m (toolkit.tests.test_x.C.test_m) ... MEASURE {}\n'
+                                'skipped 3 rows\nok\n')
+        self.assertEqual((s.done, s.skipped), (1, 0))
+
     def test_a_setupclass_error_is_a_failure_and_its_tests_are_not_run(self):
         log = header(3) + ('setUpClass (toolkit.tests.test_x.B) ... ERROR\n'
                            'test_a (toolkit.tests.test_x.A.test_a) ... ok\n\n'

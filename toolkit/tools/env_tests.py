@@ -45,6 +45,10 @@ _TEST_ID = re.compile(r'^\s*(\w+ \([\w.]+\))')  # how unittest -v names a test, 
 _FIXTURES = ('setUpClass', 'tearDownClass', 'setUpModule', 'tearDownModule')  # their errors count no test
 # A result closes the text after ' ... ', possibly after output the test itself wrote on the same line.
 _RESULT = re.compile(r'(?P<r>ok|FAIL|ERROR|expected failure|unexpected success)$|(?P<s>skipped)(?: .*)?$')
+# A result alone on its line: a skip only as unittest writes it, skipped {reason!r}, so that a line of the
+# test's own output that starts with the word is not taken for one.
+_OWN_LINE_RESULT = re.compile(r'(?P<r>ok|FAIL|ERROR|expected failure|unexpected success)'
+                              r'|(?P<s>skipped) (?:\'.*\'|".*")')
 _FAILED_BLOCK = re.compile(r'^(?:FAIL|ERROR): (.+)$', re.M)
 _RAN = re.compile(r'^Ran (\d+) tests? in ', re.M)
 
@@ -99,9 +103,10 @@ def parse_log(text):
         found = _RESULT.search(tail) if sep else None
         if not found and not sep and pending:
             # output of the test that ended its line puts the result at the start of a line of its own
-            found = _RESULT.fullmatch(line)
+            found = _OWN_LINE_RESULT.fullmatch(line)
         if not found:
-            pending = pending or bool(sep and named)  # a test line still waiting for its result
+            # a test still waiting for its result: ' ... ' ends its name line, or its docstring line after it
+            pending = pending or bool(sep and current)
             continue
         pending = False
         own = _TEST_ID.match(label)
