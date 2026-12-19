@@ -105,8 +105,9 @@ def parse_log(text):
             # output of the test that ended its line puts the result at the start of a line of its own
             found = _OWN_LINE_RESULT.fullmatch(line)
         if not found:
-            # a test still waiting for its result: ' ... ' ends its name line, or its docstring line after it
-            pending = pending or bool(sep and current)
+            # a test still waiting for its result: ' ... ' ends its name line, or its docstring line after it;
+            # a test that has its result waits for no other (output between tests can have ' ... ' too)
+            pending = pending or bool(sep and current and current not in results)
             continue
         pending = False
         own = _TEST_ID.match(label)

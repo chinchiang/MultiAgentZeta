@@ -124,11 +124,10 @@ class Main(unittest.TestCase):
         with mock.patch.object(ci_status.subprocess, 'run', fake), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = ci_status.main([])
-        self.out = out.getvalue()
-        return code, err.getvalue()
+        return code, out.getvalue(), err.getvalue()
 
     def test_gh_output_that_is_not_json_is_an_error_of_the_tool(self):
-        code, err = self.main_with_gh_output('not json')
+        code, out, err = self.main_with_gh_output('not json')
         self.assertEqual(code, 2)
         self.assertIn('ci_status:', err)
 
@@ -136,7 +135,7 @@ class Main(unittest.TestCase):
         bad = '[{"databaseId": 1, "name": "x", "status": "completed", "conclusion": "failure", ' \
               '"createdAt": "2026-12-19T03:00:00.5Z", "startedAt": "2026-12-19T03:00:00.5Z", ' \
               '"updatedAt": "2026-12-19T03:01:00.5Z"}]'
-        code, err = self.main_with_gh_output(bad)
+        code, out, err = self.main_with_gh_output(bad)
         self.assertEqual(code, 2)
         self.assertIn('ci_status:', err)
 
@@ -145,7 +144,7 @@ class Main(unittest.TestCase):
         far = '[{"databaseId": 1, "name": "x", "status": "queued", "conclusion": "", ' \
               '"createdAt": "2026-12-19T03:00:00Z", "startedAt": "0001-01-01T00:00:00Z", ' \
               '"updatedAt": "9999-12-31T00:00:00Z"}]'  # its usual time, from now, is past year 9999
-        code, err = self.main_with_gh_output(far)
+        code, out, err = self.main_with_gh_output(far)
         self.assertEqual(code, 2)
         self.assertIn('ci_status:', err)
 
@@ -157,17 +156,17 @@ class Main(unittest.TestCase):
         late = json.dumps([{'databaseId': 1, 'name': 'x', 'status': 'queued', 'conclusion': '',
                             'createdAt': '2026-12-19T03:00:00Z', 'startedAt': when(start),
                             'updatedAt': when(start + usual)}])
-        code, err = self.main_with_gh_output(late)
-        self.assertEqual((code, self.out), (2, ''))
+        code, out, err = self.main_with_gh_output(late)
+        self.assertEqual((code, out), (2, ''))
         self.assertIn('ci_status:', err)
 
     def test_gh_json_nested_too_deeply_is_an_error_of_the_tool(self):
-        code, err = self.main_with_gh_output('[' * 100000)
+        code, out, err = self.main_with_gh_output('[' * 100000)
         self.assertEqual(code, 2)
         self.assertIn('ci_status:', err)
 
     def test_gh_giving_an_object_not_a_list_of_runs_is_an_error_of_the_tool(self):
-        code, err = self.main_with_gh_output('{}')
+        code, out, err = self.main_with_gh_output('{}')
         self.assertEqual(code, 2)
         self.assertIn('ci_status:', err)
 

@@ -68,6 +68,15 @@ class ParseLog(unittest.TestCase):
                                 'FAIL\n')
         self.assertEqual((s.done, s.failures), (1, ['test_m (toolkit.tests.test_x.C.test_m)']))
 
+    def test_a_lone_result_after_a_test_already_has_its_result_is_not_taken_for_it(self):
+        # output between tests (here a setUpClass of the next class) with ' ... ', then a line that is only FAIL
+        log = header(2) + ('test_a (toolkit.tests.test_x.C.test_a) ... ok\nstarting stack ... done\nFAIL\n'
+                           'test_b (toolkit.tests.test_x.D.test_b) ... ok\n\n'
+                           '----------------------------------------------------------------------\n'
+                           'Ran 2 tests in 1.000s\n\nOK\n' + END.format(exit=0))
+        s = env_tests.parse_log(log)
+        self.assertEqual((s.done, s.exit, s.failures), (2, 0, []))
+
     def test_output_of_the_test_that_starts_with_skipped_is_not_its_result(self):
         # unittest writes a skip as skipped 'reason'; a line of the test's own output is not one
         s = env_tests.parse_log(header(1) + 'test_m (toolkit.tests.test_x.C.test_m) ... MEASURE {}\n'
