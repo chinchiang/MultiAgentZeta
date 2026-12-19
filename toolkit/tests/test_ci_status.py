@@ -137,6 +137,17 @@ class Main(unittest.TestCase):
         self.assertEqual((code, err), (3, ''))
         self.assertIn('env-tests (run 7): in progress, started 19:21:34 GMT+8', out)
 
+    def test_a_completed_run_is_timed_from_when_its_job_started_not_from_its_wait_in_the_queue(self):
+        # env-tests 954d3e5 as it ended: created 11:01:39 UTC, job started 11:21:34, ended 12:03:11
+        ended = json.dumps([{'databaseId': 7, 'name': 'env-tests', 'status': 'completed', 'conclusion': 'success',
+                             'createdAt': '2026-12-19T11:01:39Z', 'startedAt': '2026-12-19T11:01:39Z',
+                             'updatedAt': '2026-12-19T12:03:11Z'}])
+        jobs = json.dumps({'jobs': [{'name': 'env-tests', 'status': 'completed',
+                                     'startedAt': '2026-12-19T11:21:34Z'}]})
+        code, out, err = self.main_with_gh_output(ended, view=jobs)
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('env-tests (run 7): success, 19:21:34-20:03:11 GMT+8 (41m)', out)
+
     def test_gh_output_that_is_not_json_is_an_error_of_the_tool(self):
         code, out, err = self.main_with_gh_output('not json')
         self.assertEqual(code, 2)

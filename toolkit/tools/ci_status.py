@@ -2,14 +2,15 @@
 
     python3 -I toolkit/tools/ci_status.py [COMMIT]    # COMMIT defaults to HEAD
 
-Reads the runs with `gh run list --commit`, and for a run still going when its first job started (`gh run
-view`), so that a wait in the queue is not counted. A run still going is estimated from its workflow's usual
-time: the median of the last PAST successful runs of that workflow on main (gh's startedAt to updatedAt);
-a queued one ends no sooner than its usual time from now. While any run is not completed, the first was created
-under SETTLE ago, or there is no run yet, the last line says when to look again, so one background `sleep`
-covers every run: the latest estimated end, RECHECK from now for a run with no estimate ahead of it (no
-past successful run, or already past its usual time), or SETTLE from now when there is no run. The
-`sleep` it gives is 60 s past that time, so the runs have ended by the next look.
+Reads the runs with `gh run list --commit`, and for a run going or completed when its first job started
+(`gh run view`), so that a wait in the queue is not counted in its start or its time. A run still going is
+estimated from its workflow's usual time: the median of the last PAST successful runs of that workflow on
+main (gh's startedAt to updatedAt); a queued one ends no sooner than its usual time from now. While any run
+is not completed, the first was created under SETTLE ago, or there is no run yet, the last line says when to
+look again, so one background `sleep` covers every run: the latest estimated end, RECHECK from now for a
+run with no estimate ahead of it (no past successful run, or already past its usual time), or SETTLE from
+now when there is no run. The `sleep` it gives is 60 s past that time, so the runs have ended by the next
+look.
 
 Exit codes, the first that holds: 2 a wrong command line, or git or gh failed or gave what this cannot
 read (nothing is printed on stdout); 1 a run failed (or was cancelled or timed out), even while others
@@ -132,7 +133,7 @@ def main(argv=None):
                              capture_output=True, text=True).stdout.strip()
         runs = _gh('run', 'list', '--commit', sha, '--json', FIELDS)
         for r in runs:
-            if r['status'] == 'in_progress':
+            if r['status'] in ('in_progress', 'completed'):  # a queued run has no job started yet
                 r['startedAt'] = _job_start(r['databaseId']) or r['startedAt']
         history = {}
         for name in {r['name'] for r in runs if r['status'] != 'completed'}:
