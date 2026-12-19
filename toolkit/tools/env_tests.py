@@ -393,6 +393,9 @@ def describe(status, previous_wall=None, running=True):
         lines.append(f'finished {_gmt8(s.ended)}: {verdict}, {progress}; unittest ran {s.ran} in {s.wall:.0f} s')
         if s.not_run:
             lines.append(f'{s.not_run} planned tests did not run (see the errors below)')
+        if s.ran is not None and s.done != s.ran:  # each test unittest ran printed a result this reader should see
+            lines.append(f'warning: {s.done} tests counted here, unittest ran {s.ran}: a result was not read '
+                         f'(a shape of output parse_log does not know; the counts above are short)')
     elif running:
         lines.append(f'running: {progress}')
         if previous_wall:

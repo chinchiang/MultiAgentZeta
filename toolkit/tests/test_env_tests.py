@@ -108,6 +108,15 @@ class ParseLog(unittest.TestCase):
         self.assertEqual((s.finished, s.exit, s.problem), (True, 2, 'fetch-supabase-cli.sh failed: curl: (6) Could not resolve host'))
         self.assertIn('Could not resolve host', env_tests.describe(s))
 
+    def test_a_finished_run_whose_count_differs_from_unittests_says_so(self):
+        # five results this reader could tell, six tests unittest ran: a shape of output it does not read yet
+        log = header(6) + ''.join(f'test_{c} (toolkit.tests.test_x.A.test_{c}) ... ok\n' for c in 'abcde') + (
+            '\n----------------------------------------------------------------------\n'
+            'Ran 6 tests in 1.000s\n\nOK\n' + END.format(exit=0))
+        self.assertIn('warning: 5 tests counted here, unittest ran 6: a result was not read',
+                      env_tests.describe(env_tests.parse_log(log)))
+        self.assertNotIn('warning', env_tests.describe(env_tests.parse_log(FINISHED)))
+
     def test_status_shows_done_of_total_running_and_finished(self):
         self.assertIn('4/5 tests done', env_tests.describe(env_tests.parse_log(RUNNING)))
         finished = env_tests.describe(env_tests.parse_log(FINISHED))
