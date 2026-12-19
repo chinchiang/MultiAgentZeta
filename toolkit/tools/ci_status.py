@@ -4,10 +4,10 @@
 
 Reads the runs with `gh run list --commit`. A run still going is estimated from its workflow's usual time:
 the median of the last PAST successful runs of that workflow on main (gh's startedAt to updatedAt); a queued
-one ends no sooner than its usual time from now. While any run is not completed, or the first was created
-under SETTLE ago, the last line says when to look again, so one background `sleep` covers every run: the
-latest estimated end, or RECHECK from now for a run with no estimate ahead of it (no past successful run,
-or already past its usual time).
+one ends no sooner than its usual time from now. While any run is not completed, the first was created
+under SETTLE ago, or there is no run yet, the last line says when to look again, so one background `sleep`
+covers every run: the latest estimated end, RECHECK from now for a run with no estimate ahead of it (no
+past successful run, or already past its usual time), or SETTLE from now when there is no run.
 
 Exit codes: 0 every run completed and none failed; 1 a run failed (or was cancelled or timed out);
 2 a wrong command line, or git or gh failed or gave what this cannot read; 3 a run is still going, the
@@ -51,7 +51,8 @@ def typical(durations):
 
 def report(runs, history, now):
     """Lines for the runs, and when to look again: when the last one not completed should end, or RECHECK from
-    now for one with no estimate ahead of it (None when every run is completed). history maps a workflow name to the durations, in seconds, of its past successful runs."""
+    now for one with no estimate ahead of it, or SETTLE from now when there is no run (None when every run is
+completed). history maps a workflow name to the durations, in seconds, of its past successful runs."""
     lines, ends = [], []
     for r in sorted(runs, key=lambda r: r['name']):
         head = f"{r['name']} (run {r['databaseId']}):"
@@ -80,6 +81,8 @@ def report(runs, history, now):
         else:
             lines.append(line + f'past its usual {_span(usual)} by {_span(elapsed - usual)}')
             ends.append(now + RECHECK)
+    if not runs:  # none created yet, or none will be: look again once the push's runs would be there
+        ends.append(now + SETTLE)
     settled = _settled_at(runs)
     if settled > now:
         lines.append('the first run was created under a minute ago: more runs may still appear')

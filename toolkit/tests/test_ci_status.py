@@ -68,6 +68,10 @@ class Report(unittest.TestCase):
         _, wake = ci_status.report(runs, {'env-tests': [2640], 'other': [600]}, NOW)
         self.assertEqual(wake, datetime(2026, 12, 19, 3, 50, 54, tzinfo=timezone.utc))
 
+    def test_no_run_yet_looks_again_in_a_minute(self):
+        lines, wake = ci_status.report([], {}, NOW)
+        self.assertEqual(wake, datetime(2026, 12, 19, 3, 21, 0, tzinfo=timezone.utc))
+
     def test_queued_run_says_since_when(self):
         lines, _ = ci_status.report([run('env-tests', 'queued', started='2026-12-19T03:18:00Z')],
                                     {'env-tests': [2640]}, NOW)
