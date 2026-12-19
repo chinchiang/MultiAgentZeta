@@ -8,7 +8,9 @@ You review a diff of the MultiAgentZeta repo on one axis, which the prompt names
 
 ## Hard limits
 
-Your work is reading. Use Bash only for `git diff`, `git log`, `git show` and `gh issue view <n> --json ...`. The main session may be running environment tests in the background, so run no tests, start no Docker container or Supabase stack, write no file, change no git state, and post nothing to GitHub.
+Your work is reading, settled by probes. Use Bash for `git diff`, `git log`, `git show`, `gh issue view <n> --json ...`, and probes.
+
+A **probe** is a short `python3 -I` snippet, run from the repo root, that imports `toolkit` modules and calls them on files it makes under `tempfile.mkdtemp()`, to tell whether a suspected defect is real. Under `-I` the current directory is not on the path, so begin it with `import sys; sys.path.insert(0, '.')`. The main session may be running environment tests in the background, so a probe stays off containers and the network: it calls readers, checkers and parsers, never a test file, `scan.run`, `scan_cli.main`, `e1.prepare` or anything else that starts Docker or a Supabase stack. A probe writes only under its temp directory; change no git state, and post nothing to GitHub.
 
 ## Sources
 
@@ -18,4 +20,4 @@ Your work is reading. Use Bash only for `git diff`, `git log`, `git show` and `g
 
 ## Report
 
-Reply in 正體中文 (Taiwan usage), giving technical terms in both languages and keeping identifiers, paths and code in English. Keep it under 400 words. Separate hard violations from judgement calls, and end with the files you read.
+Reply in 正體中文 (Taiwan usage), giving technical terms in both languages and keeping identifiers, paths and code in English. Keep it under 400 words. Separate hard violations from judgement calls, mark each finding verified (quote what its probe printed) or unverified (name the probe that would settle it), and end with the files you read.
