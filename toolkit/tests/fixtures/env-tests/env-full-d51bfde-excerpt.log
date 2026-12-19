@@ -1,0 +1,19 @@
+# env-tests name=env-full-20261219 head=d51bfde args=[] total=1892 started=2026-12-19T01:53:03Z
+test_no_other_toolkit_module_defines_a_labels_table (toolkit.tests.test_labels_location.RealFiles.test_no_other_toolkit_module_defines_a_labels_table) ... ok
+test_report_py_really_defines_label_tables (toolkit.tests.test_labels_location.RealFiles.test_report_py_really_defines_label_tables)
+Guards against the scan going idle: if no file defined any, the check below would prove nothing. ... ok
+test_the_scan_covers_the_toolkit_modules_but_not_report_tests_or_tools (toolkit.tests.test_labels_location.RealFiles.test_the_scan_covers_the_toolkit_modules_but_not_report_tests_or_tools) ... ok
+test_each_new_entry_adds_one_task (toolkit.tests.test_model_review.TasksOfAProject.test_each_new_entry_adds_one_task)
+TK-REV-001 acceptance: when the inventory gains an entry, a task for it appears by itself. ... ok
+test_live_openai_review_smoke (toolkit.tests.test_openai_adapter.LiveProvider.test_live_openai_review_smoke) ... skipped 'live provider integration tests require MAZ_LIVE_MODEL_TESTS=1 and OPENAI_API_KEY'
+test_a_fault_in_the_plan_of_a_scan_blocks_the_run_in_preflight (toolkit.tests.test_scan.AScanInjectsNothing.test_a_fault_in_the_plan_of_a_scan_blocks_the_run_in_preflight) ... ok
+test_an_abort_in_flight_cancels_the_rest_and_leaves_no_stack (toolkit.tests.test_scan.AbortedRunEnv.test_an_abort_in_flight_cancels_the_rest_and_leaves_no_stack) ... MEASURE abort {"dispatch_stopped": 0.0, "environment_isolated": 1.718, "in_flight_ended": 0.056}
+ok
+test_each_key_format_is_used_and_denied (toolkit.tests.test_scan.AnonymousKeyFormatsEnv.test_each_key_format_is_used_and_denied) ... ok
+test_two_run_end_to_end_matches_v02_ground_truth (toolkit.tests.test_v02_acceptance.V02UncoveredCandidateAcceptance.test_two_run_end_to_end_matches_v02_ground_truth) ... ok
+
+----------------------------------------------------------------------
+Ran 1892 tests in 2444.962s
+
+OK (skipped=2)
+# end exit=0 wall=2445.8 ended=2026-12-19T02:33:48Z

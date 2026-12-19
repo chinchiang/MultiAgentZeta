@@ -83,6 +83,15 @@ class ParseLog(unittest.TestCase):
                                 'skipped 3 rows\nok\n')
         self.assertEqual((s.done, s.skipped), (1, 0))
 
+    def test_an_excerpt_of_a_real_log_counts_every_test_it_shows(self):
+        # scratch/logs/env-full-20261219.log (d51bfde, all 1892 passed): its header and closing lines as they
+        # were, and nine tests between: two with a docstring line, a skip, and test_scan.AbortedRunEnv,
+        # whose MEASURE line on stderr puts its ok on a line of its own
+        log = (Path(__file__).with_name('fixtures') / 'env-tests' / 'env-full-d51bfde-excerpt.log').read_text()
+        s = env_tests.parse_log(log)
+        self.assertEqual((s.total, s.done, s.skipped, s.failures), (1892, 9, 1, []))
+        self.assertEqual((s.finished, s.exit, s.ran), (True, 0, 1892))
+
     def test_a_setupclass_error_is_a_failure_and_its_tests_are_not_run(self):
         log = header(3) + ('setUpClass (toolkit.tests.test_x.B) ... ERROR\n'
                            'test_a (toolkit.tests.test_x.A.test_a) ... ok\n\n'

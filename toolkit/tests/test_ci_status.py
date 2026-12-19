@@ -5,9 +5,12 @@ import json
 import subprocess
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest import mock
 
 from toolkit.tools import ci_status
+
+FIXTURES = Path(__file__).with_name('fixtures') / 'ci'  # gh output as gh gave it, captured 2026-12-19
 
 NOW = datetime(2026, 12, 19, 3, 20, 0, tzinfo=timezone.utc)  # 11:20:00 GMT+8
 
@@ -211,6 +214,52 @@ class Main(unittest.TestCase):
         code, out, err = self.main_with_gh_output('{}')
         self.assertEqual(code, 2)
         self.assertIn('ci_status:', err)
+
+
+class RealGhOutput(unittest.TestCase):
+    """main() on gh's own output for runs of this repository: gh run list --commit with ci_status.FIELDS,
+    and gh run view <id> --json jobs for each run. Expected lines are worked out by hand from those times."""
+
+    def look(self, commit):
+        def fake(argv, **kwargs):
+            if argv[0] == 'git':
+                out = commit + '0' * (40 - len(commit)) + '\n'
+            elif argv[1:3] == ['run', 'view']:
+                out = (FIXTURES / f'run-view-{argv[3]}-jobs.json').read_text()
+            else:  # gh run list: the runs of the commit; no run is going, so no history is asked for
+                out = (FIXTURES / f'run-list-{commit}.json').read_text()
+            return subprocess.CompletedProcess(argv, 0, stdout=out, stderr='')
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(ci_status.subprocess, 'run', fake), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ci_status.main([])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_run_that_waited_in_the_queue_is_timed_from_its_first_job(self):
+        # 954d3e5: env-tests created 11:01:39 UTC behind another run; its jobs: env-tests from 11:21:34, and
+        # report-nightly-failure skipped, with a real start (12:03:10), not a zero time
+        code, out, err = self.look('954d3e5')
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('docs-check (run 50479328477): success, 19:01:45-19:06:33 GMT+8 (4m)', out)
+        self.assertIn('env-tests (run 50479328423): success, 19:21:34-20:03:11 GMT+8 (41m)', out)
+
+    def test_a_run_cancelled_before_any_job_started_keeps_its_own_start_and_fails_the_commit(self):
+        # 87bf523: env-tests cancelled while it waited (no jobs at all); docs-check passed
+        code, out, err = self.look('87bf523')
+        self.assertEqual((code, err), (1, ''))
+        self.assertIn('env-tests (run 50007932573): cancelled, 16:13:38-16:31:49 GMT+8 (18m)', out)
+        self.assertIn('docs-check (run 50007932564): success, 16:13:40-16:18:20 GMT+8 (4m)', out)
+
+    def test_runs_cancelled_after_their_jobs_started_are_timed_from_them(self):
+        # a55688f: one pair of runs passed at 08:07 UTC, a second pair was cancelled a minute and a half in
+        code, out, err = self.look('a55688f')
+        self.assertEqual((code, err), (1, ''))
+        for line in ('env-tests (run 48741979024): success, 16:07:05-16:54:39 GMT+8 (47m)',
+                     'env-tests (run 48751031362): cancelled, 17:07:06-17:08:41 GMT+8 (1m)',
+                     'docs-check (run 48741979058): success, 16:07:06-16:11:23 GMT+8 (4m)',
+                     'docs-check (run 48751031366): cancelled, 17:07:06-17:08:41 GMT+8 (1m)'):
+            self.assertIn(line, out)
+        self.assertNotIn('look again', out)
 
 if __name__ == '__main__':
     unittest.main()
