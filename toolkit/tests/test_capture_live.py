@@ -12,6 +12,7 @@ from unittest import mock
 
 from toolkit import adapters
 from toolkit.tests.test_model_review_path import output
+from toolkit.tests.test_real_adapter import GEMINI_FIXTURES
 from toolkit.tools import capture_live
 
 PROBE = {'candidates': [{'content': {'parts': [{'text': '{"ok":true}', 'thoughtSignature': 'c2lnbg=='}],
@@ -100,6 +101,18 @@ class Capture(CaptureCase):
         self.assertEqual([(x['kind'], x['status']) for x in self.read('exchanges.json')], [('probe', 429)])
         self.assertEqual(self.read('probe-20261220.json'), said)
 
+    def test_a_body_that_is_not_json_is_kept_raw_and_listed_but_is_no_fixture(self):
+        def gateway(req, timeout):
+            self.sent.append(json.loads(req.data))
+            raise urllib.error.HTTPError('u', 502, 'Bad Gateway', {}, io.BytesIO(b'<html>502 Bad Gateway</html>'))
+        self.exchange = gateway
+        code, _, err = self.capture()
+        self.assertEqual(code, 0, err)
+        self.assertEqual((self.raw / 'exchange-1-probe.json').read_bytes(), b'<html>502 Bad Gateway</html>')
+        listed = self.read('exchanges.json')
+        self.assertEqual([(x['kind'], x['status'], x['json'], x['fixture']) for x in listed], [('probe', 502, False, None)])
+        self.assertFalse((self.fixtures / 'probe-20261220.json').exists())
+
     def test_a_readme_beside_the_fixtures_says_what_was_kept_and_what_was_removed(self):
         _, out, _ = self.capture()
         readme = (self.fixtures / 'README.md').read_text(encoding='utf-8')
@@ -133,6 +146,67 @@ class Capture(CaptureCase):
             {'type': 'text', 'text': f'<removed: {len(ANSWER)} characters>'}])
         self.assertEqual((review['id'], review['usage']), ('<removed: 6 characters>', {'input_tokens': 9, 'output_tokens': 7}))
         self.assertEqual(self.read('probe-20261220.json')['content'][1], {'type': 'text', 'text': '{"ok": true}'})
+
+    def test_the_same_rules_hold_for_openais_items(self):
+        def openai(answer_part):
+            return {'id': 'resp_0123', 'object': 'response', 'status': 'completed', 'model': 'gpt-6.1-sol',
+                    'output': [{'type': 'reasoning', 'id': 'rs_01', 'encrypted_content': 'gAAAA',
+                                'summary': [{'type': 'summary_text', 'text': 'reasoning'}]},
+                               {'type': 'message', 'id': 'msg_01', 'role': 'assistant', 'content': [answer_part]}],
+                    'usage': {'input_tokens': 11, 'output_tokens': 7, 'total_tokens': 18}}
+
+        def exchange(req, timeout):
+            self.sent.append(json.loads(req.data))
+            probe = json.loads(req.data) == adapters.OpenAIAdapter().probe_payload()
+            return Response(openai({'type': 'output_text', 'text': '{"ok": true}'} if probe
+                                   else {'type': 'refusal', 'refusal': 'I will not review this.'}))
+        self.exchange = exchange
+        code, _, err = self.capture('openai-sol', str(self.fixtures), str(self.raw), '--date', '20261220',
+                                    env={'OPENAI_API_KEY': 'test-only'})
+        self.assertEqual(code, 0, err)
+        review = self.read('review-20261220.json')
+        self.assertEqual(review['output'], [
+            {'type': 'reasoning', 'id': '<removed: 5 characters>', 'encrypted_content': '<removed: 5 characters>',
+             'summary': [{'type': 'summary_text', 'text': '<removed: 9 characters>'}]},
+            {'type': 'message', 'id': '<removed: 6 characters>', 'role': 'assistant',
+             'content': [{'type': 'refusal', 'refusal': '<removed: 23 characters>'}]}])
+        self.assertEqual((review['id'], review['usage']), ('<removed: 9 characters>', openai({})['usage']))
+        probe = self.read('probe-20261220.json')
+        self.assertEqual(probe['output'][1]['content'], [{'type': 'output_text', 'text': '{"ok": true}'}])
+        self.assertEqual(probe['output'][0]['encrypted_content'], '<removed: 5 characters>')
+
+    def test_geminis_real_responses_keep_every_field_but_the_removed_ones(self):
+        """Gemini's own responses of 2026-12-20 (toolkit/tests/fixtures/gemini/), fed back as the provider."""
+        real = {kind: json.loads((GEMINI_FIXTURES / f'{kind}-20261220.json').read_text()) for kind in ('probe', 'review')}
+
+        def exchange(req, timeout):
+            self.sent.append(json.loads(req.data))
+            return Response(real['probe' if json.loads(req.data) == adapters.GeminiAdapter().probe_payload() else 'review'])
+        self.exchange = exchange
+        code, _, err = self.capture()
+        self.assertEqual(code, 0, err)
+        removed = {'probe': {'thoughtSignature', 'responseId'}, 'review': {'text', 'thoughtSignature', 'responseId'}}
+
+        def leaves(node, path=()):
+            if isinstance(node, dict):
+                for k, v in node.items():
+                    yield from leaves(v, path + (k,))
+            elif isinstance(node, list):
+                for i, v in enumerate(node):
+                    yield from leaves(v, path + (i,))
+            else:
+                yield path, node
+        for kind in ('probe', 'review'):
+            written, given = dict(leaves(self.read(f'{kind}-20261220.json'))), dict(leaves(real[kind]))
+            self.assertEqual(set(written), set(given), kind)
+            for path, value in given.items():
+                with self.subTest(kind=kind, path=path):
+                    if path[-1] in removed[kind]:
+                        self.assertRegex(written[path], r'^<removed: \d+ characters>$')
+                    else:
+                        self.assertEqual(written[path], value)
+        self.assertEqual(self.read('review-20261220.json')['usageMetadata']['thoughtsTokenCount'], 6347)
+        self.assertEqual(self.read('probe-20261220.json')['candidates'][0]['content']['parts'][0]['text'], '{"ok":true}')
 
 
 class Refusals(CaptureCase):

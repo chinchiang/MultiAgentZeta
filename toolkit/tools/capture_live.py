@@ -13,6 +13,11 @@ replaced by `<removed: N characters>`:
   - in a review, the answer and the reasoning: text, thinking, refusal.
 A probe keeps its answer: it answers the fixed probe prompt and holds nothing of the project, and probe() reads
 it. Everything else, the usage included, is as the provider gave it.
+
+RAW_DIR gets each body as given, written first, and both directories get exchanges.json (status, seconds, bytes,
+whether the body is JSON). A body that is not JSON (a gateway's HTML page) is kept raw only: it has no fixture.
+FIXTURE_DIR also gets a README saying what was kept and removed. Exit 0 when the review ran, whatever the provider
+answered; 2 when the tool refused before sending anything.
 """
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -31,8 +36,8 @@ if str(REPO) not in sys.path:
 
 from toolkit import adapters, budget, model_registry, model_review, secrets_scan, transport  # noqa: E402
 
-ALWAYS_REMOVED = frozenset({'thoughtSignature', 'signature', 'encrypted_content', 'id', 'responseId'})
-REVIEW_REMOVED = frozenset({'text', 'thinking', 'refusal'})
+ALWAYS_REMOVED = ('thoughtSignature', 'signature', 'encrypted_content', 'id', 'responseId')
+REVIEW_REMOVED = ('text', 'thinking', 'refusal')
 
 
 def _redacted(node, keys):
@@ -112,13 +117,18 @@ def main(argv=None):
     args.raw_dir.mkdir(parents=True, exist_ok=True)
     listed = []
     for n, x in enumerate(exchanges, 1):
-        keys = ALWAYS_REMOVED | (REVIEW_REMOVED if x['kind'] == 'review' else frozenset())
-        body = _redacted(json.loads(x['raw']), keys)
-        name = f'{x["kind"]}-{args.date}.json'
-        (args.fixture_dir / name).write_text(json.dumps(body, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
-        (args.raw_dir / f'exchange-{n}-{x["kind"]}.json').write_bytes(x['raw'])
+        (args.raw_dir / f'exchange-{n}-{x["kind"]}.json').write_bytes(x['raw'])  # first: it is what was paid for
+        try:
+            body = json.loads(x['raw'])
+        except (ValueError, RecursionError):  # a gateway's HTML page, say: kept raw, and no fixture
+            body = name = None
+        if body is not None:
+            keys = ALWAYS_REMOVED + (REVIEW_REMOVED if x['kind'] == 'review' else ())
+            name = f'{x["kind"]}-{args.date}.json'
+            (args.fixture_dir / name).write_text(json.dumps(_redacted(body, keys), indent=2, ensure_ascii=False) + '\n',
+                                                 encoding='utf-8')
         listed.append({'n': n, 'kind': x['kind'], 'status': x['status'], 'seconds': x['seconds'],
-                       'bytes': len(x['raw']), 'fixture': name})
+                       'bytes': len(x['raw']), 'json': body is not None, 'fixture': name})
     for directory in (args.fixture_dir, args.raw_dir):
         (directory / 'exchanges.json').write_text(json.dumps(listed, indent=2) + '\n', encoding='utf-8')
     (args.fixture_dir / 'README.md').write_text(_readme(args, entry, listed), encoding='utf-8')
@@ -128,13 +138,14 @@ def main(argv=None):
 
 
 def _names(keys):
-    order = ('thoughtSignature', 'signature', 'encrypted_content', 'id', 'responseId', 'text', 'thinking', 'refusal')
-    return ', '.join(f'`{k}`' for k in order if k in keys)
+    return ', '.join(f'`{k}`' for k in keys)
 
 
 def _readme(args, entry, listed):
-    rows = '\n'.join(f'| {x["n"]} | {x["kind"]} | {x["status"]} | {x["seconds"]} | {x["bytes"]} | `{x["fixture"]}` |'
-                     for x in listed)
+    rows = '\n'.join(
+        f'| {x["n"]} | {x["kind"]} | {x["status"]} | {x["seconds"]} | {x["bytes"]} | '
+        + (f'`{x["fixture"]}`' if x['fixture'] else 'none: the body is not JSON') + ' |'
+        for x in listed)
     return f"""# {entry['id']} ({entry['model_id']}), {args.date}
 
 The responses of one live review of public.documents, written by `toolkit/tools/capture_live.py`.

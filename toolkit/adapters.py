@@ -558,11 +558,12 @@ class ClaudeAdapter(_RestAdapter):
 # A provider added here also changes (0e01cbc added OpenAI, 31de8c4 Claude; 220377c added what 31de8c4 missed):
 #   - toolkit/model-registry.json: its entry, adapter_version equal to the adapter's adapter_id, pricing.source;
 #   - GLOSSARY.md, 適配器: how many adapters there are, and their providers;
-#   - README.md: the --model sentence under 已實作的工作階段, and the --model step under 執行一次掃描 (provider,
-#     credential variable, endpoint host for network_allowlist);
+#   - README.md: the --model sentence in the 已實作的工作階段 item, and the --model step under 執行一次掃描
+#     (provider, credential variable, endpoint host for network_allowlist);
 #   - docs/toolkit/design-notes.md: the provider's row of §4.1 (checked facts and integration status), the known
 #     limits of chapter 6 (probe reading unverified, usage left uncertain), and new [R] references in chapter 7;
-#   - toolkit/tests/test_<provider>_adapter.py: TheRequest, TheResponse, TheCapabilityProbe, the command line and
-#     LiveProvider, as test_openai_adapter.py and test_claude_adapter.py have them (TK-MOD-009);
+#   - a test file of its own, as test_openai_adapter.py and test_claude_adapter.py are (Gemini's tests are in
+#     test_real_adapter.py): the request, the response, the capability probe, the command line, LiveProvider
+#     (TK-MOD-009);
 #   - its first live run: toolkit/tools/capture_live.py keeps the responses as fixtures (CODING_STANDARDS.md rule 22).
 PROVIDERS = {'google-gemini': GeminiAdapter, 'openai': OpenAIAdapter, 'anthropic': ClaudeAdapter}
