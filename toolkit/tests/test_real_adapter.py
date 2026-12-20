@@ -489,17 +489,22 @@ class AnErrorBodyIsReadWithinTheLimit(unittest.TestCase):
 
 
 # Gemini's responses as the provider gave them, 2026-12-20 (gemini-3-flash-preview): the probe and one review of
-# public.documents. The answer's text, the thoughtSignature and the responseId are replaced by markers; the rest,
-# the usage included, is as given. Both were HTTP 200; the probe took 2.4 s, the review 28.4 s.
+# public.documents. The review's answer, each thoughtSignature and the responseId are replaced by markers; the
+# probe's answer {"ok":true} answers the fixed probe prompt, holds nothing of the project and is kept as given, for
+# probe() reads it. The rest, the usage included, is as given. Both were HTTP 200; the probe took 2.4 s, the review
+# 28.4 s (the capture's printed output: the files hold the bodies only).
 GEMINI_FIXTURES = Path(__file__).with_name('fixtures') / 'gemini'
 
 
 class RealGeminiOutput(unittest.TestCase):
+    def raw(self, name):
+        return (GEMINI_FIXTURES / name).read_bytes()
+
     def fixture(self, name):
-        return json.loads((GEMINI_FIXTURES / name).read_text(encoding='utf-8'))
+        return json.loads(self.raw(name))
 
     def test_the_real_probe_says_yes_to_all_three_and_its_usage_counts_the_thinking(self):
-        opener = Replies(io.BytesIO((GEMINI_FIXTURES / 'probe-20261220.json').read_bytes()))
+        opener = Replies(io.BytesIO(self.raw('probe-20261220.json')))
         result = adapters.GeminiAdapter(api_key='k', opener=opener).probe()
         # 11 prompt tokens, none cached, 5 of answer and 263 of thinking (usageMetadata as given)
         self.assertEqual(result, {'account_available': True, 'model_exists': True, 'structured_output': True,

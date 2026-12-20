@@ -1,6 +1,6 @@
 # 多代理 AI 輔助程式開發測試工具包：審查處置紀錄
 
-> **版本**：v1.4.188（四份文件共用版本號）
+> **版本**：v1.4.189（四份文件共用版本號）
 > **修訂日期**：2026-12-20（臺灣時間）
 > **文件狀態**：架構設計草案，非已實作或已驗證的聲明。
 > **文件組合**：規格 [`spec.md`](spec.md)、設計說明 [`design-notes.md`](design-notes.md)、審查處置紀錄 [`review-log.md`](review-log.md)、《v0.1 最小範圍》 [`v0.1-scope.md`](v0.1-scope.md)
@@ -253,6 +253,7 @@
 | v1.4.186 | 2026-12-20 | design-notes.md、GLOSSARY.md、README：新增 Claude Messages API 適配器（claude-sonnet-5-5，#205）；設計說明第 4.1 節記下 2026-12-20 查證的上下文、輸出上限與價格，以及結構化輸出不接受的 JSON Schema 寫法（適配器送出前拿掉、回傳後以內部格式驗證，TK-MOD-003），新增 [R64]、[R65]；術語表的適配器改為四個；README 補上 --model anthropic-sonnet |
 | v1.4.187 | 2026-12-20 | design-notes.md、README：已知限制補上 Claude 適配器的探測判讀待驗證、快取寫入記為不確定，以及探測的 1,024 輸出 token 可能被思考用完；README 的 --model 補上 Claude（#205 的第十八輪兩軸審查） |
 | v1.4.188 | 2026-12-20 | design-notes.md：第 4.1 節 Google 列記下 2026-12-20 對真實端點執行一次 gemini-3-flash-preview 的回應碼、耗時與用量，回應存於 toolkit/tests/fixtures/gemini/；已知限制改寫為 Gemini 只走過探測三項都成立的路徑，並記下審查的思考與答案用掉輸出上限 8,192 的 87% |
+| v1.4.189 | 2026-12-20 | design-notes.md：第 4.1 節 Google 列的候選補上 gemini-3-flash-preview（登錄項目 gemini-flash 與適配器的預設值）；實測紀錄寫明探測加審查共 0.023 美元是依登錄表費率計算、回應碼與耗時取自當次擷取的輸出，素材中審查的答案已移除、探測的 {"ok":true} 保留原文（14ca075..ee24096 的第十九輪兩軸審查） |
 
 ## 5. 已取消的宣稱
 

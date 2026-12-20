@@ -165,7 +165,7 @@
       "deprecation": {
         "announced": false,
         "sunset_date": null,
-        "note": "Messages API; max_output_tokens is the toolkit's cap per call, as for the other entries, not the model's 128K, and the model's thinking counts against it"
+        "note": "Messages API; max_output_tokens is the toolkit's cap per call, not the model's 128K, and the model's thinking counts against it. 8192 is the cap every entry has carried since f44c25d; no measurement chose it"
       },
       "provider_origin": "us-anthropic",
       "supports_per_call_cap": true,
