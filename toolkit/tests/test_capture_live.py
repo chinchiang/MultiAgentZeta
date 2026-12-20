@@ -113,6 +113,44 @@ class Capture(CaptureCase):
         self.assertEqual([(x['kind'], x['status'], x['json'], x['fixture']) for x in listed], [('probe', 502, False, None)])
         self.assertFalse((self.fixtures / 'probe-20261220.json').exists())
 
+    def test_a_json_null_is_json_and_gets_its_fixture(self):
+        def null(req, timeout):
+            self.sent.append(json.loads(req.data))
+            return Response(None)
+        self.exchange = null
+        code, _, err = self.capture()
+        self.assertEqual(code, 0, err)
+        listed = self.read('exchanges.json')
+        self.assertEqual([(x['kind'], x['json'], x['fixture']) for x in listed], [('probe', True, 'probe-20261220.json')])
+        self.assertIsNone(self.read('probe-20261220.json'))
+
+    def test_a_review_answered_with_json_null_gets_its_own_fixture(self):
+        def null_review(req, timeout):
+            self.sent.append(json.loads(req.data))
+            return Response(PROBE if json.loads(req.data) == adapters.GeminiAdapter().probe_payload() else None)
+        self.exchange = null_review
+        code, _, err = self.capture()
+        self.assertEqual(code, 0, err)
+        listed = self.read('exchanges.json')
+        self.assertEqual([(x['kind'], x['json'], x['fixture']) for x in listed],
+                         [('probe', True, 'probe-20261220.json'), ('review', True, 'review-20261220.json')])
+        self.assertIsNone(self.read('review-20261220.json'))
+
+    def test_a_review_answered_with_a_gateways_html_is_kept_raw_with_no_fixture(self):
+        def gateway_review(req, timeout):
+            self.sent.append(json.loads(req.data))
+            if json.loads(req.data) == adapters.GeminiAdapter().probe_payload():
+                return Response(PROBE)
+            raise urllib.error.HTTPError('u', 502, 'Bad Gateway', {}, io.BytesIO(b'<html>502 Bad Gateway</html>'))
+        self.exchange = gateway_review
+        code, _, err = self.capture()
+        self.assertEqual(code, 0, err)
+        listed = self.read('exchanges.json')
+        self.assertEqual([(x['kind'], x['status'], x['json'], x['fixture']) for x in listed],
+                         [('probe', 200, True, 'probe-20261220.json'), ('review', 502, False, None)])
+        self.assertEqual((self.raw / 'exchange-2-review.json').read_bytes(), b'<html>502 Bad Gateway</html>')
+        self.assertFalse((self.fixtures / 'review-20261220.json').exists())
+
     def test_a_readme_beside_the_fixtures_says_what_was_kept_and_what_was_removed(self):
         _, out, _ = self.capture()
         readme = (self.fixtures / 'README.md').read_text(encoding='utf-8')

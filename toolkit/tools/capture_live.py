@@ -118,17 +118,18 @@ def main(argv=None):
     listed = []
     for n, x in enumerate(exchanges, 1):
         (args.raw_dir / f'exchange-{n}-{x["kind"]}.json').write_bytes(x['raw'])  # first: it is what was paid for
+        name = None
         try:
-            body = json.loads(x['raw'])
+            body, is_json = json.loads(x['raw']), True  # null is JSON too
         except (ValueError, RecursionError):  # a gateway's HTML page, say: kept raw, and no fixture
-            body = name = None
-        if body is not None:
+            is_json = False
+        if is_json:
             keys = ALWAYS_REMOVED + (REVIEW_REMOVED if x['kind'] == 'review' else ())
             name = f'{x["kind"]}-{args.date}.json'
             (args.fixture_dir / name).write_text(json.dumps(_redacted(body, keys), indent=2, ensure_ascii=False) + '\n',
                                                  encoding='utf-8')
         listed.append({'n': n, 'kind': x['kind'], 'status': x['status'], 'seconds': x['seconds'],
-                       'bytes': len(x['raw']), 'json': body is not None, 'fixture': name})
+                       'bytes': len(x['raw']), 'json': is_json, 'fixture': name})
     for directory in (args.fixture_dir, args.raw_dir):
         (directory / 'exchanges.json').write_text(json.dumps(listed, indent=2) + '\n', encoding='utf-8')
     (args.fixture_dir / 'README.md').write_text(_readme(args, entry, listed), encoding='utf-8')
