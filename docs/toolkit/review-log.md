@@ -1,6 +1,6 @@
 # 多代理 AI 輔助程式開發測試工具包：審查處置紀錄
 
-> **版本**：v1.4.183（四份文件共用版本號）
+> **版本**：v1.4.184（四份文件共用版本號）
 > **修訂日期**：2026-12-20（臺灣時間）
 > **文件狀態**：架構設計草案，非已實作或已驗證的聲明。
 > **文件組合**：規格 [`spec.md`](spec.md)、設計說明 [`design-notes.md`](design-notes.md)、審查處置紀錄 [`review-log.md`](review-log.md)、《v0.1 最小範圍》 [`v0.1-scope.md`](v0.1-scope.md)
@@ -248,6 +248,7 @@
 | v1.4.181 | 2026-12-20 | .claude/agents/reviewer.md：toolkit/tools/ 的開發工具，行為缺陷只有會改變工具的結束碼、或輸入在真實輸出看過時才算硬性違反、要修；其他行為缺陷算判斷題，由主工作階段記進 scratch/review-known.md 的刻意保留，不修；違反 CODING_STANDARDS.md 的規則仍算硬性違反（d51bfde..1ff82fd 的回顧第 5 項） |
 | v1.4.182 | 2026-12-20 | .claude/agents/reviewer.md：第 22 條的審查方式補上 toolkit/tests/fixtures/ 有該來源的真實輸出時指出讀它的測試，適用範圍對齊 CODING_STANDARDS.md 第六部分（toolkit/ 中讀其他程式輸出的程式，含其他格式不由工具包決定的文字）。v1.4.181 取代 v1.4.179 的「toolkit/tools/ 的開發工具裡沒看過的輸入一律算判斷題」：適用對象改為行為缺陷，沒看過的輸入只要會改變結束碼仍算硬性違反，違反 CODING_STANDARDS.md 的規則仍算硬性違反（e206ec6..3e96713 的第十五輪兩軸審查） |
 | v1.4.183 | 2026-12-20 | .claude/agents/reviewer.md：Standards 那一行不再重抄 CODING_STANDARDS.md 各部分的適用範圍、結論寫法與第 15、16、19、22 條的審查方式，改為指向它的檔頭與各條的「審查時」，只保留第 19 條用 git show <base>:<path> 比對；理由：b9e59c2 抄寫第 22 條時漏了素材那半句、範圍也較窄，到 23aebb9 才補齊（b9e59c2..23aebb9 的回顧第 1 項） |
+| v1.4.184 | 2026-12-20 | CODING_STANDARDS.md：檔頭的適用範圍照各部分開頭寫齊，第四部分補上第 7、8 條也適用 rust/，第五部分補上它們執行的檢查工具（README「版本規則」列出）；14ca075 起 reviewer.md 以檔頭決定適用範圍，檔頭比本文窄時審查者會漏判（23aebb9..14ca075 的第十七輪兩軸審查） |
 
 ## 5. 已取消的宣稱
 

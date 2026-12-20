@@ -5,8 +5,8 @@
 - **文件**（第一部分）：`docs/toolkit/` 的四份文件、`GLOSSARY.md` 與 `docs/adr/`。
 - **程式**（第二部分）：`toolkit/` 與 `docs/toolkit/tools/`。
 - **程式與規格**（第三部分）：diff 改動工具包程式（`toolkit/`，`toolkit/tools/` 除外）時，對照 `docs/toolkit/spec.md`。
-- **Rust 元件**（第四部分）：`rust/`。
-- **CI 與提交前檢查**（第五部分）：`.github/workflows/` 與 `.githooks/`。
+- **Rust 元件**（第四部分）：`rust/`；第 7、8 條也適用 `rust/`。
+- **CI 與提交前檢查**（第五部分）：`.github/workflows/`、`.githooks/` 與它們執行的檢查工具（`docs/toolkit/README.md`「版本規則」列出）。
 - **讀外部輸出的程式**（第六部分）：`toolkit/` 中讀取其他程式輸出的程式，`toolkit/tools/` 的開發工具也算。
 
 # 第一部分：文件
