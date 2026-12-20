@@ -1,0 +1,32 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "parts": [
+          {
+            "text": "<answer removed: 2893 characters>",
+            "thoughtSignature": "<removed: 27928 characters>"
+          }
+        ],
+        "role": "model"
+      },
+      "finishReason": "STOP",
+      "index": 0
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 1362,
+    "candidatesTokenCount": 817,
+    "totalTokenCount": 8526,
+    "promptTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 1362
+      }
+    ],
+    "thoughtsTokenCount": 6347,
+    "serviceTier": "standard"
+  },
+  "modelVersion": "gemini-3-flash-preview",
+  "responseId": "<removed>"
+}

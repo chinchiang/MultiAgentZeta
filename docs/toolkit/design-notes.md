@@ -1,6 +1,6 @@
 # 多代理 AI 輔助程式開發測試工具包：設計說明
 
-> **版本**：v1.4.187（四份文件共用版本號，各版變更見審查處置紀錄）\
+> **版本**：v1.4.188（四份文件共用版本號，各版變更見審查處置紀錄）\
 > **修訂日期**：2026-12-20（臺灣時間）\
 > **文件狀態**：架構設計草案，非已實作或已驗證的聲明。  
 > **文件組合**：規格 [`spec.md`](spec.md)、設計說明 [`design-notes.md`](design-notes.md)（本文件）、審查處置紀錄 [`review-log.md`](review-log.md)、《v0.1 最小範圍》 [`v0.1-scope.md`](v0.1-scope.md)  
@@ -394,7 +394,7 @@ BaxBench、SUSVIBES 與 LSCB 原本主要評估程式碼生成的功能與安全
 | :--- | :--- | :--- | :--- |
 | Anthropic | `claude-sonnet-5-5`、`claude-opus-5-5` | 官方模型文件列有名稱；原生 Messages API 使用 `output_config.format`，SDK 可使用 `messages.parse()` [R24][R25]。這兩個模型不接受強制工具呼叫（`tool_choice` 為 `any` 或 `tool` 時回傳 400），適配層不得以強制工具呼叫取得 JSON [R39]。2026-12-20 查閱：`claude-sonnet-5-5` 上下文 1M token、輸出上限 128K token，每百萬 token 輸入 2 美元、快取讀取 0.10 美元、輸出 10 美元，整個 1M 都是標準費率，沒有長上下文加價；只有指定 `inference_geo: "us"` 時乘 1.1 倍 [R24][R64]。結構化輸出不接受數值與字串限制、`minItems` 0 或 1 以外的陣列限制，物件的 `additionalProperties` 須為 `false` [R65]；適配器送出內部輸出格式時拿掉這些限制與 `if`/`then`，回傳後仍以完整的內部格式驗證（`TK-MOD-003`）。不開伺服器端 `fallbacks`：一次審查只由登錄的模型回答，拒答記為工作者結果（`TK-MOD-006`） | `claude-sonnet-5-5` 的適配器已實作（#205），未對真實端點執行 |
 | NVIDIA | `nvidia/nemotron-3-super-120b-a12b` | 官方描述為 Mamba-2 與專家混合層交錯、搭配少量 Attention 層的混合模型 [R26]。2026-10-31 查詢 NIM `/v1/models` 仍列有此模型，官方頁面沒有淘汰公告或日期 [R44]；免費託管端點屬試用服務，條款保留隨時停止服務的權利 [R43]。託管 API 參考文件未列出結構化輸出參數（如 `response_format`、`guided_json`），待以金鑰實測 | 需先確認可用部署與端點；結構化輸出待實測 |
-| Google | `gemini-4-argon`；`gemini-2.5-pro` 僅限既有帳號 | 依選定模型及 SDK 版本確認上下文與結構化輸出能力；Argon 有官方模型文件 [R27]。官方模型頁註明 Gemini 2.5 系列未棄用，但僅開放給先前使用過的帳號 [R38]；棄用頁列 2.5 Pro、Flash 均未公布關閉日期 [R45]。Vertex AI 上的 `gemini-2.5-pro`、`gemini-2.5-flash` 退役日期為 2026-10-20 [R46]。新原型不以 Gemini 2.5 為預設候選 | 待實測 |
+| Google | `gemini-4-argon`；`gemini-2.5-pro` 僅限既有帳號 | 依選定模型及 SDK 版本確認上下文與結構化輸出能力；Argon 有官方模型文件 [R27]。官方模型頁註明 Gemini 2.5 系列未棄用，但僅開放給先前使用過的帳號 [R38]；棄用頁列 2.5 Pro、Flash 均未公布關閉日期 [R45]。Vertex AI 上的 `gemini-2.5-pro`、`gemini-2.5-flash` 退役日期為 2026-10-20 [R46]。新原型不以 Gemini 2.5 為預設候選 | 2026-12-20 對真實端點執行一次（`gemini-3-flash-preview`）：探測與審查都是 HTTP 200，`finishReason` 為 `STOP`，`serviceTier` 為 `standard`；探測 2.4 秒，輸入 11、答案 5、思考 263 token；審查 `public.documents` 一個切片 28.4 秒，輸入 1,362、答案 817、思考 6,347 token，共 0.023 美元。回應沒有 `thought` 部分，答案是帶 `thoughtSignature` 的文字部分。回應存於 `toolkit/tests/fixtures/gemini/`（答案內容已移除） |
 | OpenAI | `gpt-6.1-sol` | 官方模型文件列有名稱；優先採 Responses API；其他端點是否適用應另行確認 [R28]。2026-12-17 查閱模型頁：上下文 1,050,000 token、輸出上限 128,000 token，每百萬 token 輸入 2 美元、快取輸入 0.10 美元、輸出 10 美元，超過 272K 輸入 token 的請求整筆加價 [R62]。適配器以 `text.format` 的 `json_schema` 取得結構化輸出，因內部輸出格式用到 strict 模式不支援的關鍵字與選填欄位，以 `strict: false` 送出，回傳後仍以內部格式驗證（`TK-MOD-003`）；送出 `store: false`，回應不留存供日後取回 [R63]。登錄的輸入容量訂為 272,000，不進入加價區間 | 適配器已實作，未對真實端點執行 |
 
 模型調整理由：
@@ -490,7 +490,7 @@ v0.1 分成兩個階段，是因為必做條文中約四成只有在呼叫模型
 - 模糊測試、模型輸出與競爭條件具有非確定性；測試可重放不等於結果必然逐次相同。
 - 自動推導授權與業務需求能力有限；缺少獨立需求時，不能可靠裁定所有業務邏輯。
 - 僅有安全測試結果不等於完成 ASVS 全部要求或其他法規、標準認證。
-- Gemini、OpenAI 與 Claude 適配器的能力探測對供應商回應碼的判讀（憑證被拒、找不到模型、請求被拒）依供應商文件寫成，待驗證：尚未對真實端點執行，需要控制區的測試憑證。OpenAI 與 Claude 回報快取寫入 token 的回應，因登錄表沒有快取寫入的費率，用量列為不確定。Claude 的探測輸出上限是 1,024 token，`claude-sonnet-5-5` 會先思考再回答，思考若用完上限，探測停在 `max_tokens`、判定不了，該模型就不會被派送；第一次對真實端點執行時要記下探測的 `stop_reason` 與 `output_tokens`（#205）。判讀錯誤的方向只會讓執行受阻，不會讓未通過探測的模型被派送。
+- Gemini、OpenAI 與 Claude 適配器的能力探測對供應商回應碼的判讀（憑證被拒、找不到模型、請求被拒）依供應商文件寫成，待驗證：OpenAI 與 Claude 尚未對真實端點執行，需要控制區的測試憑證；Gemini 2026-12-20 只走過三項都成立的路徑（HTTP 200），拒絕的回應碼仍未見過。Gemini 那次審查的思考與答案共 7,164 token，是登錄的輸出上限 8,192 的 87%；答案再長一些就會停在 `MAX_TOKENS`、記為截斷。OpenAI 與 Claude 回報快取寫入 token 的回應，因登錄表沒有快取寫入的費率，用量列為不確定。Claude 的探測輸出上限是 1,024 token，`claude-sonnet-5-5` 會先思考再回答，思考若用完上限，探測停在 `max_tokens`、判定不了，該模型就不會被派送；第一次對真實端點執行時要記下探測的 `stop_reason` 與 `output_tokens`（#205）。判讀錯誤的方向只會讓執行受阻，不會讓未通過探測的模型被派送。
 
 判定規則類的限制已轉為規格條文。
 

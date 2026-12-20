@@ -4,6 +4,7 @@ import json
 import os
 import unittest
 import urllib.error
+from pathlib import Path
 from unittest import mock
 
 from toolkit import adapters, budget, model_review, secrets_scan, transport
@@ -485,6 +486,32 @@ class AnErrorBodyIsReadWithinTheLimit(unittest.TestCase):
                 resp.__enter__.return_value.read.return_value = body
                 found = adapters.GeminiAdapter(api_key='fake-key', opener=Replies(resp)).probe()
                 self.assertEqual(found['structured_output'], expected)
+
+
+# Gemini's responses as the provider gave them, 2026-12-20 (gemini-3-flash-preview): the probe and one review of
+# public.documents. The answer's text, the thoughtSignature and the responseId are replaced by markers; the rest,
+# the usage included, is as given. Both were HTTP 200; the probe took 2.4 s, the review 28.4 s.
+GEMINI_FIXTURES = Path(__file__).with_name('fixtures') / 'gemini'
+
+
+class RealGeminiOutput(unittest.TestCase):
+    def fixture(self, name):
+        return json.loads((GEMINI_FIXTURES / name).read_text(encoding='utf-8'))
+
+    def test_the_real_probe_says_yes_to_all_three_and_its_usage_counts_the_thinking(self):
+        opener = Replies(io.BytesIO((GEMINI_FIXTURES / 'probe-20261220.json').read_bytes()))
+        result = adapters.GeminiAdapter(api_key='k', opener=opener).probe()
+        # 11 prompt tokens, none cached, 5 of answer and 263 of thinking (usageMetadata as given)
+        self.assertEqual(result, {'account_available': True, 'model_exists': True, 'structured_output': True,
+                                  'usage': (11, 0, 268)})
+
+    def test_the_real_review_is_the_text_part_beside_its_thought_signature(self):
+        answer = adapters.GeminiAdapter.parse_provider_response(self.fixture('review-20261220.json'))
+        self.assertEqual((answer.outcome, answer.content), ('answered', '<answer removed: 2893 characters>'))
+
+    def test_the_real_review_usage_is_accounted_with_its_thinking(self):
+        # 1362 prompt tokens, none cached, 817 of answer and 6347 of thinking: 7164 of the 8192 the registry allows
+        self.assertEqual(adapters.GeminiAdapter._usage(self.fixture('review-20261220.json')), (1362, 0, 7164))
 
 
 if __name__ == '__main__':
