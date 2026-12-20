@@ -132,17 +132,19 @@
     {
       "id": "anthropic-sonnet",
       "provider": "anthropic",
-      "model_id": "claude-sonnet-4-5",
+      "model_id": "claude-sonnet-5-5",
       "endpoint": "https://api.anthropic.com/v1/messages",
       "allowed_data_classes": ["public_approved_sample", "internal_allow_external"],
-      "processing_region": "us",
+      "processing_region": "global_provider_default",
       "retention_policy": "zero_data_retention_eligible",
-      "context_limit": 200000,
+      "context_limit": 1000000,
       "max_output_tokens": 8192,
       "pricing": {
-        "input_per_1m_usd": 3.0,
-        "output_per_1m_usd": 15.0,
-        "effective_date": "2026-11-01"
+        "input_per_1m_usd": 2.0,
+        "cached_input_per_1m_usd": 0.1,
+        "output_per_1m_usd": 10.0,
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+        "effective_date": "2026-12-20"
       },
       "structured_output": {
         "supported": true,

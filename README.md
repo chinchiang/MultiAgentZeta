@@ -91,7 +91,7 @@ toolkit/tools/run-env-tests.sh --status NAME                       # 查進度�
    ```
 
    完整輸入範例見 [test_scan.py](toolkit/tests/test_scan.py) 的 `manifest()`。
-4. 預設掃描不呼叫模型。控制區若選用 `--model gemini-flash`，須有核准的資料分類與供應商、可用預算及測試憑證（`GEMINI_API_KEY`）；選用 `--model openai-sol`（`gpt-6.1-sol`，Responses API）時，供應商為 `openai`，憑證為 `OPENAI_API_KEY`，端點主機 `api.openai.com` 須在 `network_allowlist` 內。隨附的 Gemini 與 OpenAI 登錄項目都沒有快取的能力驗證，所以執行會先送出一個不含受測內容的最小探測請求，帳號、模型與結構化輸出三項都成立才派送審查任務。加上 `--capability-record 控制區內的檔案` 時，探測成功的結果會存入該檔案（不含憑證），同一模型與同一憑證在 24 小時內的下一次執行不再探測；不加這個參數則每次執行都探測。探測對供應商回應碼的判讀尚未對真實端點驗證。初始化範本的供應商允許清單預設為空，不加入供應商就不會送出任何請求。
+4. 預設掃描不呼叫模型。控制區若選用 `--model gemini-flash`，須有核准的資料分類與供應商、可用預算及測試憑證（`GEMINI_API_KEY`）；選用 `--model openai-sol`（`gpt-6.1-sol`，Responses API）時，供應商為 `openai`，憑證為 `OPENAI_API_KEY`，端點主機 `api.openai.com` 須在 `network_allowlist` 內；選用 `--model anthropic-sonnet`（`claude-sonnet-5-5`，Messages API）時，供應商為 `anthropic`，憑證為 `ANTHROPIC_API_KEY`，端點主機 `api.anthropic.com` 須在 `network_allowlist` 內。隨附的 Gemini、OpenAI 與 Claude 登錄項目都沒有快取的能力驗證，所以執行會先送出一個不含受測內容的最小探測請求，帳號、模型與結構化輸出三項都成立才派送審查任務。加上 `--capability-record 控制區內的檔案` 時，探測成功的結果會存入該檔案（不含憑證），同一模型與同一憑證在 24 小時內的下一次執行不再探測；不加這個參數則每次執行都探測。探測對供應商回應碼的判讀尚未對真實端點驗證。初始化範本的供應商允許清單預設為空，不加入供應商就不會送出任何請求。
 5. 工具啟動的子程序（Supabase CLI、Docker 命令、機密掃描器）只拿到固定清單內的環境變數（`PATH`、`HOME`、語系、Docker 與代理設定等，完整清單見規格〈定義：E1 隔離〉）。你的環境若需要讓它們拿到其他變數，在 `MAZ_CHILD_ENV` 以逗號或空白列出名稱；名稱或值看起來是憑證的仍不會傳。
 6. 有界回饋（原型 v0.2）預設不啟用。在 `ScanManifest` 的 `limits.feedback` 設定四項上限後，範圍內的新觀測可列出候選測試宣告，經人確認後才在之後的執行中測試。跨輪的回合數、累計費用與已見的觀測由控制區的回饋狀態紀錄保存，執行時加上 `--feedback-state 控制區內的檔案`；沒有這個參數或紀錄讀不出來時，這一輪不提出任何宣告。前一輪的狀態不寫進 `ScanManifest`。
 

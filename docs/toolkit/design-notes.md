@@ -1,6 +1,6 @@
 # 多代理 AI 輔助程式開發測試工具包：設計說明
 
-> **版本**：v1.4.185（四份文件共用版本號，各版變更見審查處置紀錄）\
+> **版本**：v1.4.186（四份文件共用版本號，各版變更見審查處置紀錄）\
 > **修訂日期**：2026-12-20（臺灣時間）\
 > **文件狀態**：架構設計草案，非已實作或已驗證的聲明。  
 > **文件組合**：規格 [`spec.md`](spec.md)、設計說明 [`design-notes.md`](design-notes.md)（本文件）、審查處置紀錄 [`review-log.md`](review-log.md)、《v0.1 最小範圍》 [`v0.1-scope.md`](v0.1-scope.md)  
@@ -392,7 +392,7 @@ BaxBench、SUSVIBES 與 LSCB 原本主要評估程式碼生成的功能與安全
 
 | 模型家族 | 本版候選 | 核對與限制 | 整合狀態 |
 | :--- | :--- | :--- | :--- |
-| Anthropic | `claude-sonnet-5-5`、`claude-opus-5-5` | 官方模型文件列有名稱；原生 Messages API 使用 `output_config.format`，SDK 可使用 `messages.parse()` [R24][R25]。這兩個模型不接受強制工具呼叫（`tool_choice` 為 `any` 或 `tool` 時回傳 400），適配層不得以強制工具呼叫取得 JSON [R39] | 待實測 |
+| Anthropic | `claude-sonnet-5-5`、`claude-opus-5-5` | 官方模型文件列有名稱；原生 Messages API 使用 `output_config.format`，SDK 可使用 `messages.parse()` [R24][R25]。這兩個模型不接受強制工具呼叫（`tool_choice` 為 `any` 或 `tool` 時回傳 400），適配層不得以強制工具呼叫取得 JSON [R39]。2026-12-20 查閱：`claude-sonnet-5-5` 上下文 1M token、輸出上限 128K token，每百萬 token 輸入 2 美元、快取讀取 0.10 美元、輸出 10 美元，整個 1M 都是標準費率，沒有長上下文加價；只有指定 `inference_geo: "us"` 時乘 1.1 倍 [R24][R64]。結構化輸出不接受數值與字串限制、`minItems` 0 或 1 以外的陣列限制，物件的 `additionalProperties` 須為 `false` [R65]；適配器送出內部輸出格式時拿掉這些限制與 `if`/`then`，回傳後仍以完整的內部格式驗證（`TK-MOD-003`）。不開伺服器端 `fallbacks`：一次審查只由登錄的模型回答，拒答記為工作者結果（`TK-MOD-006`） | `claude-sonnet-5-5` 的適配器已實作（#205），未對真實端點執行 |
 | NVIDIA | `nvidia/nemotron-3-super-120b-a12b` | 官方描述為 Mamba-2 與專家混合層交錯、搭配少量 Attention 層的混合模型 [R26]。2026-10-31 查詢 NIM `/v1/models` 仍列有此模型，官方頁面沒有淘汰公告或日期 [R44]；免費託管端點屬試用服務，條款保留隨時停止服務的權利 [R43]。託管 API 參考文件未列出結構化輸出參數（如 `response_format`、`guided_json`），待以金鑰實測 | 需先確認可用部署與端點；結構化輸出待實測 |
 | Google | `gemini-4-argon`；`gemini-2.5-pro` 僅限既有帳號 | 依選定模型及 SDK 版本確認上下文與結構化輸出能力；Argon 有官方模型文件 [R27]。官方模型頁註明 Gemini 2.5 系列未棄用，但僅開放給先前使用過的帳號 [R38]；棄用頁列 2.5 Pro、Flash 均未公布關閉日期 [R45]。Vertex AI 上的 `gemini-2.5-pro`、`gemini-2.5-flash` 退役日期為 2026-10-20 [R46]。新原型不以 Gemini 2.5 為預設候選 | 待實測 |
 | OpenAI | `gpt-6.1-sol` | 官方模型文件列有名稱；優先採 Responses API；其他端點是否適用應另行確認 [R28]。2026-12-17 查閱模型頁：上下文 1,050,000 token、輸出上限 128,000 token，每百萬 token 輸入 2 美元、快取輸入 0.10 美元、輸出 10 美元，超過 272K 輸入 token 的請求整筆加價 [R62]。適配器以 `text.format` 的 `json_schema` 取得結構化輸出，因內部輸出格式用到 strict 模式不支援的關鍵字與選填欄位，以 `strict: false` 送出，回傳後仍以內部格式驗證（`TK-MOD-003`）；送出 `store: false`，回應不留存供日後取回 [R63]。登錄的輸入容量訂為 272,000，不進入加價區間 | 適配器已實作，未對真實端點執行 |
@@ -563,3 +563,5 @@ v0.1 分成兩個階段，是因為必做條文中約四成只有在呼叫模型
 - **[R61]** GitHub REST API〈Issue events〉，API 版本 2022-11-28（2026-11-09 查閱）：`GET /repos/{owner}/{repo}/issues/{issue_number}/events`，標籤事件含 `actor.id`、`actor.login`、`label.name`、`created_at`，分頁 `per_page` 最多 100 <https://docs.github.com/en/rest/issues/events?apiVersion=2022-11-28>
 - **[R62]** OpenAI〈GPT-6.1 Sol〉模型頁（2026-12-17 查閱）：上下文、輸出上限、價格與支援端點 <https://developers.openai.com/api/docs/models/gpt-6.1-sol>
 - **[R63]** OpenAI API Reference〈Create a model response〉（2026-12-17 查閱）：`store` 預設為 true，回應保存至少 30 天；`text.format`、`usage` 與 `service_tier` 欄位 <https://developers.openai.com/api/reference/resources/responses/methods/create>
+- **[R64]** Anthropic〈Pricing〉（2026-12-20 查閱）：各模型的輸入、快取寫入、快取讀取與輸出費率，長上下文與 `inference_geo` 的計價 <https://platform.claude.com/docs/en/about-claude/pricing>
+- **[R65]** Anthropic〈Structured outputs schema rules〉（2026-12-20 查閱）：支援與不支援的 JSON Schema 寫法、複雜度上限 <https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules>

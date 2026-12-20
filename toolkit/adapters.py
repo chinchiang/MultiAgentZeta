@@ -13,7 +13,7 @@ An Answer is either the final content of the response, as text, or the reason th
 the final content out of the provider's response by the type of the response; what the text means is checked
 afterwards against the toolkit's own format, which no adapter relaxes (TK-MOD-003).
 
-Replay supplies recorded responses for tests. GeminiAdapter and OpenAIAdapter each send a bounded
+Replay supplies recorded responses for tests. GeminiAdapter, OpenAIAdapter and ClaudeAdapter each send a bounded
 structured-output request.
 """
 from dataclasses import dataclass, replace
@@ -436,5 +436,122 @@ class OpenAIAdapter(_RestAdapter):
         return prompt, cached, output  # output_tokens includes the reasoning tokens
 
 
+class ClaudeAdapter(_RestAdapter):
+    """Real provider adapter for the Claude Messages API (#205; TK-MOD-003, TK-MOD-008; design notes §4.1).
+
+    Structured output is `output_config.format` of type `json_schema`, without tools or forced tool calling
+    (TK-MOD-008). No sampling parameters and no `thinking` are sent: the model thinks adaptively by default, and
+    thinking blocks are no part of the answer (TK-MOD-004).
+    """
+    adapter_id = 'anthropic-messages-v1'
+    family = 'claude'
+    KEY_ENV = 'ANTHROPIC_API_KEY'
+
+    def __init__(self, model_id='claude-sonnet-5-5', *, api_key=None, endpoint=None, timeout=60.0, opener=None):
+        super().__init__(model_id, api_key=api_key, timeout=timeout, opener=opener,
+                         endpoint=endpoint or 'https://api.anthropic.com/v1/messages')
+
+    # Structured outputs schema rules (checked 2026-12-20): numerical and string constraints, array constraints but
+    # a minItems of 0 or 1, return a 400. if/then and the $schema/$id identifiers are not listed as supported and are
+    # left out too. Leaving a constraint out only widens what the provider is guided to; the answer is then checked
+    # against the whole internal format, which no adapter relaxes (TK-MOD-003).
+    _REFUSED_KEYWORDS = frozenset({'minLength', 'maxLength', 'minimum', 'maximum', 'exclusiveMinimum',
+                                   'exclusiveMaximum', 'multipleOf', 'maxItems', 'uniqueItems', 'if', 'then', 'else',
+                                   '$schema', '$id'})
+
+    @classmethod
+    def _supported(cls, schema):
+        """The schema without the keywords the provider refuses. The keys of `properties` are names, not keywords."""
+        if isinstance(schema, list):
+            return [cls._supported(s) for s in schema]
+        if not isinstance(schema, dict):
+            return schema
+        kept = {}
+        for key, value in schema.items():
+            if key in cls._REFUSED_KEYWORDS or (key == 'minItems' and value not in (0, 1)):
+                continue
+            if key == 'properties' and isinstance(value, dict):
+                kept[key] = {name: cls._supported(prop) for name, prop in value.items()}
+            elif key in ('enum', 'const', 'default', 'required'):
+                kept[key] = value
+            else:
+                kept[key] = cls._supported(value)
+        return kept
+
+    def _payload(self, text, max_tokens, schema):
+        return {
+            'model': self.model_id,
+            'max_tokens': max_tokens,
+            'messages': [{'role': 'user', 'content': text}],
+            'output_config': {'format': {'type': 'json_schema', 'schema': self._supported(schema)}},
+        }
+
+    def _headers(self):
+        return {'Content-Type': 'application/json', 'x-api-key': self._api_key, 'anthropic-version': '2026-10-21'}
+
+    def _build_payload(self, request):
+        return self._payload(_prompt_text(request), request['max_output_tokens'], request['output_format'])
+
+    def probe_payload(self):
+        """TK-MOD-011: nothing of the project under test; the model is part of the payload. The output bound
+        leaves room for the model's thinking before it answers."""
+        return self._payload(_PROBE_PROMPT, self.PROBE_MAX_OUTPUT, _PROBE_SCHEMA)
+
+    @staticmethod
+    def _probe_refusal(code, said):
+        """Which of the three checks a refused probe settles as False, or None when it settles none. A 429 is
+        also a monthly spend limit, so it settles none."""
+        if code in (401, 403):
+            return 'account_available'
+        if code == 404:  # not_found_error: the model is not found or not available to the organization
+            return 'model_exists'
+        if code == 400:  # the request itself was refused: the structured-output parameters
+            return 'structured_output'
+        return None
+
+    @staticmethod
+    def parse_provider_response(body):
+        """Translate a Messages API JSON response into an Answer (TK-MOD-004, TK-MOD-006): the text of the `text`
+        blocks; thinking blocks are left out. stop_reason says how it ended: a request with no tools, server tools
+        or stop sequences ends in end_turn (an answer), refusal or max_tokens (cut off, whatever text there is);
+        any other stop reason is not the documented shape of its response."""
+        if not isinstance(body, dict):
+            return Answer('format_error', detail='provider body is not a JSON object')
+        content = body.get('content')
+        if not isinstance(content, list) or not all(isinstance(b, dict) and isinstance(b.get('type'), str)
+                                                    for b in content):
+            return Answer('format_error', detail='provider content is not of the documented shape')
+        if not all(isinstance(b.get('text'), str) for b in content if b['type'] == 'text'):
+            return Answer('format_error', detail='provider text block is not a string')
+        stop = body.get('stop_reason')
+        if stop == 'refusal':
+            details = body.get('stop_details')
+            category = details.get('category') if isinstance(details, dict) else None
+            return Answer('refusal', detail=f'the model declined to answer (category {category!r})')
+        if stop == 'max_tokens':
+            return Answer('truncated', detail='the response stopped at max_tokens')
+        if stop != 'end_turn':
+            return Answer('format_error', detail=f'provider stop_reason is {stop!r}, not end_turn')
+        text = ''.join(b['text'] for b in content if b['type'] == 'text')
+        if not text.strip():
+            return Answer('empty', detail='provider response contained no text')
+        return Answer('answered', text)
+
+    @staticmethod
+    def _usage(body):
+        """TK-BUD-001: account only for complete, consistent standard-tier usage. input_tokens leaves out the
+        tokens read from or written to the cache, so the total input is the sum of the three. Cache writes have a
+        rate of their own that the registry does not hold (and no request here asks for one), so a response with
+        any is left uncertain. output_tokens includes the thinking."""
+        usage = body.get('usage') if isinstance(body, dict) else None
+        if not isinstance(usage, dict) or usage.get('service_tier', 'standard') != 'standard':
+            return None
+        prompt, output = usage.get('input_tokens'), usage.get('output_tokens')
+        read, written = usage.get('cache_read_input_tokens', 0), usage.get('cache_creation_input_tokens', 0)
+        if not all(type(n) is int and n >= 0 for n in (prompt, output, read, written)) or written:
+            return None
+        return prompt + read, read, output
+
+
 # The real adapters by the provider of a registry entry: what `--model` can dispatch to.
-PROVIDERS = {'google-gemini': GeminiAdapter, 'openai': OpenAIAdapter}
+PROVIDERS = {'google-gemini': GeminiAdapter, 'openai': OpenAIAdapter, 'anthropic': ClaudeAdapter}
