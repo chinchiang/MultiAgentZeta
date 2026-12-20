@@ -1,6 +1,6 @@
 # 多代理 AI 輔助程式開發測試工具包：審查處置紀錄
 
-> **版本**：v1.4.186（四份文件共用版本號）
+> **版本**：v1.4.187（四份文件共用版本號）
 > **修訂日期**：2026-12-20（臺灣時間）
 > **文件狀態**：架構設計草案，非已實作或已驗證的聲明。
 > **文件組合**：規格 [`spec.md`](spec.md)、設計說明 [`design-notes.md`](design-notes.md)、審查處置紀錄 [`review-log.md`](review-log.md)、《v0.1 最小範圍》 [`v0.1-scope.md`](v0.1-scope.md)
@@ -251,6 +251,7 @@
 | v1.4.184 | 2026-12-20 | CODING_STANDARDS.md：檔頭的適用範圍照各部分開頭寫齊，第四部分補上第 7、8 條也適用 rust/，第五部分補上它們執行的檢查工具（README「版本規則」列出）；14ca075 起 reviewer.md 以檔頭決定適用範圍，檔頭比本文窄時審查者會漏判（23aebb9..14ca075 的第十七輪兩軸審查） |
 | v1.4.185 | 2026-12-20 | docs/agents/issue-tracker.md：#1 已達 GitHub 子 issue 上限 100 張（連結時回 HTTP 422），掛在 #1 底下的新票只在內文的 ## Parent 寫 #1，不掛子 issue（#205 建立時發現；#178、#182、#186 已是這樣） |
 | v1.4.186 | 2026-12-20 | design-notes.md、GLOSSARY.md、README：新增 Claude Messages API 適配器（claude-sonnet-5-5，#205）；設計說明第 4.1 節記下 2026-12-20 查證的上下文、輸出上限與價格，以及結構化輸出不接受的 JSON Schema 寫法（適配器送出前拿掉、回傳後以內部格式驗證，TK-MOD-003），新增 [R64]、[R65]；術語表的適配器改為四個；README 補上 --model anthropic-sonnet |
+| v1.4.187 | 2026-12-20 | design-notes.md、README：已知限制補上 Claude 適配器的探測判讀待驗證、快取寫入記為不確定，以及探測的 1,024 輸出 token 可能被思考用完；README 的 --model 補上 Claude（#205 的第十八輪兩軸審查） |
 
 ## 5. 已取消的宣稱
 

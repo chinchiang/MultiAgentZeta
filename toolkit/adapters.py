@@ -487,6 +487,7 @@ class ClaudeAdapter(_RestAdapter):
         }
 
     def _headers(self):
+        # the API version of the examples in the structured outputs documentation (design notes [R25])
         return {'Content-Type': 'application/json', 'x-api-key': self._api_key, 'anthropic-version': '2026-10-21'}
 
     def _build_payload(self, request):

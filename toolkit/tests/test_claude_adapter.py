@@ -12,7 +12,7 @@ from unittest import mock
 
 from toolkit import adapters, budget, model_registry, model_review, report, scan_cli, secrets_scan
 from toolkit.tests import scripted
-from toolkit.tests.test_model_review_path import REQUIREMENTS, files, output, sample_inventory
+from toolkit.tests.test_model_review_path import CANDIDATE, REQUIREMENTS, files, output, sample_inventory
 from toolkit.tests.test_real_adapter import Replies
 from toolkit.tests.test_scripted_run import passing_read
 
@@ -91,8 +91,7 @@ class TheRequest(unittest.TestCase):
         self.assertIn('ANTHROPIC_API_KEY', answer.detail)
 
     def test_the_internal_format_sent_has_no_keyword_the_provider_refuses(self):
-        refused = {'minLength', 'maxLength', 'minimum', 'maximum', 'maxItems', 'uniqueItems', 'if', 'then',
-                   '$schema', '$id'}
+        refused = adapters.ClaudeAdapter._REFUSED_KEYWORDS
         found = []
 
         def walk(node):
@@ -294,6 +293,32 @@ class TheRegistryAndTheCommandLine(unittest.TestCase):
                          ['items']['items'])
         self.assertTrue(rec['tasks'])
         self.assertTrue(all(t['outcome'] == 'format_error' for t in rec['tasks']), [t['outcome'] for t in rec['tasks']])
+
+    def reviewed(self, answer):
+        """The review of public.documents by a Claude adapter that is probed first, then gives this answer."""
+        inv = sample_inventory()
+        inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
+        opener = Replies(reply(body('{"ok": true}')), reply(body(json.dumps(answer))))
+        return model_review.review(inv, files(), REQUIREMENTS, adapters.ClaudeAdapter(api_key='k', opener=opener),
+                                   scanner=secrets_scan.Scanner('test-salt-0123456789'),
+                                   data_context='public_approved_sample', allowlist={'providers': ['anthropic']},
+                                   ledger=budget.CostLedger(1))
+
+    def test_an_answer_without_the_optional_fields_is_an_answer(self):
+        """TK-MOD-009 選填欄位: no reason for a checked item; no cwe_id, path, confidence or symbol in a candidate."""
+        candidate = {**CANDIDATE, 'location': {k: v for k, v in CANDIDATE['location'].items() if k != 'symbol'}}
+        self.assertFalse({'cwe_id', 'path', 'confidence'} & set(candidate))
+        rec = self.reviewed(output([candidate]))
+        task = rec['tasks'][0]
+        self.assertEqual((task['outcome'], task['coverage']), ('answered', 'full'), task['detail'])
+        self.assertEqual([(c['checklist_item'], c['decision']) for c in rec['candidates']],
+                         [('CL-AUTHZ-OBJ-001', 'accepted')])
+
+    def test_the_probe_is_reserved_for_before_it_is_sent(self):
+        """TK-MOD-011, TK-BUD-001: the probe's cost is reserved like a review's."""
+        check = self.reviewed(output())['governance']['registry_check']
+        self.assertEqual((check['verification'], check['probed']), ('missing', True))
+        self.assertGreater(check['probe_reserved_usd'], 0)
 
     def test_model_anthropic_sonnet_probes_then_dispatches_through_the_claude_adapter(self):
         registry = model_registry.load_registry()
