@@ -6,7 +6,7 @@ Before committing doc changes, run `python3 -I docs/toolkit/tools/build.py --che
 
 ## Toolkit prototype
 
-Code lives in `toolkit/`, samples in `samples/`. Fast tests: `python3 -I -m unittest discover -s toolkit/tests -t .` (install from the hash-pinned `toolkit/requirements.lock`); one file: add `-p test_scan.py` (under `-I`, `-m unittest toolkit.tests.x` cannot import `toolkit`). Environment tests need Docker; start them with `toolkit/tools/run-env-tests.sh NAME [-p …] [-k …]`, which runs them detached from the session, and check with `--status NAME`. CI: look at a commit's runs once with `python3 -I toolkit/tools/ci_status.py [COMMIT]`; while it exits 3, wait with one background `sleep` of the seconds its last line gives, then look again.
+Code lives in `toolkit/`, samples in `samples/`. Fast tests: `python3 -I -m unittest discover -s toolkit/tests -t .` (install from the hash-pinned `toolkit/requirements.lock`); one file: add `-p test_scan.py` (under `-I`, `-m unittest toolkit.tests.x` cannot import `toolkit`). Environment tests need Docker; start them with `toolkit/tools/run-env-tests.sh NAME [-p …] [-k …]`, which runs them detached from the session, and check with `--status NAME`. Live model tests send real requests and cost money, so ask first: `MAZ_LIVE_MODEL_TESTS=1` with the provider's key, `-k test_live_`; to keep a run's responses as fixtures, use `toolkit/tools/capture_live.py` (its docstring). CI: look at a commit's runs once with `python3 -I toolkit/tools/ci_status.py [COMMIT]`; while it exits 3, wait with one background `sleep` of the seconds its last line gives, then look again.
 
 ## Agent skills
 
