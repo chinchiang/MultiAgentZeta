@@ -150,6 +150,12 @@ class Policy(unittest.TestCase):
             text = path.read_text()
             self.assertEqual(text.count('actions/checkout@'), text.count('persist-credentials: false'))
         audit, signer = (workflows / 'supply-chain.yml').read_text().split('  provenance:')
+        signer, verifier = signer.split('  verify-attestation:')
+        self.assertNotIn(': write', verifier)
+        self.assertNotIn('actions/checkout', verifier)
+        self.assertIn('gh attestation verify maz-secrets', verifier)
+        self.assertIn('--source-ref refs/heads/main --source-digest "$GITHUB_SHA"', verifier)
+        self.assertIn('--signer-workflow', verifier)
         self.assertNotIn(': write', audit)
         self.assertNotIn('pull_request_target', audit)
         self.assertIn('needs: audit', signer)
@@ -157,3 +163,13 @@ class Policy(unittest.TestCase):
         self.assertNotIn('actions/checkout', signer)
         self.assertNotIn('run:', signer)
         self.assertIn('subject-digest: ${{ needs.audit.outputs.digest }}', signer)
+
+    def test_runtime_scan_requires_actual_config_and_layer(self):
+        pin = sc.e1.load_matrix()['services']['db']['compatibility']
+        metadata = {'ImageID': pin['runtime_id'], 'DiffIDs': [pin['update']]}
+        doc = dict(SchemaVersion=2, ArtifactType='container_image', Metadata=metadata,
+                   Results=[{'Packages': [{'Name': 'busybox', 'Version': '1.37.0-r34'}]}])
+        self.assertFalse(sc.parse_scan(doc, 'db', runtime=pin)[0]['gaps'])
+        for change in ({'ImageID': pin['base_id']}, {'DiffIDs': []}):
+            with self.assertRaises(ValueError):
+                sc.parse_scan(dict(doc, Metadata={**metadata, **change}), 'db', runtime=pin)

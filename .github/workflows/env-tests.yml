@@ -26,6 +26,11 @@ concurrency:
 
 jobs:
   env-tests:
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [env-tests, release-acceptance]
     # Same OS as the development machine, so a red run here is not a CI-only difference.
     runs-on: ubuntu-26.04
     # Measured job times (from the env-tests job's start to its end; a run's own time would also count the
@@ -115,7 +120,30 @@ jobs:
           MAZ_ENV_TESTS: '1'
         run: .venv/bin/python -I -m unittest discover -s toolkit/tests -t . -p test_e1.py -k test_profile_records_mode_e1 -v
 
+      - name: Run release acceptance on a separate clean runner
+        if: matrix.check == 'release-acceptance'
+        run: .venv/bin/python -I toolkit/tests/acceptance_set.py run --mode release --out "$RUNNER_TEMP/release"
+
+      - name: Summarize acceptance without exposing sample reports
+        if: "!cancelled() && matrix.check == 'release-acceptance'"
+        run: |
+          record="$RUNNER_TEMP/release/acceptance/acceptance.json"
+          jq -er '.groups[] | select(.group | test("^AG-[0-9]+$")) |
+            select(.result == "passed" or .result == "not_passed") |
+            "::notice title=Release::\(.group) \(.result)"' "$record"
+          jq -er 'select(.overall_status | test("^[a-z_]+$")) |
+            "::notice title=Release::\(.overall_status) open items=\(.open_items | length) uncovered=\(.not_evaluated | length)"' "$record"
+
+      - name: Retain only the release summary
+        if: "!cancelled() && matrix.check == 'release-acceptance'"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release/acceptance/acceptance.*
+          if-no-files-found: error
+
       - name: Run toolkit tests, environment tests included
+        if: matrix.check == 'env-tests'
         # A fresh runner checks each service tag against the matrix before start. E1 checks
         # running image IDs again after start and reset. Build images are pulled by digest.
         env:

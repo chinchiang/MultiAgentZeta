@@ -11,7 +11,7 @@ import tarfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from toolkit import transport
+from toolkit import security_layer, transport
 
 
 def digest(data):
@@ -57,7 +57,21 @@ def _read(archive, name):
     return archive.extractfile(entry).read()
 
 
-def assemble(source, target, base_id):
+def runtime_config(raw, name, update):
+    config = transport.loads_bounded(raw)
+    user = {'kong': 'kong', 'auth': 'supabase', 'db': ''}[name]
+    if (config['os'], config['architecture'], config['config'].get('User', '')) != ('linux', 'amd64', user):
+        raise ValueError('unsupported service image')
+    config['rootfs']['diff_ids'].append(update)
+    config['history'].append({'created_by': 'MultiAgentZeta: distribution security updates'})
+    if name == 'kong':
+        config['rootfs']['diff_ids'].append(digest(compatibility_layer()))
+        config['config']['WorkingDir'] = '/opt/maz-kong'
+        config['history'].append({'created_by': 'MultiAgentZeta: Kong 3 compatibility for CLI 2.122.0'})
+    return json.dumps(config, sort_keys=True, separators=(',', ':')).encode()
+
+
+def assemble(source, target, base_id, service, update):
     """Write a tagless Docker archive. Docker verifies each layer against the config during load."""
     with tarfile.open(source, 'r:') as src, tarfile.open(target, 'w') as dst:
         manifest, = transport.loads_bounded(_read(src, 'manifest.json'))
@@ -65,8 +79,6 @@ def assemble(source, target, base_id):
         if digest(raw) != base_id:
             raise ValueError('unexpected base image')
         config = transport.loads_bounded(raw)
-        if (config['os'], config['architecture'], config['config']['User']) != ('linux', 'amd64', 'kong'):
-            raise ValueError('unsupported Kong image')
         if len(manifest['Layers']) != len(config['rootfs']['diff_ids']):
             raise ValueError('invalid layer count')
         layers = []
@@ -78,38 +90,41 @@ def assemble(source, target, base_id):
             entry.size = member.size
             dst.addfile(entry, src.extractfile(member))
             layers.append(entry.name)
-        layer = compatibility_layer()
-        config['rootfs']['diff_ids'].append(digest(layer))
-        config['config']['WorkingDir'] = '/opt/maz-kong'
-        config['history'].append({'created_by': 'MultiAgentZeta: Kong 3 compatibility for CLI 2.122.0'})
-        raw = json.dumps(config, sort_keys=True, separators=(',', ':')).encode()
+        raw = runtime_config(raw, service, digest(update))
         name = digest(raw)[7:] + '.json'
         _add(dst, name, raw)
-        _add(dst, 'home/layer.tar', layer)
-        record = {'Config': name, 'RepoTags': [], 'Layers': layers + ['home/layer.tar']}
+        _add(dst, 'updates/layer.tar', update)
+        layers.append('updates/layer.tar')
+        if service == 'kong':
+            _add(dst, 'home/layer.tar', compatibility_layer())
+            layers.append('home/layer.tar')
+        record = {'Config': name, 'RepoTags': [], 'Layers': layers}
         _add(dst, 'manifest.json', json.dumps([record]).encode())
         return digest(raw)
 
 
-def prepare(run, base_id, pin):
-    if not isinstance(pin, dict) or not all(re.fullmatch('sha256:[0-9a-f]{64}', pin.get(k, ''))
-                                             for k in ('base_id', 'runtime_id', 'layer')):
-        raise ValueError('invalid Kong digest')
-    if base_id != pin['base_id'] or digest(compatibility_layer()) != pin['layer']:
-        raise ValueError('unrecognized Kong base or layer')
+def prepare(run, base_id, pin, service='kong'):
+    fields = ('base_id', 'runtime_id', 'update') + (('layer',) if service == 'kong' else ())
+    if not isinstance(pin, dict) or not all(re.fullmatch('sha256:[0-9a-f]{64}', pin.get(k, '')) for k in fields):
+        raise ValueError('invalid image digest')
+    if base_id != pin['base_id'] or (service == 'kong' and digest(compatibility_layer()) != pin['layer']):
+        raise ValueError('unrecognized base or layer')
     expected = pin['runtime_id']
     inspect = ['docker', 'image', 'inspect', '--format', '{{.Id}}', expected]
     result = run(inspect, timeout=60)
     if result.returncode:
         with TemporaryDirectory() as temp:
             src, dst = Path(temp) / 'source.tar', Path(temp) / 'runtime.tar'
+            update = security_layer.build(service, base_id)
+            if digest(update) != pin['update']:
+                raise ValueError('security layer digest mismatch')
             if run(['docker', 'image', 'save', '-o', str(src), base_id]).returncode:
-                raise ValueError('cannot save Kong base')
-            if assemble(src, dst, base_id) != expected:
-                raise ValueError('Kong runtime digest mismatch')
+                raise ValueError('cannot save base')
+            if assemble(src, dst, base_id, service, update) != expected:
+                raise ValueError('runtime digest mismatch')
             if run(['docker', 'image', 'load', '-i', str(dst)]).returncode:
-                raise ValueError('cannot load Kong runtime')
+                raise ValueError('cannot load runtime')
         result = run(inspect, timeout=60)
     if result.returncode or result.stdout.strip() != expected:
-        raise ValueError('cannot verify Kong runtime')
+        raise ValueError('cannot verify runtime')
     return expected

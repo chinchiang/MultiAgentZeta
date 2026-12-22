@@ -41,28 +41,6 @@ jobs:
           sudo systemctl restart docker
           test "$(docker info --format '{{.Driver}}')" = overlay2
 
-      - name: Measure offline package layers
-        run: |
-          .venv/bin/python - <<'PYTHON'
-          import hashlib, subprocess, tarfile, io
-          from toolkit import security_layer, e1
-          for name, pin in security_layer.pins().items():
-              image = e1.load_matrix()['services'][name]
-              ref = image['image'].rsplit(':', 1)[0] + '@' + image['digest']
-              subprocess.run(['docker', 'pull', ref], check=True)
-              try:
-                  raw = security_layer.build(name, pin['base_id'])
-              except subprocess.CalledProcessError as error:
-                  print(error.stderr[-500:])
-                  print(f'::error title=Package manager::{name} exit {error.returncode}')
-                  continue
-              names = tarfile.open(fileobj=io.BytesIO(raw)).getnames()
-              print(f'::notice title={name}::{hashlib.sha256(raw).hexdigest()} {len(names)} {len(raw)}')
-              for path in names:
-                  if path.endswith(('busybox','libssl.so.3','libcrypto.so.3','installed','ssl_client')):
-                      print(f'::notice title={name}::{path}')
-          PYTHON
-
       - name: Build and check dependencies and pinned images
         id: build
         run: |
@@ -98,3 +76,24 @@ jobs:
           subject-name: maz-secrets
           subject-digest: ${{ needs.audit.outputs.digest }}
           create-storage-record: false
+
+  verify-attestation:
+    needs: [audit, provenance]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      attestations: read
+    steps:
+      - name: Verify the exact binary, signing workflow and source revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ needs.audit.outputs.digest }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "maz-secrets-linux-amd64-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          test "sha256:$(sha256sum maz-secrets | cut -d' ' -f1)" = "$EXPECTED"
+          gh attestation verify maz-secrets --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/supply-chain.yml" \
+            --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners

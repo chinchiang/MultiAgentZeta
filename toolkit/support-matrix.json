@@ -50,8 +50,10 @@
   "_services": "Sprint 3 待驗收映像。cli_cache 是固定 CLI 2.122.0 的本機查找鍵，實際版本由 image 和 digest 決定。",
   "services": {
     "db": {"image": "ghcr.io/supabase/postgres:17.12.0.012", "cli_cache": "supabase/postgres:17.11.0.006",
+             "compatibility": {"base_id": "sha256:aedef931f4dd62d188b56947d39e015c3bea0bfe8448a733623d7a76278cc520", "update": "sha256:63dde7c7f68e5f8ce43e856ef3274c837d4c177759ebff7fb91db63007873372", "runtime_id": "sha256:f6c5abaac5b8573e7fbb3e8c465c61135b4049ce501efa9ba2ceabddb3eebfa1"},
            "digest": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626"},
     "auth": {"image": "ghcr.io/supabase/gotrue:v2.200.0", "cli_cache": "supabase/gotrue:v2.197.0",
+             "compatibility": {"base_id": "sha256:2a33d094cb4af09ddf618caec6ad45ada2588b4cb9bb058113004591639435b5", "update": "sha256:fa1331ebe5b98d908f82d6b0230d440170d57c931cd1d859eb400e11f15a729c", "runtime_id": "sha256:b7a3b5f93a4e8a3081f411f8e406ed5ddf10137458b2a7bb56d839d8e626f654"},
              "digest": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e"},
     "rest": {"image": "ghcr.io/supabase/postgrest:v16.8", "cli_cache": "supabase/postgrest:v16.5",
              "digest": "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe"},
@@ -59,7 +61,8 @@
              "compatibility": {
                "base_id": "sha256:4050f186b0a34bbdad63ea55f5efcca6f56974127eb291b8c75729de01cb589b",
                "layer": "sha256:db7b85432d48303ae285902445cf7df3ef4c40719b006d4bb66faef4c1ae9c9c",
-               "runtime_id": "sha256:332c030e80495b590db534231da42bf2e5f2d3d5a2e0449762239f9cbc436392"
+               "update": "sha256:60b3ec85762c13d357da73816baa013399c06a6237497e03de04c94f618ea6b3",
+               "runtime_id": "sha256:af02ce443d993870123b3f9a8b733cbce7f81e572a2248d892e5cda0f6f31429"
              },
              "digest": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683"}
   },
@@ -133,6 +136,10 @@
      "pinned": {"kong": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683",
                 "kind:ci_action": "sha256:8d6641aa4adb110719617b4dde397de376ed5ab9e67bb985095ef81a8d3a2b18"},
      "test_record": "PR 207 candidate. Verified official Node 24 action commits and scanned Kong 3.9.5 on Linux amd64. Reproduced missing home and LMDB failures and verified non-root startup with the pinned compatibility layer. E1 and security gates still required.",
-     "rollback": "Restore the previous workflow pins and matrix together and repeat E1 and advisory checks before release."}
+     "rollback": "Restore the previous workflow pins and matrix together and repeat E1 and advisory checks before release."},
+    {"date": "2026-12-22", "components": ["auth", "db", "kong"],
+     "pinned": {"auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e", "db": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626", "kong": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683"},
+     "test_record": "PR 207. Alpine package hashes from run 50963588996 and layers from 50964107731. Ubuntu noble-security signed index checked. Runtime IDs in services. Pending E1 and release gates.",
+     "rollback": "Revert packages, image builder, matrix, audit and E1 together. Do not release the vulnerable bases."}
   ]
 }

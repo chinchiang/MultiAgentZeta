@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from toolkit import e1, kong_image as kong, transport
 
@@ -56,17 +56,54 @@ class KongImage(unittest.TestCase):
                     self.assertEqual(manifest['RepoTags'], [])
                     config = transport.loads_bounded(kong._read(archive, manifest['Config']))
                     self.assertEqual(config['config']['User'], 'kong')
-                    self.assertEqual(config['rootfs']['diff_ids'], [self.pin['layer']])
+                    self.assertEqual(config['rootfs']['diff_ids'], [pin['update'], self.pin['layer']])
             return CompletedProcess(cmd, int(len(calls) == 1), cmd[-1])
 
-        pin = dict(self.pin, base_id=base)
+        update = b'test'
+        installed = patch.object(kong.security_layer, 'build', return_value=update)
+        installed.start()
+        self.addCleanup(installed.stop)
+        pin = dict(self.pin, base_id=base, update=kong.digest(update))
         with self.assertRaisesRegex(ValueError, 'runtime digest'):
             kong.prepare(run, base, pin)
         self.assertEqual(calls, ['inspect', 'save'])
         with TemporaryDirectory() as directory:
             source = Path(directory) / 'src'
             run(['docker', 'image', 'save', '-o', source])
-            pin['runtime_id'] = kong.assemble(source, Path(directory) / 'dst', base)
+            pin['runtime_id'] = kong.assemble(source, Path(directory) / 'dst', base, 'kong', update)
         calls.clear()
         self.assertEqual(kong.prepare(run, base, pin), pin['runtime_id'])
         self.assertEqual(calls, ['inspect', 'save', 'load', 'inspect'])
+
+    def test_reproducible_metadata_and_rejected_path(self):
+        def archive(name, time):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode='w') as t:
+                info = tarfile.TarInfo(name)
+                info.mtime = time
+                info.size = 4
+                t.addfile(info, io.BytesIO(b'data'))
+            return buf.getvalue()
+
+        normalize = kong.security_layer.normalize
+        self.assertEqual(normalize(archive('bin/tool', 1)), normalize(archive('bin/tool', 2)))
+        for path in ('bin/../tmp/file', '/etc/file', 'tmp/test'):
+            with self.assertRaises(ValueError):
+                normalize(archive(path, 1))
+
+    def test_modified_distribution_package_cannot_be_installed(self):
+        with patch.object(kong.security_layer.urllib.request, 'urlopen', return_value=io.BytesIO(b'changed')), \
+                patch.object(kong.security_layer.subprocess, 'run') as run:
+            with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+                kong.security_layer.build('kong', self.pin['base_id'])
+            run.assert_not_called()
+
+    def test_pinned_ancestry_for_every_updated_service(self):
+        services = e1.load_matrix()['services']
+        self.assertEqual(set(kong.security_layer.pins()), {'auth', 'db', 'kong'})
+        for name, update in kong.security_layer.pins().items():
+            pin = services[name]['compatibility']
+            self.assertEqual(pin['base_id'], update['base_id'])
+            self.assertNotEqual(pin['base_id'], pin['runtime_id'])
+            with self.assertRaises(ValueError):
+                kong.prepare(Mock(), pin['runtime_id'], pin, name)

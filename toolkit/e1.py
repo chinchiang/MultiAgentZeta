@@ -1009,17 +1009,18 @@ def _service_images(env, matrix, step):
                 or not isinstance(refs, list) or expected not in refs):
             raise _Stop(Blocked(step, f'service image {image} does not match the pinned repository and digest'))
         verified[name] = image_id
-    # The CLI writes a template as the non-root Kong user. Its older template omits
-    # Kong 3's DB-less store. Verify the local derivative before assigning any CLI tags.
-    try:
-        verified['kong'] = kong_image.prepare(_run, verified['kong'], services['kong']['compatibility'])
-    except (ValueError, KeyError, TypeError, AttributeError, OSError, tarfile.TarError, EOFError) as error:
-        reason = str(error) if str(error) in (
-            'invalid Kong digest', 'unrecognized Kong base or layer', 'unexpected base image',
-            'unsupported Kong image', 'invalid layer count', 'invalid layer', 'invalid Docker metadata',
-            'cannot save Kong base', 'Kong runtime digest mismatch', 'cannot load Kong runtime',
-            'cannot verify Kong runtime') else type(error).__name__
-        raise _Stop(Blocked(step, 'cannot verify Kong compatibility image', reason)) from error
+    # Bind all derived runtimes to their upstream images before assigning CLI tags.
+    for name in ('auth', 'db', 'kong'):
+        try:
+            verified[name] = kong_image.prepare(_run, verified[name], services[name]['compatibility'], name)
+        except (ValueError, KeyError, TypeError, AttributeError, OSError, tarfile.TarError,
+                EOFError, subprocess.SubprocessError) as error:
+            reason = str(error) if str(error) in (
+                'invalid image digest', 'unrecognized base or layer', 'unexpected base image',
+                'unsupported service image', 'invalid layer count', 'invalid layer', 'invalid Docker metadata',
+                'cannot save base', 'runtime digest mismatch', 'cannot load runtime', 'cannot verify runtime',
+                'distribution package checksum mismatch', 'security layer digest mismatch') else type(error).__name__
+            raise _Stop(Blocked(step, f'cannot verify {name} security update', reason)) from error
     env.image_sources = {name: (pin['image'], pin['digest']) for name, pin in services.items()}
     env.image_registry = _stage_images(services, verified, step)
     return verified
@@ -1063,11 +1064,13 @@ def _running_services(env, matrix, step):
                 or pin.get('cli_cache') != CLI_CACHE[name]
                 or env.image_sources.get(name) != (pin.get('image'), pin.get('digest'))):
             raise _Stop(Blocked(step, f'{name} is not running the verified service image'))
-        if name == 'kong':
+        if name in ('auth', 'db', 'kong'):
             if actual.stdout.strip() != pin['compatibility']['runtime_id']:
-                raise _Stop(Blocked(step, 'Kong runtime differs from the support matrix'))
+                raise _Stop(Blocked(step, f'{name} runtime differs from the support matrix'))
             services[name] = {**item, 'image_digest': actual.stdout.strip(), 'origin': pin['image'],
-                              'origin_digest': pin['digest'], 'layer_digest': pin['compatibility']['layer']}
+                              'origin_digest': pin['digest'], 'update_digest': pin['compatibility']['update']}
+            if name == 'kong':
+                services[name]['layer_digest'] = pin['compatibility']['layer']
         else:
             services[name] = {**item, 'image': pin['image'], 'image_digest': pin['digest']}
     return services
@@ -1143,6 +1146,8 @@ def _profile(env, tools, matrix, health):
         # 〈定義：必要輸入〉 部署資訊: what the E1 stack does not give the application, as the recipe declares it
         'known_differences': [f'service disabled in this stack: {d}' for d in disabled] + deployment_differences(env.recipe) + [
             UNVERIFIED_AUTHENTICATION,
+            *[f"{name} security layer {item['update_digest']} applied to {item['origin']}@{item['origin_digest']}"
+              for name, item in services.items() if 'update_digest' in item],
             *([f"Kong runtime derived from {services['kong']['origin']}@{services['kong']['origin_digest']} "
                f"with compatibility layer {services['kong']['layer_digest']}; the CLI tag is a lookup key"]
               if 'origin' in services.get('kong', {}) else []),

@@ -1,6 +1,6 @@
 """Build the toolkit SBOM, provenance and advisory report (TK-SUP-002 through TK-SUP-004).
 
-Run from the checkout with .venv/bin/python -I. No target application or container runs.
+Run from the checkout with .venv/bin/python -I. Only isolated, offline package managers run in the pinned base images.
 The offline inventory is deliberately separate from a passing audit.
 """
 import argparse
@@ -24,7 +24,7 @@ if __name__ == '__main__':
     sys.path.insert(0, str(ROOT))
 
 import toolkit
-from toolkit import acceptance, e1, kong_image, transport
+from toolkit import acceptance, e1, kong_image, security_layer, transport
 
 SCHEMA_URL = 'https://raw.githubusercontent.com/CycloneDX/specification/1.6/schema/bom-1.6.schema.json'
 SCHEMA_HASH = '3e92dddbc30cf7f6a02b80f0942b1a4cfd4fb1c26f1dfc4310afa9d613cafb93'
@@ -87,7 +87,7 @@ def build(out, fetch=False):
 
 def statement(out, revision):
     materials = ['toolkit/requirements.lock', 'rust/Cargo.lock', 'rust-toolchain.toml',
-                 'toolkit/support-matrix.json', 'toolkit/kong_image.py', 'toolkit/image-evidence.json', '.github/supply-exceptions.toml', 'toolkit/tools/supply_chain.py']
+                 'toolkit/support-matrix.json', 'toolkit/kong_image.py', 'toolkit/security_layer.py', 'toolkit/security-updates.json', 'toolkit/image-evidence.json', '.github/supply-exceptions.toml', 'toolkit/tools/supply_chain.py']
     return {'_type': 'https://in-toto.io/Statement/v1',
             'subject': [{'name': n, 'digest': {'sha256': sha(out / n)}}
                         for n in ('maz-secrets', 'bom.cdx.json', 'audit.json')],
@@ -224,9 +224,13 @@ def pypi(c):
     return {'source': url, 'snapshot_sha256': hashlib.sha256(raw).hexdigest(), 'findings': findings}
 
 
-def parse_scan(doc, ref, expected_crates=None):
+def parse_scan(doc, ref, expected_crates=None, *, runtime=None):
     require(doc['SchemaVersion'] == 2, 'unsupported Trivy report')
-    if expected_crates is None:
+    if runtime is not None:
+        layers = [runtime['update']] + ([runtime['layer']] if 'layer' in runtime else [])
+        require(doc['ArtifactType'] == 'container_image' and doc['Metadata']['ImageID'] == runtime['runtime_id']
+                and doc['Metadata']['DiffIDs'][-len(layers):] == layers, 'runtime content mismatch')
+    elif expected_crates is None:
         require(doc['ArtifactType'] == 'container_image' and ref in doc['Metadata']['RepoDigests'],
                 'image digest not confirmed')
     results = doc.get('Results', [])
@@ -236,6 +240,8 @@ def parse_scan(doc, ref, expected_crates=None):
         for p in result.get('Packages', []):
             name, version = p['Name'], p.get('Version')
             require(isinstance(name, str) and name, 'missing package identity')
+            if version and p.get('Release'):
+                version = (str(p['Epoch']) + ':' if p.get('Epoch') else '') + version + '-' + p['Release']
             if not version:
                 gaps.append(f'unversioned component: {name}')
                 version = 'unknown'
@@ -255,9 +261,12 @@ def parse_scan(doc, ref, expected_crates=None):
             'os': doc.get('Metadata', {}).get('OS')}, packages
 
 
-def scan(binary, cache, ref, crates=None):
+def scan(binary, cache, ref, crates=None, *, archive=None, runtime=None):
     with tempfile.TemporaryDirectory() as td:
-        if crates is None:
+        if archive is not None:
+            require(runtime, 'unverified archive')
+            args, target = ['image'], '--input=' + str(archive)
+        elif crates is None:
             args = ['image', '--image-src', 'remote', '--platform', 'linux/amd64']
             target = ref
         else:
@@ -266,7 +275,7 @@ def scan(binary, cache, ref, crates=None):
         raw = run(binary, *args, '--cache-dir', cache / 'db', '--skip-db-update', '--skip-version-check',
                   '--no-progress', '--offline-scan', '--scanners', 'vuln', '--list-all-pkgs',
                   '--format', 'json', target, cwd=td)
-        return parse_scan(transport.loads_bounded(raw), ref, crates)
+        return parse_scan(transport.loads_bounded(raw), ref, crates, runtime=runtime)
 
 
 def references(c):
@@ -282,7 +291,7 @@ def supplement(c, item, record):
     # These are reviewed observations of the pinned amd64 filesystem, not advisory coverage.
     if c['component'] == 'kong':
         pin = e1.load_matrix()['services']['kong']['compatibility']
-        require(record['image_id'] == pin['base_id'] and pin['layer'] == kong_image.digest(kong_image.compatibility_layer()),
+        require(record['image_id'] == pin['runtime_id'] and pin['layer'] == kong_image.digest(kong_image.compatibility_layer()),
                 'Kong base or compatibility layer differs')
         record['compatibility'] = pin
         item['properties'].extend({'name': 'maz:kong:' + k, 'value': v} for k, v in pin.items())
@@ -303,12 +312,40 @@ def supplement(c, item, record):
     record['supplemental_elf_files'] = len(evidence['files'])
 
 
+def updated_scan(binary, cache, name, ref, base):
+    pin = e1.load_matrix()['services'][name]['compatibility']
+    require(base['image_id'] == pin['base_id'], 'base config mismatch')
+    run('docker', 'pull', '--platform=linux/amd64', ref)
+    with tempfile.TemporaryDirectory() as directory:
+        source, target = Path(directory) / 'base.tar', Path(directory) / 'updated.tar'
+        update = security_layer.build(name, pin['base_id'])
+        require(kong_image.digest(update) == pin['update'], 'security layer digest mismatch')
+        run('docker', 'image', 'save', '-o', source, pin['base_id'])
+        require(kong_image.assemble(source, target, pin['base_id'], name, update) == pin['runtime_id'],
+                'runtime config mismatch')
+        record, packages = scan(binary, cache, ref, archive=target, runtime=pin)
+    require(record['diff_ids'] == base['diff_ids'] + [pin['update']] + ([pin['layer']] if name == 'kong' else []),
+            'runtime ancestry mismatch')
+    record['upstream'] = base
+    record['security_update'] = security_layer.pins()[name]
+    record['gaps'].extend(gap for gap in base['gaps'] if gap not in record['gaps'])
+    return record, packages
+
+
 def image_scan(binary, cache, c, item):
     for ref in references(c):
         try:
             record, packages = scan(binary, cache, ref)
         except subprocess.CalledProcessError:
             continue
+        if c['component'] in ('auth', 'db', 'kong'):
+            try:
+                record, packages = updated_scan(binary, cache, c['component'], ref, record)
+                item['properties'].append({'name': 'maz:runtime-id', 'value': record['image_id']})
+                for filename, digest in record['security_update']['packages'].items():
+                    item['properties'].append({'name': 'maz:package-sha256:' + filename, 'value': digest})
+            except ERRORS as error:
+                record['gaps'].append('runtime scan failed: ' + reason(error))
         if packages:
             item['components'] = []
             for i, ((name, version), purl) in enumerate(sorted(packages.items())):
@@ -391,6 +428,8 @@ def audit(cache, found, crates, bom):
             else:
                 require(binary, 'scanner unavailable')
                 record = image_scan(binary, cache, c, item)
+                if 'upstream' in record:
+                    target = target.split('@')[0] + '@' + record['image_id']
         except ERRORS as error:
             record = {'gaps': [reason(error)], 'findings': []}
         if record.get('gaps'):

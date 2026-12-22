@@ -201,12 +201,14 @@ def _setup_diagnostic(blocked):
     stage = blocked.step if blocked.step in e1.RECIPE_STEPS else 'setup'
     component = next((s for s in ('postgres', 'postgrest', 'gotrue', 'kong')
                       if s in blocked.reason.lower()), 'stack')
-    if 'Kong compatibility' in blocked.reason and blocked.detail in (
-            'invalid Kong digest', 'unrecognized Kong base or layer', 'unexpected base image',
-            'unsupported Kong image', 'invalid layer count', 'invalid layer', 'invalid Docker metadata',
-            'cannot save Kong base', 'Kong runtime digest mismatch', 'cannot load Kong runtime',
-            'cannot verify Kong runtime', 'KeyError', 'ValueError', 'OSError', 'ReadError'):
-        return f'{stage} / kong / {blocked.detail}'
+    for name in ('auth', 'db', 'kong'):
+        if blocked.reason == f'cannot verify {name} security update' and blocked.detail in (
+                'invalid image digest', 'unrecognized base or layer', 'unexpected base image',
+                'unsupported service image', 'invalid layer count', 'invalid layer', 'invalid Docker metadata',
+                'cannot save base', 'runtime digest mismatch', 'cannot load runtime', 'cannot verify runtime',
+                'distribution package checksum mismatch', 'security layer digest mismatch', 'CalledProcessError',
+                'HTTPError', 'KeyError', 'ValueError', 'OSError', 'ReadError'):
+            return f'{stage} / {name} / {blocked.detail}'
     if 'failed to start' in blocked.reason:
         markers = ('supabase_kong_', 'supabase_auth_', 'supabase_db_', 'supabase_rest_', 'unhealthy',
                    'permission denied', 'failed to copy', 'failed to pull', 'manifest unknown',
@@ -216,7 +218,7 @@ def _setup_diagnostic(blocked):
             return f'{stage} / stack / failed to start / ' + ', '.join(matches)
     for label in ('cannot verify local service versions', 'cannot confirm memory',
                   'cannot pull service image', 'cannot inspect service image', 'does not match the pinned',
-                  'cannot cache verified image', 'cache differs', 'Kong compatibility', 'failed to start', 'not running the verified',
+                  'cannot cache verified image', 'cache differs', 'kong security update', 'failed to start', 'not running the verified',
                   'running service set differs', 'resource limits', 'isolation', 'legit operation failed'):
         if label in blocked.reason:
             return f'{stage} / {component} / {label}'
@@ -432,8 +434,10 @@ class ServiceImageGate(unittest.TestCase):
             'other@sha256:' + 'f' * 64, pin['image'].rsplit(':', 1)[0] + '@' + pin['digest']]}]
             for name, pin in self.pins.items()}
         self.kong = self.pins['kong']['compatibility']
-        self.images[self.pins['kong']['image']][0]['Id'] = self.kong['base_id']
-        self.ids['kong'] = self.kong['runtime_id']
+        for name in ('kong', 'auth', 'db'):
+            pin = self.pins[name]
+            self.images[pin['image']][0]['Id'] = pin['compatibility']['base_id']
+            self.ids[name] = pin['compatibility']['runtime_id']
         self.cache = {}
         self.running = dict(self.ids)
         self.commands = []
@@ -463,7 +467,7 @@ class ServiceImageGate(unittest.TestCase):
             self.cache[cmd[-1]] = cmd[-2]
             result = ''
         elif cmd[:4] == ['docker', 'image', 'inspect', '--format']:
-            result = cmd[-1] if cmd[-1] == self.kong['runtime_id'] else self.cache[cmd[-1]]
+            result = cmd[-1] if cmd[-1] in self.ids.values() else self.cache[cmd[-1]]
         elif cmd[:3] == ['docker', 'image', 'inspect']:
             status = int(cmd[-1] in self.missing)
             result = json.dumps(self.images[cmd[-1]])
@@ -486,7 +490,7 @@ class ServiceImageGate(unittest.TestCase):
         self.assertEqual(self.env.image_ids, self.ids)
         self.assertIn(['docker', 'pull', image], self.commands)
         services = e1._running_services(self.env, self.matrix, 'health')
-        self.assertEqual(services['auth']['image_digest'], self.pins['auth']['digest'])
+        self.assertEqual(services['auth']['origin_digest'], self.pins['auth']['digest'])
 
     def test_diagnostic_never_repeats_external_text(self):
         blocked = e1.Blocked('service_init', 'cannot pull service image postgres:private', 'secret')
@@ -504,7 +508,7 @@ class ServiceImageGate(unittest.TestCase):
     def test_cli_lookup_key_cannot_substitute_for_actual_source(self):
         self.env.image_ids = e1._service_images(self.env, self.matrix, 'service_init')
         running = e1._running_services(self.env, self.matrix, 'health')
-        self.assertEqual(running['db']['image'], self.pins['db']['image'])
+        self.assertEqual(running['db']['origin'], self.pins['db']['image'])
         self.pins['db']['digest'] = 'sha256:' + '0' * 64
         with self.assertRaisesRegex(e1._Stop, 'verified service image'):
             e1._running_services(self.env, self.matrix, 'health')
@@ -518,7 +522,7 @@ class ServiceImageGate(unittest.TestCase):
         with self.assertRaisesRegex(e1._Stop, 'verified service image'):
             e1._running_services(self.env, self.matrix, 'health')
         self.images[self.pins['kong']['image']][0]['Id'] = self.kong['runtime_id']
-        with self.assertRaisesRegex(e1._Stop, 'Kong compatibility'):
+        with self.assertRaisesRegex(e1._Stop, 'kong security update'):
             e1._service_images(self.env, self.matrix, 'service_init')
 
     def test_wrong_cli_cache_key_stops_before_pull(self):
