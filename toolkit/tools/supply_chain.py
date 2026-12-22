@@ -24,7 +24,7 @@ if __name__ == '__main__':
     sys.path.insert(0, str(ROOT))
 
 import toolkit
-from toolkit import acceptance, e1, transport
+from toolkit import acceptance, e1, kong_image, transport
 
 SCHEMA_URL = 'https://raw.githubusercontent.com/CycloneDX/specification/1.6/schema/bom-1.6.schema.json'
 SCHEMA_HASH = '3e92dddbc30cf7f6a02b80f0942b1a4cfd4fb1c26f1dfc4310afa9d613cafb93'
@@ -87,7 +87,7 @@ def build(out, fetch=False):
 
 def statement(out, revision):
     materials = ['toolkit/requirements.lock', 'rust/Cargo.lock', 'rust-toolchain.toml',
-                 'toolkit/support-matrix.json', 'toolkit/image-evidence.json', '.github/supply-exceptions.toml', 'toolkit/tools/supply_chain.py']
+                 'toolkit/support-matrix.json', 'toolkit/kong_image.py', 'toolkit/image-evidence.json', '.github/supply-exceptions.toml', 'toolkit/tools/supply_chain.py']
     return {'_type': 'https://in-toto.io/Statement/v1',
             'subject': [{'name': n, 'digest': {'sha256': sha(out / n)}}
                         for n in ('maz-secrets', 'bom.cdx.json', 'audit.json')],
@@ -280,6 +280,16 @@ def references(c):
 
 def supplement(c, item, record):
     # These are reviewed observations of the pinned amd64 filesystem, not advisory coverage.
+    if c['component'] == 'kong':
+        pin = e1.load_matrix()['services']['kong']['compatibility']
+        require(record['image_id'] == pin['base_id'] and pin['layer'] == kong_image.digest(kong_image.compatibility_layer()),
+                'Kong base or compatibility layer differs')
+        record['compatibility'] = pin
+        item['properties'].extend({'name': 'maz:kong:' + k, 'value': v} for k, v in pin.items())
+        item.setdefault('components', []).append(component(
+            'file', 'opt/maz-kong/docker-entrypoint.sh', '1', item['bom-ref'] + '/launcher',
+            hashlib.sha256(kong_image.START).hexdigest(), source='toolkit/kong_image.py'))
+        return
     if c['component'] not in ('rest', 'busybox'):
         return
     evidence = transport.read_json(ROOT / 'toolkit/image-evidence.json')[c['component']]
