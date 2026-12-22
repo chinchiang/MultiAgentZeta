@@ -128,12 +128,12 @@ class CompilerEvidence(unittest.TestCase):
     def test_evidence_binds_compiler_output_and_every_file(self):
         validate = sc.rebuild.validate_evidence
         validate(self.files, b'rest', self.lock)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, 'PostgREST binary checksum'):
             validate(self.files, b'changed', self.lock)
         with self.assertRaises(ValueError):
             validate(self.files, b'rest', dict(self.lock, compiler='other'))
         for name in sc.rebuild.EVIDENCE:
-            with self.subTest(name=name), self.assertRaises(ValueError):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'compiler evidence checksum'):
                 validate({**self.files, name: b'changed'}, b'rest', self.lock)
             with self.assertRaises(ValueError):
                 validate({k: v for k, v in self.files.items() if k != name}, b'rest', self.lock)

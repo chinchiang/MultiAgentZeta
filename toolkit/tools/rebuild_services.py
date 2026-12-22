@@ -158,11 +158,13 @@ EVIDENCE = ('initial.status', 'builder.status', 'os-release', 'debian_version', 
 def validate_evidence(files, binary, lock):
     if lock['compiler'] != COMPILER or set(files) != set(EVIDENCE) or set(lock['files']) != set(EVIDENCE):
         raise ValueError('unexpected compiler evidence')
-    checked(binary, lock['rest'])
+    if hashlib.sha256(binary).hexdigest() != lock['rest']:
+        raise ValueError('PostgREST binary checksum mismatch')
     for name, data in files.items():
         if not data or len(data) > 2 ** 20:
             raise ValueError('invalid builder evidence size')
-        checked(data, lock['files'][name])
+        if hashlib.sha256(data).hexdigest() != lock['files'][name]:
+            raise ValueError(f'compiler evidence checksum mismatch: {name}')
     if b'GHCziInternalziNumeric_readFloat_info' not in files['numeric.symbols']:
         raise ValueError('no positive control for readFloat')
     if b'zipOpenNewFileInZip' in files['zlib.symbols'] or b' deflate' not in files['zlib.symbols']:

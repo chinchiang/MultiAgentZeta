@@ -10,6 +10,9 @@ bash minimize.sh
 tar xf ffi.tar
 (
     cd libffi-3.8.3
+    # Upstream probes CPUID unless CFLAGS is explicit. Freeze the reviewed
+    # Linux amd64 build across Intel and AMD workers.
+    export CFLAGS='-O3 -fomit-frame-pointer -fstrict-aliasing -ffast-math -march=core2'
     ./configure --disable-shared --enable-static --disable-docs --disable-multi-os-directory
     make -j3
     rts=(/opt/ghc/9.12.4/lib/ghc-9.12.4/lib/*/rts-1.0.3)
@@ -18,6 +21,7 @@ tar xf ffi.tar
     echo "0483f5af6743109a0a41a00b9eff1b92a5e24b03a32d1bac152cebdd8517d481  $target" | sha256sum -c -
     archive=(*-linux-gnu/.libs/libffi.a)
     test "${#archive[@]}" = 1
+    echo "ab68bbb4713fb2e075abb9e1eadc01fd59c8fd85849357ba5dbc01c4a743ad55  ${archive[0]}" | sha256sum -c -
     install -m 0644 "${archive[0]}" "$target"
     test -f "${rts[0]}/include/ffi.h"
     cat > check.c <<'C'
