@@ -28,6 +28,19 @@ jobs:
           python3 -m venv .venv
           .venv/bin/python -I -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r toolkit/requirements.lock
           .venv/bin/python -I -m pip check
+      - name: Inspect Alpine update candidates
+        run: |
+          for branch in 3.23 3.25; do
+            repo="https://dl-cdn.alpinelinux.org/alpine/v$branch/main/x86_64"
+            curl -fsS --retry 2 "$repo/APKINDEX.tar.gz" | tar -xzO APKINDEX > "$RUNNER_TEMP/index"
+            awk '/^P:/{pkg=substr($0,3)} /^V:/ && pkg ~ /^(libcrypto3|libssl3|busybox|busybox-binsh|ssl_client)$/ {print pkg "-" substr($0,3)}' "$RUNNER_TEMP/index" > "$RUNNER_TEMP/packages"
+            while read -r package; do
+              [[ "$package" =~ ^[a-z0-9_-]+-[0-9.]+-r[0-9]+$ ]] || exit 1
+              hash=$(curl -fsS --retry 2 "$repo/$package.apk" | sha256sum | cut -d' ' -f1)
+              echo "::notice title=Alpine $branch::$package $hash"
+            done < "$RUNNER_TEMP/packages"
+          done
+
       - name: Build and check dependencies and pinned images
         id: build
         run: |
