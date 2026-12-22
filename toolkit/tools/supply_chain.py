@@ -508,6 +508,10 @@ def reason(error):
     return type(error).__name__
 
 
+# Static output independently reproduced with the locked GHC builder.
+LIBFFI_SHA256 = 'ab68bbb4713fb2e075abb9e1eadc01fd59c8fd85849357ba5dbc01c4a743ad55'
+
+
 def native_inventory(files, packages):
     """Require a source for every non-Haskell static archive selected by the linker."""
     versions = dict(packages.keys())
@@ -516,7 +520,7 @@ def native_inventory(files, packages):
         'libCffi.a': 'libffi', 'libc.a': 'libc6-dev', 'libm-2.36.a': 'libc6-dev',
         'libgcc.a': 'libgcc-12-dev', 'libgcc_eh.a': 'libgcc-12-dev', 'libstdc++.a': 'libstdc++-12-dev',
         'libz.a': 'zlib1g-dev', 'libcrypto.a': 'libssl-dev', 'libssl.a': 'libssl-dev', 'libgmp.a': 'libgmp-dev'}
-    versions.update(postgresql='15.20', libffi='3.5.2')
+    versions.update(postgresql='15.20', libffi='3.8.3')
     linked = {p for p in files['linked.txt'].decode().splitlines() if '/libHS' not in p}
     measured = {}
     for line in files['native.sha256'].decode().splitlines():
@@ -528,7 +532,23 @@ def native_inventory(files, packages):
         measured[name] = dict(package=origin, version=versions[origin], sha256=digest)
         linked.remove(path)
     require(not linked and measured.keys() == origins.keys(), 'missing native archive')
+    require(measured['libCffi.a']['sha256'] == LIBFFI_SHA256, 'unexpected libffi archive')
     return measured
+
+
+def native_advisories(archives, findings):
+    """Cross-reference linked Debian packages without implying reachability or waiving builder findings."""
+    matches = {}
+    for name, info in archives.items():
+        if info['package'] in ('postgresql', 'libffi'):
+            continue  # Independently built from source, outside the dpkg inventory.
+        matches.setdefault((info['package'], info['version']), []).append(name)
+    result = []
+    for finding in findings:
+        key = finding['package'], finding['version']
+        if key in matches:
+            result.append(dict(finding, archives=sorted(matches[key])))
+    return result
 
 
 def compiler_scan(binary, cache):
@@ -567,7 +587,10 @@ def compiler_scan(binary, cache):
     record['output_sha256'] = lock['rest']
     record['linked_archives'] = files['linked.txt'].decode().splitlines()
     record['native_archives'] = native_inventory(files, packages)
+    record['linked_debian_findings'] = native_advisories(record['native_archives'], record['findings'])
     record['observations'] = [
+        'Linked Debian findings match binary package names and versions. Reachability is unconfirmed.',
+        'libCffi.a rebuilt from upstream libffi 3.8.3. Neither libffi nor PostgreSQL source builds are dpkg packages.',
         'GHC archive exports Numeric.readFloat. No corresponding named symbol in the unstripped ELF. Inlining not excluded.',
         'linux-libc-dev file list contains only include and share paths. Check the actual host kernel separately.',
         'No zipOpenNewFileInZip symbol in the static or dynamic zlib libraries.',

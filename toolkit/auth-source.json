@@ -21,5 +21,21 @@
     "query": "joho/godotenv",
     "matches": [],
     "scope": "Case-insensitive text search in data/reports/*.yaml. Excludes fork-specific defects."
+  },
+  "upstream_comparison": {
+    "repository": "https://github.com/joho/godotenv",
+    "tag": "v1.5.1",
+    "revision": "3fc4292b58a67b78e1dbb6e47b4879a6cc602ec4",
+    "files": {
+      "go.mod": "17bf16ae5dcbf139150e383764b63c8a60434f3b0c07400ef31d24b2cfabaab5",
+      "godotenv.go": "1f71fe740cd6c976e9a151bb4fef1fc624d7e6b603c5b3ba193f834115d017ff",
+      "parser.go": "67eeb68dd2329dd6e643937ac7c3c27d3407fc1a87b9b331035cf41ac9d0b534"
+    },
+    "changes": [
+      "godotenv.go is unchanged.",
+      "go.mod changes the Go directive from 1.12 to 1.27.5.",
+      "parser.go no longer substitutes variables from the parsed map. TestSubstitutions and TestExpanding require literal references."
+    ],
+    "scope": "Production Go files and module metadata only. This is a local replacement, not the upstream release."
   }
 }

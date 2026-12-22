@@ -111,6 +111,14 @@ Sprint 3.1 上游映像的阻擋項包含 [warp](https://github.com/haskell/secu
 
 PR 核准和樣本基準答案逐案覆核分開記錄。簽署工作僅由通過稽核的 main 推送觸發，不能將 PR 的跳過狀態計入已驗簽。若合併前須有 GitHub 簽署證明，需先在受信任的受保護分支部署獨立候選簽署流程，嚴禁對 PR 程式碼開放簽署權限。
 
+### 靜態函式庫與 GoTrue 分支差異
+
+2026-12-22 比對 [libffi 上游公告](https://github.com/libffi/libffi/security/advisories)的 103 筆公開資料，列出的修復版本最晚為 3.8.3。這是公告總數，不能據此推定所有項目都影響 Linux amd64。PostgREST 16.8-maz.2 在隔離建置環境中以固定摘要的 [3.8.3 原始碼](https://github.com/libffi/libffi/releases/tag/v3.8.3) 重建靜態庫，替換前核對 GHC 隨附的 libCffi.a，替換後以 GHC 原有標頭執行呼叫測試。連結清單和靜態庫摘要均須符合鎖定值。回復時同步還原建置腳本、稽核程式、鎖檔與支援矩陣，重新審查舊版公告。
+
+稽核報告的 `linked_debian_findings` 依建置階段套件名稱及版本列出與實際連結檔案相關的公告。同一套件提供多個靜態庫時只列一次。這些項目保留在原始掃描結果中，不重複計數。此比對無法判定特定函式是否可達，另行編譯的 PostgreSQL 與 libffi 也不在 Debian 清單之內。
+
+GoTrue 的本機 godotenv 分支與上游 [v1.5.1](https://github.com/joho/godotenv/tree/3fc4292b58a67b78e1dbb6e47b4879a6cc602ec4) 的差異見 `toolkit/auth-source.json`。分支會保留變數參照原文，不能直接替換成同名上游版本。建置檢查正式 Go 檔案清單與摘要，再執行分支測試。此證據不能取代獨立覆核。
+
 ## 匯入 main 保護規則
 
 儲存庫管理員可從 Settings → Rules → Rulesets → New ruleset → Import a ruleset 匯入 [main.json](.github/rulesets/main.json)。先檢查是否已有重疊規則，再核對對象為 main、狀態為 Active、無略過者。規則禁止刪除與強制推送，要求至少一位覆核者核准、最新推送由他人核准、舊核准失效、對話已解決、分支同步，以及 GitHub Actions 的 audit 和三個 Python 版本檢查通過。僅將檔案提交到倉庫不會啟用規則。

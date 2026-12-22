@@ -28,6 +28,8 @@ GO = ('https://dl.google.com/go/go1.27.5.linux-amd64.tar.gz',
 AUTH = ('https://codeload.github.com/supabase/auth/tar.gz/2732acc2ae3ded09b71f5964decc631b8a2fe6bb',
         'ab833d2e584e6ffd3477cd620308c978b71167780bf49aa233517f04ba3f1630')
 REST = {
+    'ffi.tgz': ('https://github.com/libffi/libffi/releases/download/v3.8.3/libffi-3.8.3.tar.gz',
+                'ec4eced49619165c5a18a66b00a0a501250e74eb1b0e7b6547c8beabf95a98e2'),
     'seccomp.deb': ('https://deb.debian.org/debian/pool/main/libs/libseccomp/libseccomp2_2.6.2-2_amd64.deb',
                     '1cc62d1a95fb8acc883f05f5141afc2be1ad6222acf7076ce7b0325716ae7170'),
     'xz.tar.xz': ('https://github.com/tukaani-project/xz/releases/download/v5.8.5/xz-5.8.5.tar.xz',
@@ -67,6 +69,15 @@ def fetch(cache, url, expected):
             time.sleep(2 ** attempt)
 
 
+def check_fork(fork, files):
+    """Bind every production Go file of the local replacement to the reviewed source inventory."""
+    production = {p.name for p in fork.glob('*.go') if not p.name.endswith('_test.go')}
+    if production != {'godotenv.go', 'parser.go'} or set(files) != production | {'go.mod'}:
+        raise ValueError('unexpected godotenv source inventory')
+    for filename, digest in files.items():
+        checked((fork / filename).read_bytes(), digest)
+
+
 def auth(cache, work):
     for dep in (GO, AUTH):
         with tarfile.open(fileobj=io.BytesIO(fetch(cache, *dep))) as source:
@@ -76,8 +87,7 @@ def auth(cache, work):
     evidence = transport.read_json(ROOT / 'toolkit/auth-source.json')
     if not AUTH[0].endswith('/' + evidence['revision']):
         raise ValueError('unexpected GoTrue source')
-    for filename, digest in evidence['files'].items():
-        checked((fork / filename).read_bytes(), digest)
+    check_fork(fork, evidence['files'])
     for path in ('internal/utilities/postgres.go', 'internal/hooks/hookspgfunc/hookspgfunc_test.go'):
         file = source / path
         text = file.read_text()
@@ -129,8 +139,8 @@ def sources(cache, path):
         add(arc, 'minimize.sh', (LOCK / 'minimize.sh').read_bytes())
         for name, pin in REST.items():
             data = fetch(cache, *pin)
-            if name == 'rest.tgz':
-                add(arc, 'rest.tar', gzip.decompress(data))
+            if name.endswith('.tgz'):
+                add(arc, name[:-4] + '.tar', gzip.decompress(data))
             else:
                 add(arc, name, data)
         stream = io.BytesIO()

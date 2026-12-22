@@ -164,17 +164,32 @@ class CompilerEvidence(unittest.TestCase):
         names = ('pgcommon', 'pgport', 'pq', 'Cffi', 'c', 'm-2.36', 'gcc', 'gcc_eh', 'stdc++', 'z',
                  'crypto', 'ssl', 'gmp')
         paths = [f'/lib/lib{n}.a' for n in names]
-        hashes = [('0' * 64 + '  ' + p) for p in paths]
+        hashes = [(sc.LIBFFI_SHA256 if p.endswith('/libCffi.a') else '0' * 64) + '  ' + p for p in paths]
 
         def inventory(files, lines):
             return sc.native_inventory({'linked.txt': '\n'.join(files).encode(),
                                         'native.sha256': '\n'.join(lines).encode()}, packages)
 
         self.assertEqual(inventory(paths, hashes)['libpq.a']['version'], '15.20')
+        self.assertEqual(inventory(paths, hashes)['libCffi.a']['version'], '3.8.3')
+        self.assertIn('libffi-3.8.3.tar.gz', sc.rebuild.REST['ffi.tgz'][0])
+        with self.assertRaisesRegex(ValueError, 'libffi'):
+            inventory(paths, [line.replace(sc.LIBFFI_SHA256, '0' * 64) for line in hashes])
         for files, lines in [(paths + ['/lib/other.a'], hashes), (paths, hashes + hashes[:1]),
                              (paths, hashes[1:]), (paths[1:], hashes[1:])]:
             with self.assertRaises(ValueError):
                 inventory(files, lines)
+
+    def test_native_matches_require_exact_versions_and_do_not_duplicate_shared_origins(self):
+        archives = {name: dict(package='libc6-dev', version='1') for name in ('libm.a', 'libc.a')}
+        archives['libCffi.a'] = dict(package='libffi', version='3.8.3')
+        hit = dict(package='libc6-dev', version='1', severity='HIGH', id='ADV')
+        findings = [hit, dict(hit, version='2'), dict(hit, package='libc6'),
+                    dict(hit, package='libffi', version='3.8.3')]
+        matches = sc.native_advisories(archives, findings)
+        self.assertEqual(matches, [dict(hit, archives=['libc.a', 'libm.a'])])
+        self.assertNotIn('archives', hit)
+        self.assertEqual(sc.decide([dict(target='compiler', findings=findings)], {}), 'blocked')
 
     def test_os_inventory_is_required_and_critical_still_blocks(self):
         result = dict(Class='os-pkgs', Type='debian', Packages=[dict(Name='demo', Version='1')],
@@ -275,6 +290,23 @@ class Policy(unittest.TestCase):
         self.assertTrue(record['gaps'])
         with self.assertRaises(ValueError):
             sc.supplement(c, item, dict(record, image_id=base['image_id']))
+
+    def test_local_fork_requires_all_and_only_reviewed_production_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = {}
+            for name in ('go.mod', 'godotenv.go', 'parser.go'):
+                (root / name).write_bytes(name.encode())
+                files[name] = sc.sha(root / name)
+            (root / 'parser_test.go').touch()
+            sc.rebuild.check_fork(root, files)
+            with self.assertRaises(ValueError):
+                sc.rebuild.check_fork(root, dict(files, **{'parser.go': '0' * 64}))
+            with self.assertRaises(ValueError):
+                sc.rebuild.check_fork(root, {'go.mod': files['go.mod']})
+            (root / 'extra.go').touch()
+            with self.assertRaises(ValueError):
+                sc.rebuild.check_fork(root, files)
 
     def test_local_fork_source_preserves_missing_version_gap(self):
         source = sc.transport.read_json(sc.ROOT / 'toolkit/auth-source.json')

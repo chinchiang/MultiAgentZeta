@@ -6,9 +6,9 @@
     "layer": "sha256:60df83fd01220750ae09138205207171ead88ce70ef0fad7395f8a4616cec4f6"
   },
   "rest": {
-    "sha256": "97f721a133bf3e58bcd83ad73f065ba90c9fdd19817ebc4fa2d6d93ad46172b8",
+    "sha256": "d4faf08db0549f4ed3ad9ef322576f04b69f07456d67f0f829052a3e5f6a3790",
     "path": "bin/postgrest",
-    "version": "16.8-maz.1",
+    "version": "16.8-maz.2",
     "base_id": "sha256:471ab3e35906f71ebb52d4c36a68269a16e203571b9ea87d7f2261edf605aebe"
   }
 }

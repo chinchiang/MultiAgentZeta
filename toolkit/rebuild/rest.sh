@@ -5,6 +5,38 @@ export LC_ALL=C.UTF-8 SOURCE_DATE_EPOCH=1796896432 TZ=UTC
 export CABAL_DIR=/build/cabal PATH=/build/pg/bin:$PATH
 mkdir -p "$CABAL_DIR" postgrest
 bash minimize.sh
+# Replace only the static RTS archive inside this disposable compiler. Compile
+# a call against the GHC headers to catch an incompatible libffi ABI.
+tar xf ffi.tar
+(
+    cd libffi-3.8.3
+    ./configure --disable-shared --enable-static --disable-docs --disable-multi-os-directory
+    make -j3
+    rts=(/opt/ghc/9.12.4/lib/ghc-9.12.4/lib/*/rts-1.0.3)
+    test "${#rts[@]}" = 1
+    target=${rts[0]}/libCffi.a
+    echo "0483f5af6743109a0a41a00b9eff1b92a5e24b03a32d1bac152cebdd8517d481  $target" | sha256sum -c -
+    archive=(*-linux-gnu/.libs/libffi.a)
+    test "${#archive[@]}" = 1
+    install -m 0644 "${archive[0]}" "$target"
+    test -f "${rts[0]}/include/ffi.h"
+    cat > check.c <<'C'
+#include <ffi.h>
+static int twice(int x) { return x * 2; }
+int main(void) {
+    ffi_cif cif;
+    ffi_type *types[] = { &ffi_type_sint };
+    int x = 21;
+    void *args[] = { &x };
+    ffi_arg result = 0;
+    if (ffi_prep_cif(&cif, FFI_DEFAULT_ABI, 1, &ffi_type_sint, types) != FFI_OK) return 1;
+    ffi_call(&cif, FFI_FN(twice), &result, args);
+    return result != 42;
+}
+C
+    gcc -I"${rts[0]}/include" check.c "$target" -o check
+    ./check
+)
 tar -xf rest.tar -C postgrest --strip-components=1
 tar -xjf postgres.tar.bz2
 cd postgresql-15.20

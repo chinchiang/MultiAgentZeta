@@ -1,6 +1,6 @@
 {
   "compiler": "registry-1.docker.io/library/haskell@sha256:163f0f5d06a062fcaa73ead99181d76405c6a8a0de93e3c8a3057621c7f4bc5c",
-  "rest": "97f721a133bf3e58bcd83ad73f065ba90c9fdd19817ebc4fa2d6d93ad46172b8",
+  "rest": "d4faf08db0549f4ed3ad9ef322576f04b69f07456d67f0f829052a3e5f6a3790",
   "files": {
     "initial.status": "f179abe4440cd9a70e40485095c7c47f030eddae86623d2fdd7dc5159b2b298a",
     "builder.status": "2554ad458ede905d773e8b23a975c6ee341dad44b748286d93be45301c5ae603",
@@ -10,7 +10,7 @@
     "zlib.symbols": "824a15f04e483713f56f9e92c0eab11f3d651cda8dfa94006a95600243d0ce41",
     "numeric.symbols": "8f85acfdcc8738f0a33178e6403857698ad8e6cb516f35d0dd4ca187d9835ef9",
     "linked.txt": "6a673c29f096eafc8c148074e1b341d39abfd4f72bc9f2b7d63e4a222802b3f7",
-    "native.sha256": "c5129fc551e3d8060786d2e7c3854b7375ae7f504ad3b5adfd735f37f8da0a2c"
+    "native.sha256": "9d8be29cb2e42cb1447fb0a3831b5e6106c5524284e473876dda2dec75ae6bd7"
   },
   "packages": {
     "builder.status": [
