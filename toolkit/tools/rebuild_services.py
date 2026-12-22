@@ -1,0 +1,167 @@
+"""Prepare the E1 service binaries from locked sources, before scanning or starting a sample."""
+import argparse
+import concurrent.futures
+import hashlib
+import io
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[2]
+if __name__ == '__main__':
+    sys.path.insert(0, str(ROOT))
+
+from toolkit import transport
+
+LOCK = ROOT / 'toolkit/rebuild'
+OUT = ROOT / 'scratch/service-updates'
+COMPILER = 'registry-1.docker.io/library/haskell@sha256:163f0f5d06a062fcaa73ead99181d76405c6a8a0de93e3c8a3057621c7f4bc5c'
+GO = ('https://dl.google.com/go/go1.27.5.linux-amd64.tar.gz',
+      '174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91')
+AUTH = ('https://codeload.github.com/supabase/auth/tar.gz/2732acc2ae3ded09b71f5964decc631b8a2fe6bb',
+        'ab833d2e584e6ffd3477cd620308c978b71167780bf49aa233517f04ba3f1630')
+REST = {
+    'rest.tgz': ('https://codeload.github.com/PostgREST/postgrest/tar.gz/c1ea2f684ac2a8c7b7820a3462bc0e2fcef6f11f',
+                 'd96570b76b474fe13f1632cd09c29ecb292f2188cc8b5a5d74553be2892cb476'),
+    'postgres.tar.bz2': ('https://security.debian.org/debian-security/pool/updates/main/p/postgresql-15/postgresql-15_15.20.orig.tar.bz2',
+                         '30e65cbbb771a39b553ed2df7e65622e65647aed55dbc19bd0fe853ff0a08442'),
+    'ssl.deb': ('https://security.debian.org/debian-security/pool/updates/main/o/openssl/libssl-dev_3.0.22-1~deb12u2_amd64.deb',
+                'c5f948bf6cd6e8e6e8539364bed3280ff67bc2e058de484a1f6cce8d5afcc90e'),
+}
+
+
+def checked(data, expected):
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError('source checksum mismatch')
+    return data
+
+
+def fetch(cache, url, expected):
+    path = cache / expected
+    if path.is_file():
+        return checked(path.read_bytes(), expected)
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(url, timeout=90) as response:
+                data = checked(response.read(128 * 1024 * 1024), expected)
+            path.write_bytes(data)
+            return data
+        except OSError:
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+
+
+def auth(cache, work):
+    for dep in (GO, AUTH):
+        with tarfile.open(fileobj=io.BytesIO(fetch(cache, *dep))) as source:
+            source.extractall(work, filter='data')
+    source, = work.glob('auth-*')
+    for path in ('internal/utilities/postgres.go', 'internal/hooks/hookspgfunc/hookspgfunc_test.go'):
+        file = source / path
+        text = file.read_text()
+        if text.count('"github.com/jackc/pgconn"') != 1:
+            raise ValueError('unexpected pgconn imports')
+        file.write_text(text.replace('"github.com/jackc/pgconn"', '"github.com/jackc/pgx/v5/pgconn"'))
+    for file in ('go.mod', 'go.sum'):
+        shutil.copyfile(LOCK / file, source / file)
+    env = {'PATH': str(work / 'go/bin') + os.pathsep + os.defpath, 'HOME': str(work),
+           'GOPATH': str(cache / 'gopath'), 'GOCACHE': str(cache / 'gocache'),
+           'GOTOOLCHAIN': 'local', 'CGO_ENABLED': '0', 'GOAMD64': 'v1', 'GOOS': 'linux', 'GOARCH': 'amd64',
+           'GOPROXY': 'https://proxy.golang.org|direct', 'GIT_TERMINAL_PROMPT': '0'}
+    def go(*args):
+        subprocess.run(['go', *args], env=env, cwd=source, check=True, timeout=1200)
+    go('build', '-mod=readonly', '-buildvcs=false', '-trimpath', '-ldflags',
+       '-X github.com/supabase/auth/internal/utilities.Version=v2.200.0-maz.1', '-o', str(work / 'auth'), '.')
+    go('mod', 'verify')
+    if any((source / file).read_bytes() != (LOCK / file).read_bytes() for file in ('go.mod', 'go.sum')):
+        raise ValueError('Go lock changed')
+    if os.environ.get('GITHUB_ACTIONS') == 'true':
+        go('test', '-mod=readonly', './internal/utilities')
+
+
+def add(archive, name, data):
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    archive.addfile(info, io.BytesIO(data))
+
+
+def package(cache, key, pin):
+    name, version = key.split('/')
+    pkg = f'{name}-{version}'
+    url = 'https://hackage.haskell.org/package/' + pkg + '/'
+    data = fetch(cache, url + pkg + '.tar.gz', pin['archive'])
+    if pin['revision']:
+        revision = fetch(cache, url + 'revision/' + str(pin['revision']) + '.cabal', pin['cabal'])
+    else:
+        with tarfile.open(fileobj=io.BytesIO(data)) as arc:
+            revision = checked(arc.extractfile(f'{pkg}/{name}.cabal').read(), pin['cabal'])
+    return pkg, data, key + '/' + name + '.cabal', revision
+
+
+def sources(cache, path):
+    pins = transport.read_json(LOCK / 'hackage.json')
+    with tarfile.open(path, 'w') as arc:
+        add(arc, 'rest.sh', (LOCK / 'rest.sh').read_bytes())
+        for name, pin in REST.items():
+            add(arc, name, fetch(cache, *pin))
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode='w:gz') as index, concurrent.futures.ThreadPoolExecutor(6) as pool:
+            for pkg, data, filename, revision in pool.map(lambda key: package(cache, key, pins[key]), sorted(pins)):
+                add(arc, f'package/{pkg}.tar.gz', data)
+                add(index, filename, revision)
+        add(arc, '00-index.tar.gz', stream.getvalue())
+
+
+def rest(cache, work):
+    path = work / 'inputs.tar'
+    sources(cache, path)
+    subprocess.run(['docker', 'pull', COMPILER], check=True, timeout=1200)
+    with path.open('rb') as source, (work / 'result.tar').open('wb') as out:
+        subprocess.run(['docker', 'run', '--rm', '--network=none', '--security-opt=no-new-privileges', '-i',
+                        '-w', '/build', '--entrypoint', 'bash', COMPILER, '-ec',
+                        'tar xf - && bash rest.sh >&2 && tar cf - rest postgrest/dist-newstyle/cache/plan.json'], stdin=source, stdout=out,
+                       check=True, timeout=6500)
+    with tarfile.open(work / 'result.tar') as result:
+        plan = transport.loads_bounded(result.extractfile('postgrest/dist-newstyle/cache/plan.json').read())
+        units = sorted({entry['pkg-name'] + '/' + entry['pkg-version'] for entry in plan['install-plan']})
+        if units != transport.read_json(LOCK / 'units.json'):
+            raise ValueError('Cabal plan differs from lock')
+        (work / 'rest').write_bytes(result.extractfile('rest').read(128 * 1024 * 1024))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cache', type=Path, default=ROOT / 'scratch/service-cache')
+    parser.add_argument('--only', choices=['auth', 'rest'])
+    args = parser.parse_args()
+    cache = args.cache.resolve()
+    cache.mkdir(parents=True, exist_ok=True)
+    OUT.mkdir(parents=True, exist_ok=True)
+    for name, build in [('auth', auth), ('rest', rest)]:
+        if args.only and name != args.only:
+            continue
+        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+            work = Path(tmp)
+            print('Building', name, flush=True)
+            try:
+                build(cache, work)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                print(f'::error::Service build failed {name} {type(error).__name__}', flush=True)
+                raise
+            expected = transport.read_json(LOCK / 'binaries.json')[name]['sha256']
+            actual = hashlib.sha256((work / name).read_bytes()).hexdigest()
+            if actual != expected:
+                print(f'::error::Unexpected {name} digest {actual}', flush=True)
+                raise ValueError('executable checksum mismatch')
+            (work / name).replace(OUT / name)
+
+
+if __name__ == '__main__':
+    main()

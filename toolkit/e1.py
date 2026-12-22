@@ -404,6 +404,26 @@ def build_problem(recipe, matrix):
     return sandbox.limits(sb['resources'])[1]
 
 
+def build_runtime(pinned):
+    """Bind the sandbox to an immutable runtime, including package updates for Alpine."""
+    ref = f'{pinned["image"]}@{pinned["digest"]}'
+    if 'compatibility' not in pinned and '/library/alpine:' not in pinned['image']:
+        return ref
+    try:
+        inspect = ['docker', 'image', 'inspect', '--format', '{{.Id}}', ref]
+        result = _run(inspect, timeout=60)
+        if result.returncode:
+            if _run(['docker', 'pull', ref]).returncode:
+                raise ValueError('cannot pull base')
+            result = _run(inspect, timeout=60)
+        if result.returncode:
+            raise ValueError('cannot inspect base')
+        return kong_image.prepare(_run, result.stdout.strip(), pinned['compatibility'], 'busybox')
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, tarfile.TarError,
+            EOFError, subprocess.SubprocessError) as error:
+        raise _Stop(Blocked('source_build', 'cannot verify the sandbox image update', type(error).__name__)) from None
+
+
 def _build(project_dir, recipe, matrix):
     """Run the recipe's build commands in the sandbox (TK-SBX-008). Returns the build record without the
     commands' output, or None when the recipe has no build command."""
@@ -415,7 +435,7 @@ def _build(project_dir, recipe, matrix):
         return None
     pinned = matrix['build_images'][sb['build_image']]
     record = sandbox.run(project_dir, f'maz_build_{_project_config(project_dir)["project_id"]}',
-                         f'{pinned["image"]}@{pinned["digest"]}', sb['build_commands'],
+                         build_runtime(pinned), sb['build_commands'],
                          sandbox.limits(sb['resources'])[0])
     output = '\n'.join(f'[build command {i}] exit {c["exit_code"]}, limit {c["limit"]}\n{c["output"]}'
                        for i, c in enumerate(record['commands'], 1))
@@ -1010,7 +1030,7 @@ def _service_images(env, matrix, step):
             raise _Stop(Blocked(step, f'service image {image} does not match the pinned repository and digest'))
         verified[name] = image_id
     # Bind all derived runtimes to their upstream images before assigning CLI tags.
-    for name in ('auth', 'db', 'kong'):
+    for name in ('auth', 'db', 'kong', 'rest'):
         try:
             verified[name] = kong_image.prepare(_run, verified[name], services[name]['compatibility'], name)
         except (ValueError, KeyError, TypeError, AttributeError, OSError, tarfile.TarError,
@@ -1064,12 +1084,12 @@ def _running_services(env, matrix, step):
                 or pin.get('cli_cache') != CLI_CACHE[name]
                 or env.image_sources.get(name) != (pin.get('image'), pin.get('digest'))):
             raise _Stop(Blocked(step, f'{name} is not running the verified service image'))
-        if name in ('auth', 'db', 'kong'):
+        if name in ('auth', 'db', 'kong', 'rest'):
             if actual.stdout.strip() != pin['compatibility']['runtime_id']:
                 raise _Stop(Blocked(step, f'{name} runtime differs from the support matrix'))
             services[name] = {**item, 'image_digest': actual.stdout.strip(), 'origin': pin['image'],
                               'origin_digest': pin['digest'], 'update_digest': pin['compatibility']['update']}
-            if name == 'kong':
+            if 'layer' in pin['compatibility']:
                 services[name]['layer_digest'] = pin['compatibility']['layer']
         else:
             services[name] = {**item, 'image': pin['image'], 'image_digest': pin['digest']}
@@ -1228,6 +1248,7 @@ def reset(env, matrix=None):
         raise
 
 
+# TK-SBX-009: only the E1 state identified by the reset recipe is restored.
 def _reset(env, matrix):
     env.image_ids = _service_images(env, matrix, 'snapshot_reset')
     _running_services(env, matrix, 'snapshot_reset')

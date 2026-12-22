@@ -42,8 +42,8 @@ jobs:
     # counted: 48006620562 2026-12-08 failed after 44m05s: every case of lax-update-policy after its first
     # three was blocked, most likely by a reset of the stack that failed (inferred from the shape: the log gave
     # no reason; the env tests print it now); the same code passed before and after it.
-    # Limit = longest x 2 (53m23s x 2 = 106m46s, rounded up to whole minutes); re-measure when it grows.
-    timeout-minutes: 107
+    # Allow the previous 107 minutes plus source builds and supplemental release tests.
+    timeout-minutes: 180
     steps:
       # Actions are pinned by commit, as the toolkit's own tools are pinned by digest (TK-SUP-002).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -97,6 +97,9 @@ jobs:
           python3 -m venv .venv
           .venv/bin/python -I -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r toolkit/requirements.lock
 
+      - name: Rebuild and verify service binaries
+        run: .venv/bin/python -I toolkit/tools/rebuild_services.py
+
       - name: Pull the build images pinned by the support matrix
         # The sandbox runs a build image by its digest, so pulling it here changes nothing about what runs. Left
         # to the first sandbox test, a registry that refuses the pull surfaced about 35 minutes into the run as
@@ -122,17 +125,17 @@ jobs:
 
       - name: Run release acceptance on a separate clean runner
         if: matrix.check == 'release-acceptance'
+        env:
+          MAZ_ENV_TESTS: '1'
         run: .venv/bin/python -I toolkit/tests/acceptance_set.py run --mode release --out "$RUNNER_TEMP/release"
 
       - name: Summarize acceptance without exposing sample reports
         if: "!cancelled() && matrix.check == 'release-acceptance'"
         run: |
           record="$RUNNER_TEMP/release/acceptance/acceptance.json"
-          jq -er '.groups[] | select(.group | test("^AG-[0-9]+$")) |
-            select(.result == "passed" or .result == "not_passed") |
-            "::notice title=Release::\(.group) \(.result)"' "$record"
           jq -er 'select(.overall_status | test("^[a-z_]+$")) |
-            "::notice title=Release::\(.overall_status) open items=\(.open_items | length) uncovered=\(.not_evaluated | length)"' "$record"
+            [.groups[] | select(.result != "passed" and (.group | test("^AG-[0-9]+$"))) | .group] as $failed |
+            "::notice title=Release::\(.overall_status) groups=\(.groups | length) failed=\($failed | join(",")) open=\(.open_items | length) uncovered=\(.not_evaluated | length)"' "$record"
 
       - name: Retain only the release summary
         if: "!cancelled() && matrix.check == 'release-acceptance'"

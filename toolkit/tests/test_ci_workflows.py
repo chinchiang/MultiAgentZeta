@@ -72,6 +72,12 @@ class EnvTestsTriggerOnRustChanges(unittest.TestCase):
         from toolkit.tools import rtm
         rows = rtm.collect()
         self.assertEqual(len(rows), 141)
+        import json
+        overrides = json.loads((rtm.REPO / 'docs/toolkit/tools/groups.json').read_text())['overrides']
+        assigned = {r['id']: r['group'] for r in rows}
+        for group, requirements in overrides.items():
+            for req in assigned.keys() & set(requirements):
+                self.assertEqual(assigned[req], group, req)
         implementations = {row['id']: row['impl'] for row in rows}
         self.assertIn('toolkit/tools/scan_secrets.py', implementations['TK-SEC-010'])
         self.assertIn('toolkit/tools/fetch-supabase-cli.sh', implementations['TK-SUP-002'])

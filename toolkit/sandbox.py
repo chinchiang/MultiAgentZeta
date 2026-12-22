@@ -172,6 +172,7 @@ def _limit_hit(name, failed):
     return None
 
 
+# TK-ARC-002: keep build code outside the control and observer zones.
 def run(project_dir, name, image, commands, limit):
     """Run the build commands, in order, in one sandbox named `name` from `image` (a reference with its digest).
 

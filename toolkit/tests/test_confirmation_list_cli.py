@@ -27,6 +27,7 @@ class ConfirmationListCliTests(unittest.TestCase):
         code = confirmation_list.main(list(argv), out=out, err=err)
         return code, out.getvalue(), err.getvalue()
 
+    # TK-REQ-001, TK-REQ-015: even high-impact template entries start pending.
     def test_generate_creates_pending_list_and_refuses_overwrite(self):
         code, out, err = self.run_cli('generate', '--control-dir', str(self.ctrl))
         self.assertEqual(code, 0, err)

@@ -23,7 +23,12 @@ def parse_v01_requirements(repo=REPO):
     spec = (Path(repo) / 'docs' / 'toolkit' / 'spec.md').read_text(encoding='utf-8').splitlines()
     groups = json.loads((Path(repo) / 'docs' / 'toolkit' / 'tools' / 'groups.json').read_text(encoding='utf-8'))
     domain_group = groups.get('area_default', {})
-    override = groups.get('overrides', {})
+    override = {}
+    for group, members in groups.get('overrides', {}).items():
+        for req_id in members:
+            if req_id in override:
+                raise ValueError(f'duplicate group assignment for {req_id}')
+            override[req_id] = group
     reqs, current = [], None
     for line in spec:
         m = REQ_HEAD_RE.match(line)

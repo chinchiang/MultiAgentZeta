@@ -53,9 +53,10 @@
              "compatibility": {"base_id": "sha256:aedef931f4dd62d188b56947d39e015c3bea0bfe8448a733623d7a76278cc520", "update": "sha256:63dde7c7f68e5f8ce43e856ef3274c837d4c177759ebff7fb91db63007873372", "runtime_id": "sha256:f6c5abaac5b8573e7fbb3e8c465c61135b4049ce501efa9ba2ceabddb3eebfa1"},
            "digest": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626"},
     "auth": {"image": "ghcr.io/supabase/gotrue:v2.200.0", "cli_cache": "supabase/gotrue:v2.197.0",
-             "compatibility": {"base_id": "sha256:2a33d094cb4af09ddf618caec6ad45ada2588b4cb9bb058113004591639435b5", "update": "sha256:fa1331ebe5b98d908f82d6b0230d440170d57c931cd1d859eb400e11f15a729c", "runtime_id": "sha256:b7a3b5f93a4e8a3081f411f8e406ed5ddf10137458b2a7bb56d839d8e626f654"},
+             "compatibility": {"base_id": "sha256:2a33d094cb4af09ddf618caec6ad45ada2588b4cb9bb058113004591639435b5", "update": "sha256:fa1331ebe5b98d908f82d6b0230d440170d57c931cd1d859eb400e11f15a729c", "layer": "sha256:60d92cdb37504a06beba9e4b9e055ab76ad33a59658bab2bfe7bf3fbd2432a96", "runtime_id": "sha256:c16670507bf6fc0068e76c84ec80146e18654ee3674b91617f989de8477e56bd"},
              "digest": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e"},
     "rest": {"image": "ghcr.io/supabase/postgrest:v16.8", "cli_cache": "supabase/postgrest:v16.5",
+             "compatibility": {"base_id": "sha256:471ab3e35906f71ebb52d4c36a68269a16e203571b9ea87d7f2261edf605aebe", "update": "sha256:98b9d1c168dfa2bc32035086bcf96588d2723dca004da58bf03924fe86b3bf62", "runtime_id": "sha256:c48e3362fa69c80fad9c52bda8da2afa4fdfacf56038b42648c1a7010bb01c5f"},
              "digest": "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe"},
     "kong": {"image": "registry-1.docker.io/library/kong:3.9.5", "cli_cache": "supabase/kong:2.8.1",
              "compatibility": {
@@ -66,10 +67,9 @@
              },
              "digest": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683"}
   },
-  "_build_images": "建置沙盒可用的映像（〈定義：建置沙盒〉）；配方以名稱指定，執行時以內容摘要拉取。摘要為多架構索引的摘要，2026-11-29 自映像登錄庫查得。",
+  "_build_images": "建置沙盒可用的映像（〈定義：建置沙盒〉）；配方以名稱指定，執行時以內容摘要拉取。摘要為多架構索引的摘要，busybox 使用 Alpine 加上已鎖定的 APK 更新，核對衍生映像 ID 後執行。",
   "build_images": {
-    "busybox": {"image": "registry-1.docker.io/library/busybox:1.37.0",
-                "digest": "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"}
+    "busybox": {"image": "registry-1.docker.io/library/alpine:3.25.1", "digest": "sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e", "compatibility": {"base_id": "sha256:846446f1570e732233d3026bfa80b922f2b2dee4a2bc9f0bf57825171ef9bd49", "update": "sha256:ebf6ead0db16f138d6fe33232b2e640830a7c8c163f04c8082a7b377fbba963c", "runtime_id": "sha256:49474871720bef21445fb9a4f8865189380ee468fa18721e4280f77f00f4e230"}}
   },
   "_changes": "固定內容的變更紀錄（TK-SUP-002，〈定義：v0.1 驗收〉 供應鏈固定）。每次變更一筆：日期、涉及的元件（名稱，或 kind:<種類> 表示該種類全部，只用於 Python 套件與 CI 動作）、所引用的執行測試時各元件固定的內容（pinned：外部元件的摘要、工具包規則的版本；kind:python_package 是 requirements.lock 的摘要，kind:ci_action 是各動作與其提交雜湊清單的摘要）、測試紀錄（變更後通過的 CI 執行）與回復方式。驗收以 pinned 比對現在的固定內容，不比對日期。變更只經由 PR 進入，PR 上的 CI 即測試紀錄；回復是還原該次提交，前一版的固定內容在版本歷史中。",
   "changes": [
@@ -140,6 +140,7 @@
     {"date": "2026-12-22", "components": ["auth", "db", "kong"],
      "pinned": {"auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e", "db": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626", "kong": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683"},
      "test_record": "PR 207. Alpine package hashes from run 50963588996 and layers from 50964107731. Ubuntu noble-security signed index checked. Runtime IDs in services. Pending E1 and release gates.",
-     "rollback": "Revert packages, image builder, matrix, audit and E1 together. Do not release the vulnerable bases."}
+     "rollback": "Revert packages, image builder, matrix, audit and E1 together. Do not release the vulnerable bases."},
+    {"date": "2026-12-22", "components": ["auth", "rest", "busybox"], "pinned": {"auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e", "rest": "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe", "busybox": "sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"}, "test_record": "PR #207. Compare the exact runtime IDs in audit, E1 and release acceptance. Pending independent review and release gates.", "rollback": "Revert the matrix, rebuild locks, runtime preparation and audit together. Recheck advisories before any use."}
   ]
 }

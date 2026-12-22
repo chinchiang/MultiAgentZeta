@@ -18,6 +18,7 @@ SCHEMA = json.loads((Path(__file__).parent / 'schemas' / 'report-v1.json').read_
 _VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
 
 
+# TK-DAT-003: validate against the versioned report schema.
 def _schema_problems(doc):
     return [f'{"/".join(map(str, e.absolute_path)) or "(report)"}: {e.message}' for e in _VALIDATOR.iter_errors(doc)]
 
@@ -1252,6 +1253,25 @@ ACCEPTANCE_KIND_LABELS = {'tool': '執行工具', 'service_image': '服務映像
 ACCEPTANCE_MISSING_LABELS = {'version': '版本', 'source': '來源', 'digest': '摘要', 'change_record': '變更紀錄（測試紀錄與回復方式）',
                              'tested_pin': '測試過現在固定內容的變更紀錄（所引用的執行測的是另一個固定內容）'}
 ACCEPTANCE_OPEN_LABELS = {'ground_truth_not_reviewed': '基準答案尚無第二人覆核（TK-VAL-013 要求由獨立證據與覆核確認）'}
+ACCEPTANCE_GROUP_LABELS.update({
+    'AG-03': '資料與權限隔離（補充案例）',
+    'AG-04': '預算限制（補充案例）',
+    'AG-05': '中斷與復原（補充案例）',
+    'AG-06': '證據完整性（補充案例）',
+    'AG-07': '覆蓋揭露（補充案例）',
+    'AG-09': 'E2 擁有權驗證（補充案例）',
+    'AG-10': '觀測者與行為者分離（補充案例）',
+    'AG-11': '模型審查任務（補充案例）',
+    'AG-12': '人工覆核（補充案例）',
+    'AG-13': '需求取得與確認（補充案例）',
+    'AG-14': '資料契約（補充案例）',
+    'AG-15': '模型適配（補充案例）',
+    'AG-18': '資料路由（補充案例）',
+    'AG-19': '環境建置（補充案例）',
+    'AG-20': '威脅建模與測試產生（補充案例）',
+    'AG-22': '量化評估（補充案例）',
+    'AG-23': '範圍與架構（補充案例）',
+})
 ACCEPTANCE_SCOPE_LABELS = {'other_groups': '其他驗收群組與其他條文'}
 ACCEPTANCE_RUN_LABELS = {'control': '對照樣本', 'undeterminable': '無法判定案例'}
 

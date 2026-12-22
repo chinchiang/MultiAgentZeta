@@ -25,7 +25,7 @@
 
 ## 工具包供應鏈
 
-安裝鎖定依賴後，在 Linux x86_64 執行 `.venv/bin/python -I toolkit/tools/supply_chain.py --out scratch/audit-001`。輸出含 CycloneDX SBOM、公告比對和建置來源紀錄。每次使用新目錄。發布門檻、例外、更新與回復見 [SECURITY.md](SECURITY.md)。
+安裝鎖定依賴後，在 Linux x86_64 的專用 Docker 主機先執行 `.venv/bin/python -I toolkit/tools/rebuild_services.py`，再執行 `.venv/bin/python -I toolkit/tools/supply_chain.py --out scratch/audit-001`。輸出含 CycloneDX SBOM、公告比對和建置來源紀錄。每次使用新目錄。發布門檻、例外、更新與回復見 [SECURITY.md](SECURITY.md)。
 
 ## 目錄
 
@@ -72,7 +72,7 @@ cargo build --locked --manifest-path rust/Cargo.toml
 .venv/bin/python -I -m unittest discover -s toolkit/tests -t . -p test_scan.py
 ```
 
-環境測試會啟動真的 Supabase 堆疊，跑一輪約 45 到 55 分鐘。用專用腳本讓它脫離目前的工作階段執行；腳本自己使用 `.venv`，不必先啟用：
+第一次執行 E1 前，請先依上方供應鏈步驟重建 GoTrue 與 PostgREST。環境測試會啟動真的 Supabase 堆疊，過往一輪約 45 到 55 分鐘，不含重建。用專用腳本讓它脫離目前的工作階段執行；腳本自己使用 `.venv`，不必先啟用：
 
 ```sh
 export MAZ_SUPABASE_BIN="$(toolkit/tools/fetch-supabase-cli.sh)"   # 取得並驗證固定版本的 Supabase CLI
@@ -138,7 +138,7 @@ export MAZ_SUPABASE_BIN="$(toolkit/tools/fetch-supabase-cli.sh)"
 
 ## 內附樣本的驗收
 
-`toolkit/tools/acceptance_run.py` 與 `toolkit/tests/acceptance_set.py run` 預設採 `--mode regression`，只判斷已評估群組。發布時加 `--mode release`，要求整體通過、獨立覆核完成且沒有待處理或未評估項目。目前樣本無法涵蓋全部要求，發布驗收預期回傳 1。兩個模式都保留評估紀錄。
+`toolkit/tools/acceptance_run.py` 與 `toolkit/tests/acceptance_set.py run` 預設採 `--mode regression`，只判斷已評估群組。發布時加 `--mode release`，要求整體通過、獨立覆核完成且沒有待處理或未評估項目。目前樣本無法涵蓋全部要求，發布驗收預期回傳 1。兩個模式都保留評估紀錄。發布驗收需在專用主機設定 `MAZ_ENV_TESTS=1` 並執行 `toolkit/tests/acceptance_set.py run --mode release`。該套件會額外執行 17 組控制測試，跳過或未執行的案例會阻擋驗收。涵蓋 23 組的部分案例仍不足以證明每條要求都通過。
 
 倉庫自己的樣本（`samples/object-authz`）有一組基準答案與七次執行。下面兩個指令是樣本維護者用的，放在 `toolkit/tests/` 而不是工具目錄：它會以樣本負責人的身分確認清單項目並簽發測試授權，這是工具包自己不做的事。
 

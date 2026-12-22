@@ -65,6 +65,7 @@ def generate(template, resources, s1_entries):
     resources are the resources under test as scope.resources gives them, {name, impact}.
     """
     in_scope = _s2_items(template, resources) + _s1_items(s1_entries, resources)
+    # TK-REQ-015: no pre-approval when generating the list.
     produced = {i['item_id'] for i in in_scope}
     unknown = [{'name': r, 'impact': []} for e in s1_entries for r in e['resources']]  # not under test: no categories
     out = [i for i in _s1_items(s1_entries, unknown) if i['item_id'] not in produced]

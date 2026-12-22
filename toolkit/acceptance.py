@@ -483,6 +483,35 @@ def _read_json(path):
         raise ValueError(f'{path} cannot be read: {transport.unreadable_reason(e)}') from e
 
 
+RELEASE_GROUPS = {f'AG-{i:02}' for i in range(1, 24)}
+
+
+def include_controls(record, controls):
+    # Only the repository's acceptance runner supplies results, never untrusted CLI input.
+    original = {g['group'] for g in record['groups']}
+    if set(controls['groups']) != RELEASE_GROUPS - original:
+        raise ValueError('missing or duplicate supplemental group')
+    for name, group in controls['groups'].items():
+        selected, passed = group['selected'], group['passed']
+        ok = (bool(selected) and len(selected) == len(set(selected)) and sorted(passed) == sorted(selected)
+              and not any(group[k] for k in ('skipped', 'errors', 'failures')) and group['result'] == 'passed')
+        record['groups'].append({'group': name, 'cases': len(selected), 'met': len(passed),
+                                 'result': 'passed' if ok else 'not_passed', 'control_cases': group})
+        if not ok:
+            record['result'] = 'not_passed'
+            if record['overall_status'] != 'blocked':
+                record['overall_status'] = 'not_passed'
+    record['groups'].sort(key=lambda g: g['group'])
+    record['controls_commit'] = controls['commit']
+    record['not_evaluated'] = [n for n in record['not_evaluated'] if n['scope'] != 'other_groups']
+    record['not_evaluated'].append({
+        'scope': 'other_groups', 'requirement': '〈定義：驗收群組〉',
+        'reason': '已執行所列案例。仍缺完整逐條驗收、E2 擁有權正向驗證、線上模型供應商驗證、'
+                  '完整基準線情境及事前登錄的信賴區間評估。'})
+    if record['overall_status'] == 'passed':
+        record['overall_status'] = 'partial'
+
+
 def release_ready(record):
     """A finite regression set alone cannot certify the release (〈定義：v0.1 驗收〉)."""
     source = record['ground_truth']
@@ -490,10 +519,13 @@ def release_ready(record):
             and not record['open_items'] and not record['not_evaluated']
             and _texts(source['reviewed_by']) and _texts(source['reviewed_at'])
             and _independent(source)
-            and bool(record['groups']) and all(g['result'] == 'passed' for g in record['groups']))
+            and len(record['groups']) == len(RELEASE_GROUPS)
+            and {g.get('group') for g in record['groups']} == RELEASE_GROUPS
+            and all(g.get('result') == 'passed' and g.get('cases', 0) > 0 and g['cases'] == g.get('met')
+                    for g in record['groups']))
 
 
-def main(argv, out, err):
+def main(argv, out, err, *, supplemental=None):
     """Evaluate sealed reports against a ground truth and write acceptance.json and acceptance.md. Nothing is
     run here: the reports come from scan runs (toolkit/tools/scan_run.py). Returns 0 when the selected gate
     passes, 1 otherwise, 2 on refused input."""
@@ -534,6 +566,8 @@ def main(argv, out, err):
     found, changes, kinds = repository_components()
     record = evaluate(ground_truth, {r['run']: reports.get(r['run']) for r in ground_truth['runs']}, found, changes,
                       kinds=kinds)
+    if supplemental is not None:
+        include_controls(record, supplemental)
     passed = release_ready(record) if args.mode == 'release' else record['result'] == 'passed'
     record['gate'] = {'mode': args.mode, 'result': 'passed' if passed else 'not_passed'}
     with open(directory / ACCEPTANCE_JSON, 'x', encoding='utf-8', newline='\n') as f:

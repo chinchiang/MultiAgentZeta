@@ -936,6 +936,8 @@ def render_acceptance_markdown(record):
                      + (f'{_code(run["run_id"])} | {RUN_LABELS[run["status"]]} |' if not run['problem']
                         else f'（無） | 沒有可用的報告：{_inline(run["problem"])} |'))
     lines += ['', '## 各驗收群組', '']
+    if 'controls_commit' in record:
+        lines += [f'補充案例的提交為 {_code(record["controls_commit"])}。個別測試名稱與結果列於 acceptance.json。', '']
     for group in record['groups']:
         lines.append(f'### {group["group"]} {ACCEPTANCE_GROUP_LABELS[group["group"]]}：{ACCEPTANCE_RESULT_LABELS[group["result"]]}')
         lines += ['', f'- **案例數**：{group["cases"]} 個，其中 {group["met"]} 個符合']

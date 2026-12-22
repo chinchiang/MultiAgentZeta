@@ -87,7 +87,10 @@ def build(out, fetch=False):
 
 def statement(out, revision):
     materials = ['toolkit/requirements.lock', 'rust/Cargo.lock', 'rust-toolchain.toml',
-                 'toolkit/support-matrix.json', 'toolkit/kong_image.py', 'toolkit/security_layer.py', 'toolkit/security-updates.json', 'toolkit/image-evidence.json', 'toolkit/auth-source.json', '.github/supply-exceptions.toml', 'toolkit/tools/supply_chain.py']
+                 'toolkit/support-matrix.json', 'toolkit/kong_image.py', 'toolkit/security_layer.py', 'toolkit/security-updates.json', 'toolkit/image-evidence.json', 'toolkit/auth-source.json', '.github/supply-exceptions.toml', 'toolkit/tools/supply_chain.py',
+                 'toolkit/tools/rebuild_services.py']
+    materials.extend('toolkit/rebuild/' + file for file in (
+        'binaries.json', 'go.mod', 'go.sum', 'hackage.json', 'rest.sh', 'units.json'))
     return {'_type': 'https://in-toto.io/Statement/v1',
             'subject': [{'name': n, 'digest': {'sha256': sha(out / n)}}
                         for n in ('maz-secrets', 'bom.cdx.json', 'audit.json')],
@@ -311,7 +314,20 @@ def hackage_findings(evidence):
 
 def supplement(c, item, record):
     # These are reviewed observations of the pinned amd64 filesystem, not advisory coverage.
-    if c['component'] == 'auth':
+    name = c['component']
+    if 'upstream' in record and name in ('rest', 'auth', 'busybox'):
+        section = 'build_images' if name == 'busybox' else 'services'
+        pin = e1.load_matrix()[section][name]
+        require(c['digest'] == pin['digest'] and record['image_id'] == pin['compatibility']['runtime_id'],
+                'unverified derived image')
+        if name == 'busybox':
+            return  # APK inventory checked in updated_scan. Never attach the old standalone SPDX.
+        binary = security_layer.binary_pin(name)
+        record['rebuilt_binary'] = binary
+        item.setdefault('components', []).append(component(
+            'file', binary['path'], binary['version'], item['bom-ref'] + '/rebuilt',
+            binary['sha256'], evidence='toolkit/rebuild/binaries.json'))
+    if name == 'auth':
         source = transport.read_json(ROOT / 'toolkit/auth-source.json')
         require(source['index_digest'] == c['digest'] and source['image_id'] == record.get('upstream', record)['image_id'],
                 'stale GoTrue source evidence')
@@ -334,6 +350,30 @@ def supplement(c, item, record):
     if c['component'] not in ('rest', 'busybox'):
         return
     evidence = transport.read_json(ROOT / 'toolkit/image-evidence.json')[c['component']]
+    if 'rebuilt_binary' in record:
+        base = record['upstream']
+        require(base['image_id'] == evidence['image_id'] and base['diff_ids'] == evidence['diff_ids']
+                and evidence['index_digest'] == c['digest'], 'unexpected PostgREST base')
+        base['findings'].extend(hackage_findings(evidence))
+        units = transport.read_json(ROOT / 'toolkit/rebuild/units.json')
+        archives = transport.read_json(ROOT / 'toolkit/rebuild/hackage.json')
+        require(archives.keys() <= set(units),
+                'inconsistent Cabal plan')
+        record['hsec_commit'] = evidence['hsec_commit']
+        record['build_plan_units'] = len(units)
+        for advisory in evidence['hsec']:
+            matches = [key.split('/')[1] for key in units if key.split('/')[0] == advisory['package']]
+            require(matches, 'missing reviewed package')
+            for version in matches:
+                record['findings'].extend(hackage_findings(dict(
+                    evidence, hsec=[advisory], haskell_units={advisory['package']: version})))
+        record['gaps'].append('static native library advisory coverage incomplete')
+        for unit in units:
+            package, version = unit.split('/')
+            entry = archives.get(package + '/' + version, {})
+            item['components'].append(component('library', package, version, item['bom-ref'] + '/unit/' + unit,
+                                                entry.get('archive'), evidence='toolkit/rebuild/units.json'))
+        return
     require(evidence['index_digest'] == c['digest'] and record['image_id'] == evidence['image_id']
             and record['diff_ids'] == evidence['diff_ids'] and evidence['files'], 'stale image evidence')
     for f in evidence['files']:
@@ -369,7 +409,8 @@ def check_installed(name, packages):
 
 
 def updated_scan(binary, cache, name, ref, base):
-    pin = e1.load_matrix()['services'][name]['compatibility']
+    section = 'build_images' if name == 'busybox' else 'services'
+    pin = e1.load_matrix()[section][name]['compatibility']
     require(base['image_id'] == pin['base_id'], 'base config mismatch')
     run('docker', 'pull', '--platform=linux/amd64', ref)
     with tempfile.TemporaryDirectory() as directory:
@@ -380,11 +421,15 @@ def updated_scan(binary, cache, name, ref, base):
         require(kong_image.assemble(source, target, pin['base_id'], name, update) == pin['runtime_id'],
                 'runtime config mismatch')
         record, packages = scan(binary, cache, ref, archive=target, runtime=pin)
-    require(record['diff_ids'] == base['diff_ids'] + [pin['update']] + ([pin['layer']] if name == 'kong' else []),
+    require(record['diff_ids'] == base['diff_ids'] + [pin['update']] + ([pin['layer']] if 'layer' in pin else []),
             'runtime ancestry mismatch')
-    check_installed(name, packages)
+    if name != 'rest':
+        check_installed(name, packages)
+    if name == 'auth':
+        require({('github.com/jackc/pgx/v5', 'v5.13.0'), ('github.com/gobuffalo/pop/v6', 'v6.4.1')} <= packages.keys()
+                and all(pkg != 'github.com/jackc/pgproto3/v2' for pkg, _ in packages), 'unexpected Go module graph')
     record['upstream'] = base
-    record['security_update'] = security_layer.pins()[name]
+    record['security_update'] = {'packages': {}} if name == 'rest' else security_layer.pins()[name]
     record['gaps'].extend(gap for gap in base['gaps'] if gap not in record['gaps'])
     return record, packages
 
@@ -395,7 +440,7 @@ def image_scan(binary, cache, c, item):
             record, packages = scan(binary, cache, ref)
         except subprocess.CalledProcessError:
             continue
-        if c['component'] in ('auth', 'db', 'kong'):
+        if c['component'] in ('auth', 'db', 'kong', 'rest', 'busybox'):
             try:
                 record, packages = updated_scan(binary, cache, c['component'], ref, record)
                 item['properties'].append({'name': 'maz:runtime-id', 'value': record['image_id']})

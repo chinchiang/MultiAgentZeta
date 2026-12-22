@@ -2,6 +2,8 @@
 
 ## 重跑與判讀
 
+完整稽核與 E1 啟動前須先執行 `.venv/bin/python -I toolkit/tools/rebuild_services.py`。
+
 在乾淨的 Linux x86_64 工作區，依 README 安裝鎖定的 Python 套件並備妥指定的 Rust 工具鏈。使用自己的空白或可信快取，避免和其他使用者共用可寫目錄。
 
 ```sh
@@ -9,7 +11,7 @@
 .venv/bin/python -I toolkit/tools/supply_chain.py --verify --out scratch/audit-001
 ```
 
-第一個命令每次用新目錄。完整檢查回傳 0 表示通過，1 表示阻擋，2 表示執行失敗。任何非零狀態都不得發布。加上 `--inventory-only` 只在本機離線建置並產生清單，需已備妥依賴，成功回傳 0 時公告狀態仍是 `not_evaluated`。第二個命令比對本機來源、工具版本、材料與產物摘要，無法驗證簽章或取代發布檢查。
+稽核命令每次用新目錄。完整檢查回傳 0 表示通過，1 表示阻擋，2 表示執行失敗。任何非零狀態都不得發布。加上 `--inventory-only` 只在本機離線建置並產生清單，需已備妥依賴，成功回傳 0 時公告狀態仍是 `not_evaluated`。驗證命令比對本機來源、工具版本、材料與產物摘要，無法驗證簽章或取代發布檢查。
 
 | 檔案 | 範圍與限制 |
 | --- | --- |
@@ -68,7 +70,7 @@ Kong 3 以已驗證的官方映像為基底。工具加入權限 0700 的 /home/
 
 ## 安全修補與發布驗證
 
-在專用 Linux amd64 Docker 主機執行。GoTrue、Postgres 和 Kong 先核對上游摘要，再下載 `toolkit/security-updates.json` 指定的套件並核對 SHA-256。僅在無網路的臨時容器內以 root 執行發行版套件管理器與安裝腳本。E1 保留服務原本的使用者。封裝套件檔與實際安裝紀錄後，比對固定的層摘要與配置 ID。套件下架或內容不同即停止，不得自動接受替代版。更新時重新核對發行版簽署資料、套件內容和兩次獨立建置結果。
+在專用 Linux amd64 Docker 主機執行。GoTrue、Postgres、Alpine 和 Kong 先核對上游摘要，再下載 `toolkit/security-updates.json` 指定的套件並核對 SHA-256。僅在無網路的臨時容器內以 root 執行發行版套件管理器與安裝腳本。E1 保留服務原本的使用者。封裝套件檔與實際安裝紀錄後，比對固定的層摘要與配置 ID。套件下架或內容不同即停止，不得自動接受替代版。更新時重新核對發行版簽署資料、套件內容和兩次獨立建置結果。
 
 Trivy 另掃描完整修補映像，核對來源層和新增層。稽核報告的 upstream 保留基底公告，執行映像的例外需另以該配置 ID 評估。修補映像失敗時列出基底風險並阻擋發布。GitHub 的 release-acceptance 在另一台乾淨執行機跑發布模式，未評估或缺少獨立審查均不通過。main 簽署後由唯讀工作下載同次建置產物，驗證摘要、簽署流程、來源提交及分支。
 
@@ -80,4 +82,13 @@ Trivy 另掃描完整修補映像，核對來源層和新增層。稽核報告�
 - BusyBox 索引的 linux/amd64 關聯 SPDX 僅列出 busybox 1.37.0。subject 為空，也未列出 ELF 中觀察到的 glibc。保留不完整標記。
 - GoTrue 索引的 BuildKit 來源聲明列出 supabase/auth 提交。按該提交的 go.mod 追溯到內嵌 godotenv 目錄，記錄 Git tree 與來源聲明摘要於 `toolkit/auth-source.json`。建置使用本機內容，Git tree 不能證明二進位逐位元一致，仍需該分支的公告或可重現建置證據。
 
-已知阻擋項包含 [warp](https://github.com/haskell/security-advisories/blob/1e3dd91437a9d296b90b9d008136902d4dc0dce8/advisories/published/2026/HSEC-2026-0013.md)、scientific、base 以及 GoTrue 使用的 pgproto3/v2。不得以空白的 Trivy 套件清單判定安全。
+Sprint 3.1 上游映像的阻擋項包含 [warp](https://github.com/haskell/security-advisories/blob/1e3dd91437a9d296b90b9d008136902d4dc0dce8/advisories/published/2026/HSEC-2026-0013.md)、scientific、base 以及 GoTrue 使用的 pgproto3/v2。不得以空白的 Trivy 套件清單判定安全。
+
+## Sprint 3.2 候選執行映像
+
+使用 Linux amd64 專用主機與 Docker 傳統映像儲存。先依 README 安裝 Python 依賴。重建工具需要連網下載內容，請預留編譯時間與磁碟空間。GitHub runner 另執行上游 Go 網址驗證測試。Haskell 容器在無網路下編譯。只接受 `toolkit/rebuild/binaries.json` 中的 SHA-256，再以 `toolkit/support-matrix.json` 的衍生映像 ID 核對。若雜湊不符，須查明原因及獨立比對來源，禁止直接改寫鎖定值。
+
+- GoTrue 使用固定提交與 Go 1.27.5，改用 pgx v5 的 pgconn，核對 pop v6.4.1、pgx v5.13.0 及舊 pgproto3/v2 已移除。內嵌 godotenv 仍須人工核對公告。
+- PostgREST 16.8 使用 GHC 9.12.4 與未最佳化的靜態執行檔。核對 193 組來源壓縮檔及 Cabal 修訂、223 組套件版本的建置計畫。計畫含建置相依，不等於可達程式碼。warp 3.4.17、scientific 0.3.10.0、http2 5.4.14 已超出已審查公告的受影響範圍。base 4.21.2.0 仍符合 [HSEC-2023-0007](https://github.com/haskell/security-advisories/blob/1e3dd91437a9d296b90b9d008136902d4dc0dce8/advisories/published/2023/HSEC-2023-0007.md)，公告沒有列出修復版本。靜態原生函式庫（含 libpq 15.20、OpenSSL 3.0.22）的完整公告比對仍待補齊。
+- 配方名稱 busybox 現在使用 Alpine 3.25.1 加上 BusyBox 1.38.0-r13 等固定 APK。舊的獨立 BusyBox SPDX 僅作歷史證據。
+- 回復時一併還原支援矩陣、重建工具與鎖檔、掃描及啟動流程，在乾淨環境重新驗證。不得將回復視為安全放行。PR 檢查不具簽署權限，正式簽署及驗證仍須受信任的 main 推送通過稽核。

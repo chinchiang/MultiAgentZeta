@@ -59,11 +59,15 @@ def _read(archive, name):
 
 def runtime_config(raw, name, update):
     config = transport.loads_bounded(raw)
-    user = {'kong': 'kong', 'auth': 'supabase', 'db': ''}[name]
+    user = {'kong': 'kong', 'auth': 'supabase', 'db': '', 'rest': '1000', 'busybox': ''}[name]
     if (config['os'], config['architecture'], config['config'].get('User', '')) != ('linux', 'amd64', user):
         raise ValueError('unsupported service image')
     config['rootfs']['diff_ids'].append(update)
-    config['history'].append({'created_by': 'MultiAgentZeta: distribution security updates'})
+    label = 'rebuild PostgREST' if name == 'rest' else 'distribution security updates'
+    config['history'].append({'created_by': 'MultiAgentZeta: ' + label})
+    if name == 'auth':
+        config['rootfs']['diff_ids'].append(security_layer.binary_pin(name)['layer'])
+        config['history'].append({'created_by': 'MultiAgentZeta: rebuild GoTrue with pgx v5'})
     if name == 'kong':
         config['rootfs']['diff_ids'].append(digest(compatibility_layer()))
         config['config']['WorkingDir'] = '/opt/maz-kong'
@@ -95,6 +99,12 @@ def assemble(source, target, base_id, service, update):
         _add(dst, name, raw)
         _add(dst, 'updates/layer.tar', update)
         layers.append('updates/layer.tar')
+        if service == 'auth':
+            binary = security_layer.binary_layer(service)
+            if digest(binary) != security_layer.binary_pin(service)['layer']:
+                raise ValueError('GoTrue binary layer mismatch')
+            _add(dst, 'auth/layer.tar', binary)
+            layers.append('auth/layer.tar')
         if service == 'kong':
             _add(dst, 'home/layer.tar', compatibility_layer())
             layers.append('home/layer.tar')
@@ -104,10 +114,12 @@ def assemble(source, target, base_id, service, update):
 
 
 def prepare(run, base_id, pin, service='kong'):
-    fields = ('base_id', 'runtime_id', 'update') + (('layer',) if service == 'kong' else ())
+    fields = ('base_id', 'runtime_id', 'update') + (('layer',) if service in ('kong', 'auth') else ())
     if not isinstance(pin, dict) or not all(re.fullmatch('sha256:[0-9a-f]{64}', pin.get(k, '')) for k in fields):
         raise ValueError('invalid image digest')
     if base_id != pin['base_id'] or (service == 'kong' and digest(compatibility_layer()) != pin['layer']):
+        raise ValueError('unrecognized base or layer')
+    if service == 'auth' and pin['layer'] != security_layer.binary_pin(service)['layer']:
         raise ValueError('unrecognized base or layer')
     expected = pin['runtime_id']
     inspect = ['docker', 'image', 'inspect', '--format', '{{.Id}}', expected]

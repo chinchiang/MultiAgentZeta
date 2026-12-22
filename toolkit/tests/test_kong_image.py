@@ -99,8 +99,8 @@ class KongImage(unittest.TestCase):
             run.assert_not_called()
 
     def test_pinned_ancestry_for_every_updated_service(self):
-        services = e1.load_matrix()['services']
-        self.assertEqual(set(kong.security_layer.pins()), {'auth', 'db', 'kong'})
+        services = e1.load_matrix()['services'] | e1.load_matrix()['build_images']
+        self.assertEqual(set(kong.security_layer.pins()), {'auth', 'db', 'kong', 'busybox'})
         for name, update in kong.security_layer.pins().items():
             pin = services[name]['compatibility']
             self.assertEqual(pin['base_id'], update['base_id'])

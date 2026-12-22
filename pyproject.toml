@@ -40,4 +40,5 @@ toolkit = [
     "policy-templates/*.json",
     "review-bundle/*",
     "tools/*.sh",
+    "rebuild/*",
 ]

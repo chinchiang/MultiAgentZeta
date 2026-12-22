@@ -588,12 +588,31 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(record['gate'], {'mode': 'release', 'result': 'not_passed'})
         self.assertIn('**發布驗收**：未通過', (self.work / 'release/acceptance.md').read_text())
 
+    def test_supplemental_cases_cannot_promote_partial_results_or_ignore_skips(self):
+        from toolkit.tests import release_groups
+        good = dict(result='passed', selected=['one'], passed=['one'], skipped=0, failures=0, errors=0)
+        for delta in ({}, dict(skipped=1), dict(passed=[]), dict(errors=1), dict(failures=1),
+                      dict(selected=['one', 'one'], passed=['one', 'one'])):
+            record = dict(result='passed', overall_status='partial', not_evaluated=[],
+                          groups=[dict(group=g) for g in release_groups.PRIMARY])
+            controls = dict(commit='a' * 40, groups={g: good for g in release_groups.SUITES})
+            controls['groups']['AG-03'] = dict(good, **delta)
+            with self.assertRaises(ValueError):
+                acceptance.include_controls(record, dict(controls, groups={}))
+            acceptance.include_controls(record, controls)
+            self.assertEqual(len(record['groups']), 23)
+            self.assertEqual(record['overall_status'], 'not_passed' if delta else 'partial')
+            self.assertTrue(record['not_evaluated'])
+
     def test_release_requires_independent_review_and_every_group(self):
         source = dict(labelled_by='A', reviewed_by='B', reviewed_at='2026-12-22')
         record = dict(result='passed', overall_status='passed', open_items=[], not_evaluated=[],
-                      groups=[dict(result='passed')], ground_truth=source)
+                      groups=[dict(group=g, result='passed', cases=1, met=1) for g in sorted(acceptance.RELEASE_GROUPS)],
+                      ground_truth=source)
         self.assertTrue(acceptance.release_ready(record))
         for change in [dict(open_items=['review']), dict(not_evaluated=['coverage']), dict(groups=[]),
+                       dict(groups=record['groups'][:-1]), dict(groups=[record['groups'][0]] * 23),
+                       dict(groups=[{**g, 'met': 0} for g in record['groups']]),
                        dict(groups=[dict(result='not_evaluated')]), dict(ground_truth={**source, 'reviewed_by': 'A'}),
                        dict(ground_truth={**source, 'reviewed_by': ' a '})]:
             self.assertFalse(acceptance.release_ready({**record, **change}))

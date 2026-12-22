@@ -87,7 +87,32 @@ def normalize(raw):
     return stream.getvalue()
 
 
+def binary_pin(name):
+    return transport.read_json(Path(__file__).with_name('rebuild') / 'binaries.json')[name]
+
+
+def binary_layer(name):
+    """Only a locked executable can replace the vendor binary. Keep its original container user."""
+    pin = binary_pin(name)
+    expected_path = {'auth': 'usr/local/bin/auth', 'rest': 'bin/postgrest'}[name]
+    path = Path(__file__).resolve().parents[1] / 'scratch/service-updates' / name
+    with path.open('rb') as stream:
+        data = stream.read(128 * 1024 * 1024)
+    if pin['path'] != expected_path or hashlib.sha256(data).hexdigest() != pin['sha256']:
+        raise ValueError('rebuilt executable differs from lock')
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode='w', format=tarfile.USTAR_FORMAT) as archive:
+        entry = tarfile.TarInfo(expected_path)
+        entry.size, entry.mode = len(data), 0o555
+        archive.addfile(entry, io.BytesIO(data))
+    return output.getvalue()
+
+
 def build(name, base):
+    if name == 'rest':
+        if base != binary_pin(name)['base_id']:
+            raise ValueError('unexpected PostgREST base')
+        return binary_layer(name)
     pin = pins()[name]
     if base != pin['base_id']:
         raise ValueError('unexpected security update base')

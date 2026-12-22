@@ -201,7 +201,7 @@ def _setup_diagnostic(blocked):
     stage = blocked.step if blocked.step in e1.RECIPE_STEPS else 'setup'
     component = next((s for s in ('postgres', 'postgrest', 'gotrue', 'kong')
                       if s in blocked.reason.lower()), 'stack')
-    for name in ('auth', 'db', 'kong'):
+    for name in ('auth', 'db', 'kong', 'rest'):
         if blocked.reason == f'cannot verify {name} security update' and blocked.detail in (
                 'invalid image digest', 'unrecognized base or layer', 'unexpected base image',
                 'unsupported service image', 'invalid layer count', 'invalid layer', 'invalid Docker metadata',
@@ -434,7 +434,7 @@ class ServiceImageGate(unittest.TestCase):
             'other@sha256:' + 'f' * 64, pin['image'].rsplit(':', 1)[0] + '@' + pin['digest']]}]
             for name, pin in self.pins.items()}
         self.kong = self.pins['kong']['compatibility']
-        for name in ('kong', 'auth', 'db'):
+        for name in ('kong', 'auth', 'db', 'rest'):
             pin = self.pins[name]
             self.images[pin['image']][0]['Id'] = pin['compatibility']['base_id']
             self.ids[name] = pin['compatibility']['runtime_id']
@@ -912,6 +912,7 @@ def delete_as(env, identity, marker):
 class ResetEnv(unittest.TestCase):
     """快照與重置: after a reset the state equals the initial seed, and the identities work again."""
 
+    # TK-SBX-009: restoration of the E1 database, not an external queue.
     def test_reset_restores_the_seed_state(self):
         result = e1.prepare(SAMPLES / 'patched')
         self.assertIsInstance(result, e1.Ready, result)
@@ -980,7 +981,7 @@ class BuildInTheSandboxEnv(unittest.TestCase):
             build = result.profile['build_sandbox']
             self.assertEqual([(c['exit_code'], c['limit']) for c in build['commands']], [(0, None), (0, None)])
             self.assertEqual((build['network'], build['user']), ('none', '65534:65534'))
-            self.assertRegex(build['image'], r'busybox:[0-9.]+@sha256:[0-9a-f]{64}$')
+            self.assertEqual(build['image'], e1.load_matrix()['build_images']['busybox']['compatibility']['runtime_id'])
             self.assertEqual(build['limits'], {'cpus': 2, 'memory_mb': 2048, 'pids': 256, 'disk_mb': 1024, 'seconds': 600})
             self.assertTrue(build['not_covered'])
             self.assertNotIn('output', json.dumps(build))
@@ -1250,6 +1251,7 @@ class ObserverRoleEnv(unittest.TestCase):
         self.assertEqual(self.locks_on_documents(), before)
         self.assertEqual(before, [])
 
+    # TK-IDN-004, TK-ARC-003: the observer cannot assume provisioning privileges.
     def test_observer_is_not_privileged_and_cannot_become_service_role(self):
         ok, out = self.query("select rolsuper, rolcreaterole, rolcreatedb from pg_roles where rolname = current_user")
         self.assertEqual((ok, out), (True, 'f|f|f'))

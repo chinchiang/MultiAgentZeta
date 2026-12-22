@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   audit:
-    timeout-minutes: 45
+    timeout-minutes: 125
     runs-on: ubuntu-26.04
     outputs:
       digest: ${{ steps.build.outputs.digest }}
@@ -41,18 +41,8 @@ jobs:
           sudo systemctl restart docker
           test "$(docker info --format '{{.Driver}}')" = overlay2
 
-      - name: Measure the package-managed BusyBox candidate
-        run: |
-          docker pull registry-1.docker.io/library/alpine@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
-          .venv/bin/python - <<'PYTHON'
-          import hashlib, subprocess
-          from toolkit import security_layer as layer
-          base = 'sha256:846446f1570e732233d3026bfa80b922f2b2dee4a2bc9f0bf57825171ef9bd49'
-          cmd = ['docker', 'run', '--rm', '--pull=never', '--network=none', '--security-opt=no-new-privileges',
-                 '--user=0', '--entrypoint=/bin/sh', '-i', base, '-c', 'set -eu\ntar -xf - -C /tmp\n' + layer.ALPINE]
-          data = subprocess.run(cmd, input=layer.inputs(layer.pins()['auth']), stdout=subprocess.PIPE, check=True, timeout=300)
-          print('::notice title=Alpine layer::' + hashlib.sha256(layer.normalize(data.stdout)).hexdigest())
-          PYTHON
+      - name: Rebuild and verify service binaries
+        run: .venv/bin/python -I toolkit/tools/rebuild_services.py
 
       - name: Build and check dependencies and pinned images
         id: build

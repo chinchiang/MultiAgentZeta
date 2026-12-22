@@ -182,6 +182,21 @@ class Policy(unittest.TestCase):
         evidence['haskell_units'].update(warp='3.4.17', scientific='0.3.10.0', http2='5.4.14')
         self.assertEqual([f['package'] for f in sc.hackage_findings(evidence)], ['base'])
 
+    def test_derived_rest_keeps_base_findings_separate_and_blocks_incomplete_coverage(self):
+        pin = sc.e1.load_matrix()['services']['rest']
+        evidence = sc.transport.read_json(sc.ROOT / 'toolkit/image-evidence.json')['rest']
+        base = dict(image_id=evidence['image_id'], diff_ids=evidence['diff_ids'], findings=[])
+        record = dict(image_id=pin['compatibility']['runtime_id'], upstream=base, gaps=[], findings=[])
+        item = {'bom-ref': 'rest'}
+        c = dict(component='rest', digest=pin['digest'])
+        sc.supplement(c, item, record)
+        self.assertEqual([f['package'] for f in record['findings']], ['base'])
+        self.assertIn('warp', [f['package'] for f in base['findings']])
+        self.assertEqual(len([p for p in item['components'] if p['name'] == 'text']), 2)
+        self.assertTrue(record['gaps'])
+        with self.assertRaises(ValueError):
+            sc.supplement(c, item, dict(record, image_id=base['image_id']))
+
     def test_local_fork_source_preserves_missing_version_gap(self):
         source = sc.transport.read_json(sc.ROOT / 'toolkit/auth-source.json')
         c = {'component': 'auth', 'digest': source['index_digest']}
