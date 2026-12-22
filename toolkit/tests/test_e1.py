@@ -477,6 +477,9 @@ class ServiceImageGate(unittest.TestCase):
         elif cmd[:2] == ['docker', 'ps']:
             result = ''.join(f'supabase_{n}_sample\t{self.env.image_registry}/'
                              f'{self.pins[n]["cli_cache"]}\t\n' for n in self.running)
+        elif cmd[:3] == ['docker', 'container', 'inspect'] and cmd[-2] == e1._REST_LOCALE_CHECK:
+            self.assertEqual(cmd[-1], 'supabase_rest_sample')
+            result = getattr(self, 'locale_markers', 'ok')
         elif cmd[:3] == ['docker', 'container', 'inspect']:
             result = self.running[cmd[-1].split('_')[1]]
         else:
@@ -524,6 +527,14 @@ class ServiceImageGate(unittest.TestCase):
         self.images[self.pins['kong']['image']][0]['Id'] = self.kong['runtime_id']
         with self.assertRaisesRegex(e1._Stop, 'kong security update'):
             e1._service_images(self.env, self.matrix, 'service_init')
+
+    def test_postgrest_locale_must_be_unique_without_unsafe_overrides(self):
+        self.env.image_ids = e1._service_images(self.env, self.matrix, 'service_init')
+        for markers in ('', 'override', 'okoverride', 'okok', 'unexpected secret'):
+            self.locale_markers = markers
+            with self.assertRaisesRegex(e1._Stop, 'PostgREST locale') as result:
+                e1._running_services(self.env, self.matrix, 'health')
+            self.assertNotIn('secret', str(result.exception))
 
     def test_wrong_cli_cache_key_stops_before_pull(self):
         self.pins['kong']['cli_cache'] = self.pins['auth']['cli_cache']

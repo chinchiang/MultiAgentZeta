@@ -3,7 +3,7 @@
   "rest": "97f721a133bf3e58bcd83ad73f065ba90c9fdd19817ebc4fa2d6d93ad46172b8",
   "files": {
     "initial.status": "f179abe4440cd9a70e40485095c7c47f030eddae86623d2fdd7dc5159b2b298a",
-    "builder.status": "9d90a887a0040f00cd15e53d86aa51d9c35241306f7f1d209e4db01c55e03c24",
+    "builder.status": "2554ad458ede905d773e8b23a975c6ee341dad44b748286d93be45301c5ae603",
     "os-release": "59a77b5f2666d9c85c489bd1911a6eebbd91ef22fe48b90a3b75f1b21f3844d4",
     "debian_version": "0e6ef511d8279cbe816b3596bdda9302016f5e29f6d16814b84ea7cbc12b3ffe",
     "headers.list": "5a9f01db70be966905bd9a4c9edd33af8b094723dbe83f0ec440dc793733f3b3",
@@ -360,7 +360,7 @@
       ],
       [
         "liblzma5",
-        "5.4.1-1+deb12u2"
+        "5.8.5-0maz1"
       ],
       [
         "libmd0",
@@ -448,7 +448,7 @@
       ],
       [
         "libseccomp2",
-        "2.5.4-1+deb12u1"
+        "2.6.2-2"
       ],
       [
         "libselinux1",
@@ -617,10 +617,6 @@
       [
         "util-linux-extra",
         "2.38.1-5+deb12u4"
-      ],
-      [
-        "xz-utils",
-        "5.4.1-1+deb12u2"
       ],
       [
         "zlib1g",

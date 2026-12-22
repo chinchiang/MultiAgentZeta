@@ -56,7 +56,7 @@
              "compatibility": {"base_id": "sha256:2a33d094cb4af09ddf618caec6ad45ada2588b4cb9bb058113004591639435b5", "update": "sha256:fa1331ebe5b98d908f82d6b0230d440170d57c931cd1d859eb400e11f15a729c", "layer": "sha256:60df83fd01220750ae09138205207171ead88ce70ef0fad7395f8a4616cec4f6", "runtime_id": "sha256:cc865b513f98b86f2484eb35fc7190024207710a7e6d6d580ae393ec0d30205b"},
              "digest": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e"},
     "rest": {"image": "ghcr.io/supabase/postgrest:v16.8", "cli_cache": "supabase/postgrest:v16.5",
-             "compatibility": {"base_id": "sha256:471ab3e35906f71ebb52d4c36a68269a16e203571b9ea87d7f2261edf605aebe", "update": "sha256:98b9d1c168dfa2bc32035086bcf96588d2723dca004da58bf03924fe86b3bf62", "runtime_id": "sha256:c48e3362fa69c80fad9c52bda8da2afa4fdfacf56038b42648c1a7010bb01c5f"},
+             "compatibility": {"base_id": "sha256:471ab3e35906f71ebb52d4c36a68269a16e203571b9ea87d7f2261edf605aebe", "update": "sha256:98b9d1c168dfa2bc32035086bcf96588d2723dca004da58bf03924fe86b3bf62", "runtime_id": "sha256:57bf62877a18de829815b26fbcfa150a4527b456322966ae9c027c825bdf6cf1"},
              "digest": "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe"},
     "kong": {"image": "registry-1.docker.io/library/kong:3.9.5", "cli_cache": "supabase/kong:2.8.1",
              "compatibility": {
@@ -142,6 +142,7 @@
      "test_record": "PR 207. Alpine package hashes from run 50963588996 and layers from 50964107731. Ubuntu noble-security signed index checked. Runtime IDs in services. Pending E1 and release gates.",
      "rollback": "Revert packages, image builder, matrix, audit and E1 together. Do not release the vulnerable bases."},
     {"date": "2026-12-22", "components": ["auth", "rest", "busybox"], "pinned": {"auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e", "rest": "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe", "busybox": "sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"}, "test_record": "PR #207. Compare the exact runtime IDs in audit, E1 and release acceptance. Pending independent review and release gates.", "rollback": "Revert the matrix, rebuild locks, runtime preparation and audit together. Recheck advisories before any use."},
-    {"date": "2026-12-22", "components": ["auth"], "pinned": {"auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e"}, "test_record": "PR #207. Verify purego binary and runtime across build hosts before acceptance.", "rollback": "Restore the preceding reviewed build recipe, layer and runtime locks together and verify reproducibility."}
+    {"date": "2026-12-22", "components": ["auth"], "pinned": {"auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e"}, "test_record": "PR #207. Verify purego binary and runtime across build hosts before acceptance.", "rollback": "Restore the preceding reviewed build recipe, layer and runtime locks together and verify reproducibility."},
+    {"date": "2026-12-22", "components": ["rest"], "pinned": {"rest": "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe"}, "test_record": "PR #207. Verify the glibc locale and image identity before and after CLI reset. Security review remains required.", "rollback": "Restore the previous runtime ID, configuration and startup checks together. Reassess CVE-2026-146838 before use."}
   ]
 }

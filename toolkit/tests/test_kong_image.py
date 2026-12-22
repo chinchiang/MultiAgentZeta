@@ -15,6 +15,15 @@ class KongImage(unittest.TestCase):
     def setUp(self):
         self.pin = e1.load_matrix()['services']['kong']['compatibility']
 
+    def test_rest_locale_is_bound_to_the_config_and_inherited_overrides_are_rejected(self):
+        base = dict(os='linux', architecture='amd64', config=dict(User='1000', Env=[]),
+                    rootfs=dict(diff_ids=[]), history=[])
+        config = json.loads(kong.runtime_config(json.dumps(base).encode(), 'rest', 'layer'))
+        self.assertEqual(config['config']['Env'], ['LC_ALL=C.UTF-8'])
+        base['config']['Env'] = ['LC_ALL=yi_US']
+        with self.assertRaises(ValueError):
+            kong.runtime_config(json.dumps(base).encode(), 'rest', 'layer')
+
     def test_reviewed_layer(self):
         layer = kong.compatibility_layer()
         self.assertEqual(kong.digest(layer), self.pin['layer'])

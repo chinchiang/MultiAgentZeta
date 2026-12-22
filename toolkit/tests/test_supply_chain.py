@@ -149,6 +149,15 @@ class CompilerEvidence(unittest.TestCase):
                     sc.rebuild.validate_evidence(self.files, b'rest', dict(self.lock, files=self.digests()))
                 self.files[name] = original
 
+    def test_compiler_pins_patched_seccomp_and_lzma_without_xz_tools(self):
+        lock = sc.transport.read_json(sc.rebuild.LOCK / 'builder.json')
+        stage = dict(lock['packages']['builder.status'])
+        self.assertEqual(stage['libseccomp2'], '2.6.2-2')
+        self.assertEqual(stage['liblzma5'], '5.8.5-0maz1')
+        self.assertNotIn('xz-utils', stage)
+        self.assertIn('libseccomp2_2.6.2-2_amd64.deb', sc.rebuild.REST['seccomp.deb'][0])
+        self.assertIn('xz-5.8.5.tar.xz', sc.rebuild.REST['xz.tar.xz'][0])
+
     def test_unidentified_duplicate_and_missing_static_archives_are_rejected(self):
         packages = {tuple(p): None for p in sc.transport.read_json(
             sc.rebuild.LOCK / 'builder.json')['packages']['builder.status']}

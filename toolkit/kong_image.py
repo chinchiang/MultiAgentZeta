@@ -57,6 +57,11 @@ def _read(archive, name):
     return archive.extractfile(entry).read()
 
 
+# CVE-2026-146838 affects specific glibc character sets. Keep both the image and
+# the CLI-created container on a fixed locale, including after a database reset.
+REST_LOCALE = 'LC_ALL=C.UTF-8'
+
+
 def runtime_config(raw, name, update):
     config = transport.loads_bounded(raw)
     user = {'kong': 'kong', 'auth': 'supabase', 'db': '', 'rest': '1000', 'busybox': ''}[name]
@@ -65,6 +70,10 @@ def runtime_config(raw, name, update):
     config['rootfs']['diff_ids'].append(update)
     label = 'rebuild PostgREST' if name == 'rest' else 'distribution security updates'
     config['history'].append({'created_by': 'MultiAgentZeta: ' + label})
+    if name == 'rest':
+        if config['config'].get('Env') != []:
+            raise ValueError('unexpected PostgREST base environment')
+        config['config']['Env'] = [REST_LOCALE]
     if name == 'auth':
         config['rootfs']['diff_ids'].append(security_layer.binary_pin(name)['layer'])
         config['history'].append({'created_by': 'MultiAgentZeta: rebuild GoTrue with pgx v5'})

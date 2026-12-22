@@ -28,6 +28,10 @@ GO = ('https://dl.google.com/go/go1.27.5.linux-amd64.tar.gz',
 AUTH = ('https://codeload.github.com/supabase/auth/tar.gz/2732acc2ae3ded09b71f5964decc631b8a2fe6bb',
         'ab833d2e584e6ffd3477cd620308c978b71167780bf49aa233517f04ba3f1630')
 REST = {
+    'seccomp.deb': ('https://deb.debian.org/debian/pool/main/libs/libseccomp/libseccomp2_2.6.2-2_amd64.deb',
+                    '1cc62d1a95fb8acc883f05f5141afc2be1ad6222acf7076ce7b0325716ae7170'),
+    'xz.tar.xz': ('https://github.com/tukaani-project/xz/releases/download/v5.8.5/xz-5.8.5.tar.xz',
+                  '753b33d20371fc0765e202763ef7771000b255fcb0b73951cf8c2baa86be47d2'),
     'acl.tar.xz': ('https://deb.debian.org/debian/pool/main/a/acl/acl_2.4.0.orig.tar.xz',
                    'e661131456d2708a01c614a0f400e11d7d1bfaeb6f3e74b75bb980b72f0161a3'),
     'attr.deb': ('https://deb.debian.org/debian/pool/main/a/attr/libattr1-dev_2.5.1-4_amd64.deb',

@@ -99,8 +99,11 @@ Sprint 3.1 上游映像的阻擋項包含 [warp](https://github.com/haskell/secu
 
 完整稽核以同一份 Trivy 資料庫分別比對原始映像的 Debian 清單與精簡後的清單。`audit.json` 的 `postgrest-compiler` 項保留 upstream、實際編譯階段的命中及靜態連結清單。CycloneDX 另列編譯階段套件與重建來源。工具核對兩階段的套件名稱和版本、檔案摘要、PostgREST 執行檔摘要，以及 GHC、zlib 的符號對照。缺失、資料不符或掃描失敗均阻擋發布。離線清單模式不執行這些檢查。
 
-2026-12-22 本機以 Trivy 0.77.0、資料庫更新時間 2026-12-21 19:15 UTC 比對，依套件與公告編號計數。原始映像有 4 Critical、199 High，精簡後有 3 Critical、94 High。原始映像仍參與準備程序。dpkg 資料不涵蓋主機核心、處理器、手動安裝的編譯工具或所有靜態程式碼。
+2026-12-22 本機以 Trivy 0.77.0、資料庫更新時間 2026-12-22 07:12 UTC 比對，依套件與公告編號計數。原始映像有 4 Critical、207 High、22 Unknown。精簡後的 153 個套件仍有 3 Critical、98 High、10 Unknown。原始映像仍參與準備程序。dpkg 資料不涵蓋主機核心、處理器、手動安裝的編譯工具或所有靜態程式碼。
 
+- [libseccomp 上游公告](https://github.com/seccomp/libseccomp/security/advisories)的七項問題列出修復版本 2.6.1 或 2.6.2。使用 Debian 的 libseccomp2 2.6.2-2，套件摘要與已驗簽的 unstable 索引一致。這項更新不會替換宿主機 Docker 使用的函式庫。
+- [XZ 上游公告](https://github.com/tukaani-project/xz/security/advisories) GHSA-vhhh-g38j-pr8q、GHSA-6237-3fq8-r2hg、GHSA-jvh7-x64f-69mg 均列出修復版本 5.8.5。在 Bookworm 重建該版 liblzma、執行上游測試並移除 xz-utils。上述兩個函式庫的十筆 Debian 暫編公告仍列為 Unknown，未豁免。
+- [CVE-2026-146838](https://www.cve.org/CVERecord?id=CVE-2026-146838) 涉及 glibc 字元轉換。PostgREST 靜態執行檔含相關函式，衍生映像固定 LC_ALL=C.UTF-8，E1 檢查執行中的容器並拒絕 LOCPATH、GCONV_PATH 或不同的 LC_ALL。此限制只降低特定字元集的暴露風險，仍須更新 glibc 並重建。回復時須同步還原映像設定、執行 ID 及檢查。
 - 88 筆命中來自 linux-libc-dev，檔案清單僅包含標頭及共用資料路徑。須另外驗證執行主機的核心與處理器。
 - MiniZip 的兩筆命中需核對 [CVE-2023-45853](https://www.cve.org/CVERecord?id=CVE-2023-45853)。工具檢查 zlib 靜態與動態函式庫，要求存在 deflate 且未匯出 zipOpenNewFileInZip 系列符號。
 - 其餘需比對 libacl 2.4.0 的上游修復範圍，及 dpkg-source、systemd-homed、infocmp、Archive::Tar 等元件在精簡環境的實際狀態。
