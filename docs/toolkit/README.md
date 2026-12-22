@@ -2,6 +2,10 @@
 
 本目錄是「多代理 AI 輔助程式開發測試工具包」的設計文件組合；原型程式在 repo 根目錄的 `toolkit/`，受測樣本在 `samples/`。術語以 repo 根目錄的 [`GLOSSARY.md`](../../GLOSSARY.md) 為準；拆分決定見 [`docs/adr/0001-split-architecture-document.md`](../adr/0001-split-architecture-document.md)，實作語言見 [`docs/adr/0002-implementation-languages-python-rust.md`](../adr/0002-implementation-languages-python-rust.md)，Python 與 Rust 的銜接方式見 [`docs/adr/0003-python-rust-json-stdio-boundary.md`](../adr/0003-python-rust-json-stdio-boundary.md)。
 
+## 閱讀順序
+
+要查原型目前能做什麼，先看[執行與驗收邊界](../../README.md#執行與驗收邊界)，再看[規格第 3 章](spec.md#定義主流程)。第一張圖是跨版本目標，後兩張圖對照原型的執行順序與部署位置。[有界回饋圖](spec.md#定義有界回饋流程)說明選用的跨輪處理。要從條文找實作與測試，查[需求追蹤矩陣](v0.1-rtm.md)。
+
 ## 四份文件
 
 | 文件 | 用途 | 放什麼 | 不放什麼 |
