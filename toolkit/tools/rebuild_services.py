@@ -1,6 +1,7 @@
 """Prepare the E1 service binaries from locked sources, before scanning or starting a sample."""
 import argparse
 import concurrent.futures
+import gzip
 import hashlib
 import io
 import os
@@ -27,6 +28,10 @@ GO = ('https://dl.google.com/go/go1.27.5.linux-amd64.tar.gz',
 AUTH = ('https://codeload.github.com/supabase/auth/tar.gz/2732acc2ae3ded09b71f5964decc631b8a2fe6bb',
         'ab833d2e584e6ffd3477cd620308c978b71167780bf49aa233517f04ba3f1630')
 REST = {
+    'acl.tar.xz': ('https://deb.debian.org/debian/pool/main/a/acl/acl_2.4.0.orig.tar.xz',
+                   'e661131456d2708a01c614a0f400e11d7d1bfaeb6f3e74b75bb980b72f0161a3'),
+    'attr.deb': ('https://deb.debian.org/debian/pool/main/a/attr/libattr1-dev_2.5.1-4_amd64.deb',
+                 'ffc3e0e0edb84dd05c6a594b27a36448af6ecad2c50ebf7fc3527e4542a8c474'),
     'rest.tgz': ('https://codeload.github.com/PostgREST/postgrest/tar.gz/c1ea2f684ac2a8c7b7820a3462bc0e2fcef6f11f',
                  'd96570b76b474fe13f1632cd09c29ecb292f2188cc8b5a5d74553be2892cb476'),
     'postgres.tar.bz2': ('https://security.debian.org/debian-security/pool/updates/main/p/postgresql-15/postgresql-15_15.20.orig.tar.bz2',
@@ -117,14 +122,40 @@ def sources(cache, path):
     pins = transport.read_json(LOCK / 'hackage.json')
     with tarfile.open(path, 'w') as arc:
         add(arc, 'rest.sh', (LOCK / 'rest.sh').read_bytes())
+        add(arc, 'minimize.sh', (LOCK / 'minimize.sh').read_bytes())
         for name, pin in REST.items():
-            add(arc, name, fetch(cache, *pin))
+            data = fetch(cache, *pin)
+            if name == 'rest.tgz':
+                add(arc, 'rest.tar', gzip.decompress(data))
+            else:
+                add(arc, name, data)
         stream = io.BytesIO()
         with tarfile.open(fileobj=stream, mode='w:gz') as index, concurrent.futures.ThreadPoolExecutor(6) as pool:
             for pkg, data, filename, revision in pool.map(lambda key: package(cache, key, pins[key]), sorted(pins)):
                 add(arc, f'package/{pkg}.tar.gz', data)
                 add(index, filename, revision)
         add(arc, '00-index.tar.gz', stream.getvalue())
+
+
+EVIDENCE = ('initial.status', 'builder.status', 'os-release', 'debian_version', 'headers.list', 'zlib.symbols',
+            'numeric.symbols', 'linked.txt', 'native.sha256')
+
+
+def validate_evidence(files, binary, lock):
+    if lock['compiler'] != COMPILER or set(files) != set(EVIDENCE) or set(lock['files']) != set(EVIDENCE):
+        raise ValueError('unexpected compiler evidence')
+    checked(binary, lock['rest'])
+    for name, data in files.items():
+        if not data or len(data) > 2 ** 20:
+            raise ValueError('invalid builder evidence size')
+        checked(data, lock['files'][name])
+    if b'GHCziInternalziNumeric_readFloat_info' not in files['numeric.symbols']:
+        raise ValueError('no positive control for readFloat')
+    if b'zipOpenNewFileInZip' in files['zlib.symbols'] or b' deflate' not in files['zlib.symbols']:
+        raise ValueError('unexpected zlib symbol table')
+    if not all(path in (b'/.', b'/usr') or path.startswith((b'/usr/include/', b'/usr/share/'))
+               or path in (b'/usr/include', b'/usr/share') for path in files['headers.list'].splitlines()):
+        raise ValueError('unexpected kernel header package content')
 
 
 def rest(cache, work):
@@ -134,14 +165,20 @@ def rest(cache, work):
     with path.open('rb') as source, (work / 'result.tar').open('wb') as out:
         subprocess.run(['docker', 'run', '--rm', '--network=none', '--security-opt=no-new-privileges', '-i',
                         '-w', '/build', '--entrypoint', 'bash', COMPILER, '-ec',
-                        'tar xf - && bash rest.sh >&2 && tar cf - rest postgrest/dist-newstyle/cache/plan.json'], stdin=source, stdout=out,
+                        'tar xf - && bash rest.sh >&2 && cp -L /etc/os-release /etc/debian_version . && '
+                        'tar cf - rest postgrest/dist-newstyle/cache/plan.json ' + ' '.join(EVIDENCE)], stdin=source, stdout=out,
                        check=True, timeout=6500)
     with tarfile.open(work / 'result.tar') as result:
         plan = transport.loads_bounded(result.extractfile('postgrest/dist-newstyle/cache/plan.json').read())
         units = sorted({entry['pkg-name'] + '/' + entry['pkg-version'] for entry in plan['install-plan']})
         if units != transport.read_json(LOCK / 'units.json'):
             raise ValueError('Cabal plan differs from lock')
-        (work / 'rest').write_bytes(result.extractfile('rest').read(128 * 1024 * 1024))
+        binary = result.extractfile('rest').read(128 * 1024 * 1024 + 1)
+        files = {name: result.extractfile(name).read(2 ** 20 + 1) for name in EVIDENCE}
+        validate_evidence(files, binary, transport.read_json(LOCK / 'builder.json'))
+        for name, data in files.items():
+            (work / name).write_bytes(data)
+        (work / 'rest').write_bytes(binary)
 
 
 def main():
@@ -168,6 +205,9 @@ def main():
             if actual != expected:
                 print(f'::error::Unexpected {name} digest {actual}', flush=True)
                 raise ValueError('executable checksum mismatch')
+            if name == 'rest':
+                for file in EVIDENCE:
+                    (work / file).replace(OUT / file)
             (work / name).replace(OUT / name)
 
 

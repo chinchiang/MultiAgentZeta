@@ -1,5 +1,6 @@
 """Toolkit supply-chain evidence and release policy (TK-SUP-002, TK-SUP-003, TK-SUP-004)."""
 import datetime as dt
+import hashlib
 import io
 import json
 import tempfile
@@ -110,6 +111,75 @@ class Evidence(unittest.TestCase):
         report, _ = sc.parse_scan(doc, 'ref')
         self.assertEqual(len(report['gaps']), 2)
         self.assertEqual(report['findings'][0]['id'], 'ADV')
+
+
+class CompilerEvidence(unittest.TestCase):
+    def setUp(self):
+        self.files = {name: b'x' for name in sc.rebuild.EVIDENCE}
+        self.files.update({'numeric.symbols': b'GHCziInternalziNumeric_readFloat_info',
+                           'headers.list': b'/usr/include/linux/kernel.h',
+                           'zlib.symbols': b'T deflate'})
+        self.lock = dict(compiler=sc.rebuild.COMPILER, files=self.digests(),
+                         rest=hashlib.sha256(b'rest').hexdigest())
+
+    def digests(self):
+        return {name: hashlib.sha256(data).hexdigest() for name, data in self.files.items()}
+
+    def test_evidence_binds_compiler_output_and_every_file(self):
+        validate = sc.rebuild.validate_evidence
+        validate(self.files, b'rest', self.lock)
+        with self.assertRaises(ValueError):
+            validate(self.files, b'changed', self.lock)
+        with self.assertRaises(ValueError):
+            validate(self.files, b'rest', dict(self.lock, compiler='other'))
+        for name in sc.rebuild.EVIDENCE:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                validate({**self.files, name: b'changed'}, b'rest', self.lock)
+            with self.assertRaises(ValueError):
+                validate({k: v for k, v in self.files.items() if k != name}, b'rest', self.lock)
+
+    def test_absence_requires_positive_controls_and_expected_content(self):
+        for name, value in [('zlib.symbols', b'T deflate\nT zipOpenNewFileInZip4_64'),
+                            ('zlib.symbols', b'unrelated'), ('numeric.symbols', b'unrelated'),
+                            ('headers.list', b'/usr/bin/tool')]:
+            with self.subTest(name=name, value=value):
+                original = self.files[name]
+                self.files[name] = value
+                with self.assertRaises(ValueError):
+                    sc.rebuild.validate_evidence(self.files, b'rest', dict(self.lock, files=self.digests()))
+                self.files[name] = original
+
+    def test_unidentified_duplicate_and_missing_static_archives_are_rejected(self):
+        packages = {tuple(p): None for p in sc.transport.read_json(
+            sc.rebuild.LOCK / 'builder.json')['packages']['builder.status']}
+        names = ('pgcommon', 'pgport', 'pq', 'Cffi', 'c', 'm-2.36', 'gcc', 'gcc_eh', 'stdc++', 'z',
+                 'crypto', 'ssl', 'gmp')
+        paths = [f'/lib/lib{n}.a' for n in names]
+        hashes = [('0' * 64 + '  ' + p) for p in paths]
+
+        def inventory(files, lines):
+            return sc.native_inventory({'linked.txt': '\n'.join(files).encode(),
+                                        'native.sha256': '\n'.join(lines).encode()}, packages)
+
+        self.assertEqual(inventory(paths, hashes)['libpq.a']['version'], '15.20')
+        for files, lines in [(paths + ['/lib/other.a'], hashes), (paths, hashes + hashes[:1]),
+                             (paths, hashes[1:]), (paths[1:], hashes[1:])]:
+            with self.assertRaises(ValueError):
+                inventory(files, lines)
+
+    def test_os_inventory_is_required_and_critical_still_blocks(self):
+        result = dict(Class='os-pkgs', Type='debian', Packages=[dict(Name='demo', Version='1')],
+                      Vulnerabilities=[dict(Severity='CRITICAL', VulnerabilityID='ADV',
+                                            PkgName='demo', InstalledVersion='1')])
+        doc = dict(SchemaVersion=2, ArtifactType='filesystem', Metadata=dict(OS=dict(Family='debian')),
+                   Results=[result])
+        record, packages = sc.parse_scan(doc, 'compiler', builder=True)
+        self.assertIn(('demo', '1'), packages)
+        self.assertEqual(sc.decide([dict(record, target='compiler')], {}), 'blocked')
+        for change in (dict(Results=[]), dict(ArtifactType='container_image'),
+                       dict(Metadata=dict(OS=dict(Family='alpine')))):
+            with self.assertRaises(ValueError):
+                sc.parse_scan(dict(doc, **change), 'compiler', builder=True)
 
 
 class Policy(unittest.TestCase):

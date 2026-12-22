@@ -25,6 +25,7 @@ if __name__ == '__main__':
 
 import toolkit
 from toolkit import acceptance, e1, kong_image, security_layer, transport
+from toolkit.tools import rebuild_services as rebuild
 
 SCHEMA_URL = 'https://raw.githubusercontent.com/CycloneDX/specification/1.6/schema/bom-1.6.schema.json'
 SCHEMA_HASH = '3e92dddbc30cf7f6a02b80f0942b1a4cfd4fb1c26f1dfc4310afa9d613cafb93'
@@ -90,7 +91,7 @@ def statement(out, revision):
                  'toolkit/support-matrix.json', 'toolkit/kong_image.py', 'toolkit/security_layer.py', 'toolkit/security-updates.json', 'toolkit/image-evidence.json', 'toolkit/auth-source.json', '.github/supply-exceptions.toml', 'toolkit/tools/supply_chain.py',
                  'toolkit/tools/rebuild_services.py']
     materials.extend('toolkit/rebuild/' + file for file in (
-        'binaries.json', 'go.mod', 'go.sum', 'hackage.json', 'rest.sh', 'units.json'))
+        'binaries.json', 'builder.json', 'minimize.sh', 'go.mod', 'go.sum', 'hackage.json', 'rest.sh', 'units.json'))
     return {'_type': 'https://in-toto.io/Statement/v1',
             'subject': [{'name': n, 'digest': {'sha256': sha(out / n)}}
                         for n in ('maz-secrets', 'bom.cdx.json', 'audit.json')],
@@ -227,9 +228,14 @@ def pypi(c):
     return {'source': url, 'snapshot_sha256': hashlib.sha256(raw).hexdigest(), 'findings': findings}
 
 
-def parse_scan(doc, ref, expected_crates=None, *, runtime=None):
+def parse_scan(doc, ref, expected_crates=None, *, runtime=None, builder=False):
     require(doc['SchemaVersion'] == 2, 'unsupported Trivy report')
-    if runtime is not None:
+    if builder:
+        require(runtime is None and expected_crates is None and doc['ArtifactType'] == 'filesystem'
+                and doc['Metadata']['OS']['Family'] == 'debian'
+                and any(r.get('Class') == 'os-pkgs' and r.get('Type') == 'debian' for r in doc['Results']),
+                'missing compiler distribution inventory')
+    elif runtime is not None:
         layers = [runtime['update']] + ([runtime['layer']] if 'layer' in runtime else [])
         require(doc['ArtifactType'] == 'container_image' and doc['Metadata']['ImageID'] == runtime['runtime_id']
                 and doc['Metadata']['DiffIDs'][-len(layers):] == layers, 'runtime content mismatch')
@@ -502,6 +508,86 @@ def reason(error):
     return type(error).__name__
 
 
+def native_inventory(files, packages):
+    """Require a source for every non-Haskell static archive selected by the linker."""
+    versions = dict(packages.keys())
+    origins = {
+        'libpgcommon.a': 'postgresql', 'libpgport.a': 'postgresql', 'libpq.a': 'postgresql',
+        'libCffi.a': 'libffi', 'libc.a': 'libc6-dev', 'libm-2.36.a': 'libc6-dev',
+        'libgcc.a': 'libgcc-12-dev', 'libgcc_eh.a': 'libgcc-12-dev', 'libstdc++.a': 'libstdc++-12-dev',
+        'libz.a': 'zlib1g-dev', 'libcrypto.a': 'libssl-dev', 'libssl.a': 'libssl-dev', 'libgmp.a': 'libgmp-dev'}
+    versions.update(postgresql='15.20', libffi='3.5.2')
+    linked = {p for p in files['linked.txt'].decode().splitlines() if '/libHS' not in p}
+    measured = {}
+    for line in files['native.sha256'].decode().splitlines():
+        digest, _, path = line.partition('  ')
+        name = Path(path).name
+        require(path in linked and name in origins and name not in measured
+                and re.fullmatch('[a-f0-9]{64}', digest), 'unknown or duplicate native archive')
+        origin = origins[name]
+        measured[name] = dict(package=origin, version=versions[origin], sha256=digest)
+        linked.remove(path)
+    require(not linked and measured.keys() == origins.keys(), 'missing native archive')
+    return measured
+
+
+def compiler_scan(binary, cache):
+    """Check the actual disposable compiler stage, separately from the runtime filesystem."""
+    lock = transport.read_json(rebuild.LOCK / 'builder.json')
+    files = {}
+    for name in rebuild.EVIDENCE:
+        with (rebuild.OUT / name).open('rb') as stream:
+            files[name] = stream.read(2 ** 20 + 1)
+    with (rebuild.OUT / 'rest').open('rb') as stream:
+        rest = stream.read(128 * 1024 * 1024 + 1)
+    rebuild.validate_evidence(files, rest, lock)
+    require(lock['rest'] == security_layer.binary_pin('rest')['sha256'], 'compiler output mismatch')
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / 'etc').mkdir()
+        (root / 'var/lib/dpkg').mkdir(parents=True)
+        for name in ('os-release', 'debian_version'):
+            (root / 'etc' / name).write_bytes(files[name])
+
+        def stage(name):
+            (root / 'var/lib/dpkg/status').write_bytes(files[name])
+            raw = run(binary, 'rootfs', '--cache-dir', cache / 'db', '--skip-db-update', '--skip-version-check',
+                      '--no-progress', '--offline-scan', '--scanners', 'vuln', '--list-all-pkgs', '--format', 'json', '.',
+                      cwd=root)
+            report, packages = parse_scan(transport.loads_bounded(raw), rebuild.COMPILER, builder=True)
+            expected = {tuple(package) for package in lock['packages'][name]}
+            require(expected and packages.keys() == expected, 'incomplete compiler inventory')
+            return report, packages
+
+        upstream, _ = stage('initial.status')
+        record, packages = stage('builder.status')
+    record['upstream'] = upstream
+    record['evidence'] = lock['files']
+    record['scope'] = 'Debian packages after pruning and before compilation. Excludes host kernel and compiler binaries outside dpkg.'
+    record['output_sha256'] = lock['rest']
+    record['linked_archives'] = files['linked.txt'].decode().splitlines()
+    record['native_archives'] = native_inventory(files, packages)
+    record['observations'] = [
+        'GHC archive exports Numeric.readFloat. No corresponding named symbol in the unstripped ELF. Inlining not excluded.',
+        'linux-libc-dev file list contains only include and share paths. Check the actual host kernel separately.',
+        'No zipOpenNewFileInZip symbol in the static or dynamic zlib libraries.',
+        'No dpkg-source, systemd-homed, infocmp or Perl Archive::Tar in the build stage.',
+        'libacl1 was rebuilt from the 2.4.0 upstream source.']
+    # Observations are for independent review. Never mutate severities or exempt findings.
+    ref = 'builder:' + lock['files']['builder.status']
+    item = component('application', 'PostgREST compiler environment', 'GHC 9.12.4', ref,
+                     source=rebuild.COMPILER, inventory=lock['files']['builder.status'])
+    item['components'] = []
+    for i, ((name, version), purl) in enumerate(sorted(packages.items())):
+        lib = component('library', name, version, f'{ref}/{i}')
+        if purl:
+            lib['purl'] = purl
+        item['components'].append(lib)
+    for key, (url, digest) in rebuild.REST.items():
+        item['components'].append(component('file', key, 'sha256-' + digest, ref + '/' + key, digest, source=url))
+    return record, item
+
+
 def audit(cache, found, crates, bom):
     records = []
     result = {'checked_at': now().isoformat(), 'checks': records, 'gaps': []}
@@ -538,6 +624,22 @@ def audit(cache, found, crates, bom):
             item['properties'].extend({'name': 'maz:inventory-gap', 'value': gap} for gap in record['gaps'])
         records.append({'target': target, **record})
         print(target, len(record['findings']), 'incomplete' if record.get('gaps') else 'checked', flush=True)
+    try:
+        require(binary, 'scanner unavailable')
+        builder, item = compiler_scan(binary, cache)
+        bom['components'].append(item)
+        for service in bom['components']:
+            if (service['bom-ref'].startswith('service_image:rest@')
+                    and any(child.get('bom-ref') == service['bom-ref'] + '/rebuilt'
+                            and child.get('hashes') == [{'alg': 'SHA-256', 'content': builder['output_sha256']}]
+                            for child in service.get('components', []))):
+                for name, info in builder['native_archives'].items():
+                    service.setdefault('components', []).append(component(
+                        'file', name, info['version'], service['bom-ref'] + '/native/' + name,
+                        info['sha256'], package=info['package'], evidence='PostgREST static link map'))
+    except ERRORS as error:
+        builder = {'gaps': [reason(error)], 'findings': []}
+    records.append({'target': 'postgrest-compiler@' + rebuild.COMPILER.split('@')[1], **builder})
     external = {(p['name'], p['version']) for p in crates if 'source' in p}
     if external:
         try:

@@ -4,8 +4,8 @@ set -euo pipefail
 export LC_ALL=C.UTF-8 SOURCE_DATE_EPOCH=1796896432 TZ=UTC
 export CABAL_DIR=/build/cabal PATH=/build/pg/bin:$PATH
 mkdir -p "$CABAL_DIR" postgrest
-tar -xzf rest.tgz -C postgrest --strip-components=1
-dpkg-deb -x ssl.deb /
+bash minimize.sh
+tar -xf rest.tar -C postgrest --strip-components=1
 tar -xjf postgres.tar.bz2
 cd postgresql-15.20
 ./configure --prefix=/build/pg --without-readline --without-icu --with-openssl --without-zlib
@@ -30,10 +30,23 @@ optimization: False
 package *
   ghc-options: -j1 -O0 -fobject-determinism
 CFG
-sed -i '/^executable postgrest$/a\  ghc-options: -optl-static -optl-lpgcommon -optl-lpgport -optl-lssl -optl-lcrypto -optl-ldl' postgrest.cabal
+sed -i '/^executable postgrest$/a\  ghc-options: -optl-static -optl-Wl,-Map=/build/static.map -optl-lpgcommon -optl-lpgport -optl-lssl -optl-lcrypto -optl-ldl' postgrest.cabal
 cabal update
 cabal build --disable-tests -j3 exe:postgrest
 cp "$(cabal list-bin exe:postgrest)" /build/rest
+nm --defined-only /build/rest > /build/symbols
 strip --strip-all --remove-section=.note.gnu.build-id /build/rest
 if readelf -l /build/rest | grep 'INTERP'; then exit 1; fi
 /build/rest --version
+# Positive control against the pinned GHC archive before checking the linked executable.
+archive=(/opt/ghc/9.12.4/lib/ghc-9.12.4/lib/*/ghc-internal-*/libHSghc-internal-*[0-9a-f].a)
+test "${#archive[@]}" = 1
+nm --defined-only "${archive[0]}" > runtime.symbols
+grep 'GHCziInternalziNumeric_readFloat_' runtime.symbols > numeric.symbols
+grep -q 'GHCziInternalziNumeric_readFloat_info$' numeric.symbols
+grep -q 'PostgREST' symbols
+if grep -i 'Numeric_readFloat' symbols; then exit 1; fi
+grep -q 'libpq.a(' static.map
+awk -F'[(]' '/\.a\(/ {print $1}' static.map | awk '{print $NF}' | LC_ALL=C sort -u > linked.txt
+# All non-Haskell archives in the link map are measured, including bundled libffi.
+grep -v '/libHS' linked.txt | xargs -r sha256sum > native.sha256

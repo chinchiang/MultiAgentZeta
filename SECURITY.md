@@ -92,3 +92,18 @@ Sprint 3.1 上游映像的阻擋項包含 [warp](https://github.com/haskell/secu
 - PostgREST 16.8 使用 GHC 9.12.4 與未最佳化的靜態執行檔。核對 193 組來源壓縮檔及 Cabal 修訂、223 組套件版本的建置計畫。計畫含建置相依，不等於可達程式碼。warp 3.4.17、scientific 0.3.10.0、http2 5.4.14 已超出已審查公告的受影響範圍。base 4.21.2.0 仍符合 [HSEC-2023-0007](https://github.com/haskell/security-advisories/blob/1e3dd91437a9d296b90b9d008136902d4dc0dce8/advisories/published/2023/HSEC-2023-0007.md)，公告沒有列出修復版本。靜態原生函式庫（含 libpq 15.20、OpenSSL 3.0.22）的完整公告比對仍待補齊。
 - 配方名稱 busybox 現在使用 Alpine 3.25.1 加上 BusyBox 1.38.0-r13 等固定 APK。舊的獨立 BusyBox SPDX 僅作歷史證據。
 - 回復時一併還原支援矩陣、重建工具與鎖檔、掃描及啟動流程，在乾淨環境重新驗證。不得將回復視為安全放行。PR 檢查不具簽署權限，正式簽署及驗證仍須受信任的 main 推送通過稽核。
+
+## Sprint 3.3 編譯環境與覆核
+
+`toolkit/tools/rebuild_services.py` 在限用 Linux amd64、無網路、無主機掛載的一次性 Docker 容器內執行 `toolkit/rebuild/minimize.sh`。請勿在宿主機、長期使用的容器或其他映像內單獨執行精簡腳本。腳本核對原始 dpkg 狀態，移除 Git、curl、SQLite、Kerberos、RPC、GNU gzip 及終端工具等，並用固定來源重建 libacl 2.4.0。此編譯環境不再提供 libc6-dev 的 NIS/RPC 開發相依，移除了 Debian 標為必要的 gzip 及 ncurses-bin。它只用來驗證這一組鎖定來源的 PostgREST 建置，完成即丟棄。回復時一併還原腳本、材料、證據鎖與稽核程式，在空白工作目錄重建。
+
+完整稽核以同一份 Trivy 資料庫分別比對原始映像的 Debian 清單與精簡後的清單。`audit.json` 的 `postgrest-compiler` 項保留 upstream、實際編譯階段的命中及靜態連結清單。CycloneDX 另列編譯階段套件與重建來源。工具核對兩階段的套件名稱和版本、檔案摘要、PostgREST 執行檔摘要，以及 GHC、zlib 的符號對照。缺失、資料不符或掃描失敗均阻擋發布。離線清單模式不執行這些檢查。
+
+2026-12-22 本機以 Trivy 0.77.0、資料庫更新時間 2026-12-21 19:15 UTC 比對，依套件與公告編號計數。原始映像有 4 Critical、199 High，精簡後有 3 Critical、94 High。原始映像仍參與準備程序。dpkg 資料不涵蓋主機核心、處理器、手動安裝的編譯工具或所有靜態程式碼。
+
+- 88 筆命中來自 linux-libc-dev，檔案清單僅包含標頭及共用資料路徑。須另外驗證執行主機的核心與處理器。
+- MiniZip 的兩筆命中需核對 [CVE-2023-45853](https://www.cve.org/CVERecord?id=CVE-2023-45853)。工具檢查 zlib 靜態與動態函式庫，要求存在 deflate 且未匯出 zipOpenNewFileInZip 系列符號。
+- 其餘需比對 libacl 2.4.0 的上游修復範圍，及 dpkg-source、systemd-homed、infocmp、Archive::Tar 等元件在精簡環境的實際狀態。
+- 對 HSEC-2023-0007，工具先從 GHC 靜態庫確認可辨識 Numeric.readFloat，再檢查移除符號前的 PostgREST ELF。若發現該具名符號即停止。此檢查不能排除內聯或其他間接途徑。缺少獨立覆核前，版本比對命中仍阻擋發布。
+
+PR 核准和樣本基準答案逐案覆核分開記錄。簽署工作僅由通過稽核的 main 推送觸發，不能將 PR 的跳過狀態計入已驗簽。若合併前須有 GitHub 簽署證明，需先在受信任的受保護分支部署獨立候選簽署流程，嚴禁對 PR 程式碼開放簽署權限。
