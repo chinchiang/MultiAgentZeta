@@ -1014,7 +1014,12 @@ def _service_images(env, matrix, step):
     try:
         verified['kong'] = kong_image.prepare(_run, verified['kong'], services['kong']['compatibility'])
     except (ValueError, KeyError, TypeError, AttributeError, OSError, tarfile.TarError, EOFError) as error:
-        raise _Stop(Blocked(step, 'cannot verify Kong compatibility image', type(error).__name__)) from error
+        reason = str(error) if str(error) in (
+            'invalid Kong digest', 'unrecognized Kong base or layer', 'unexpected base image',
+            'unsupported Kong image', 'invalid layer count', 'invalid layer', 'invalid Docker metadata',
+            'cannot save Kong base', 'Kong runtime digest mismatch', 'cannot load Kong runtime',
+            'cannot verify Kong runtime') else type(error).__name__
+        raise _Stop(Blocked(step, 'cannot verify Kong compatibility image', reason)) from error
     env.image_sources = {name: (pin['image'], pin['digest']) for name, pin in services.items()}
     env.image_registry = _stage_images(services, verified, step)
     return verified

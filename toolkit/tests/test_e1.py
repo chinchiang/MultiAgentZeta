@@ -201,6 +201,12 @@ def _setup_diagnostic(blocked):
     stage = blocked.step if blocked.step in e1.RECIPE_STEPS else 'setup'
     component = next((s for s in ('postgres', 'postgrest', 'gotrue', 'kong')
                       if s in blocked.reason.lower()), 'stack')
+    if 'Kong compatibility' in blocked.reason and blocked.detail in (
+            'invalid Kong digest', 'unrecognized Kong base or layer', 'unexpected base image',
+            'unsupported Kong image', 'invalid layer count', 'invalid layer', 'invalid Docker metadata',
+            'cannot save Kong base', 'Kong runtime digest mismatch', 'cannot load Kong runtime',
+            'cannot verify Kong runtime', 'KeyError', 'ValueError', 'OSError', 'ReadError'):
+        return f'{stage} / kong / {blocked.detail}'
     if 'failed to start' in blocked.reason:
         markers = ('supabase_kong_', 'supabase_auth_', 'supabase_db_', 'supabase_rest_', 'unhealthy',
                    'permission denied', 'failed to copy', 'failed to pull', 'manifest unknown',

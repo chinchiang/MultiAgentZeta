@@ -63,6 +63,16 @@ jobs:
           if [ -n "$installed" ]; then sudo apt-get remove -y $installed; fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends docker.io
+          # Docker 29 fresh installs may expose the index digest as Id. The
+          # Kong archive pins the config digest. Only configure this disposable runner.
+          config=/etc/docker/daemon.json
+          sudo mkdir -p /etc/docker
+          if ! sudo test -f "$config"; then echo '{}' | sudo tee "$config" >/dev/null; fi
+          sudo jq '.features["containerd-snapshotter"] = false | .["storage-driver"] = "overlay2"' "$config" > "$RUNNER_TEMP/daemon.json"
+          sudo dockerd --validate --config-file "$RUNNER_TEMP/daemon.json"
+          sudo install -m 600 "$RUNNER_TEMP/daemon.json" "$config"
+          sudo systemctl restart docker
+          test "$(docker info --format '{{.Driver}}')" = overlay2
           want=$(jq -r '.tools["docker-engine"].version' toolkit/support-matrix.json)
           got=$(docker version --format '{{.Server.Version}}')
           echo "docker-engine: matrix $want, installed $got ($(dpkg-query -W -f='${Version}' docker.io))"
