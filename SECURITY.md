@@ -88,7 +88,7 @@ Sprint 3.1 上游映像的阻擋項包含 [warp](https://github.com/haskell/secu
 
 使用 Linux amd64 專用主機與 Docker 傳統映像儲存。先依 README 安裝 Python 依賴。重建工具需要連網下載內容，請預留編譯時間與磁碟空間。GitHub runner 另執行上游 Go 網址驗證測試。Haskell 容器在無網路下編譯。只接受 `toolkit/rebuild/binaries.json` 中的 SHA-256，再以 `toolkit/support-matrix.json` 的衍生映像 ID 核對。若雜湊不符，須查明原因及獨立比對來源，禁止直接改寫鎖定值。
 
-- GoTrue 使用固定提交與 Go 1.27.5，改用 pgx v5 的 pgconn，核對 pop v6.4.1、pgx v5.13.0 及舊 pgproto3/v2 已移除。內嵌 godotenv 仍須人工核對公告。
+- GoTrue 使用固定提交與 Go 1.27.5 的 `purego` 建置標籤，避免組合語言檔嵌入模組快取絕對路徑，改用 pgx v5 的 pgconn，核對 pop v6.4.1、pgx v5.13.0 及舊 pgproto3/v2 已移除。重建時核對內嵌 godotenv 程式碼雜湊並執行其測試。2026-12-22 比對 Go 官方漏洞庫 4,999 份報告未找到該模組路徑。快照來源見 `toolkit/auth-source.json`，仍須獨立檢查分支特有的變更。
 - PostgREST 16.8 使用 GHC 9.12.4 與未最佳化的靜態執行檔。核對 193 組來源壓縮檔及 Cabal 修訂、223 組套件版本的建置計畫。計畫含建置相依，不等於可達程式碼。warp 3.4.17、scientific 0.3.10.0、http2 5.4.14 已超出已審查公告的受影響範圍。base 4.21.2.0 仍符合 [HSEC-2023-0007](https://github.com/haskell/security-advisories/blob/1e3dd91437a9d296b90b9d008136902d4dc0dce8/advisories/published/2023/HSEC-2023-0007.md)，公告沒有列出修復版本。靜態原生函式庫（含 libpq 15.20、OpenSSL 3.0.22）的完整公告比對仍待補齊。
 - 配方名稱 busybox 現在使用 Alpine 3.25.1 加上 BusyBox 1.38.0-r13 等固定 APK。舊的獨立 BusyBox SPDX 僅作歷史證據。
 - 回復時一併還原支援矩陣、重建工具與鎖檔、掃描及啟動流程，在乾淨環境重新驗證。不得將回復視為安全放行。PR 檢查不具簽署權限，正式簽署及驗證仍須受信任的 main 推送通過稽核。

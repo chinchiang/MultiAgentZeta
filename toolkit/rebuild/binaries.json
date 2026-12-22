@@ -1,9 +1,9 @@
 {
   "auth": {
-    "sha256": "b69e3436ed3ec7f7ffc4634319d67e7375f20b5125c8398f8941f3dd8238c043",
+    "sha256": "6dd965f1ab16cea5e3d848e738acd953f89ad9683c093d0754a5abfc50580cf2",
     "path": "usr/local/bin/auth",
     "version": "2.200.0-maz.1",
-    "layer": "sha256:60d92cdb37504a06beba9e4b9e055ab76ad33a59658bab2bfe7bf3fbd2432a96"
+    "layer": "sha256:60df83fd01220750ae09138205207171ead88ce70ef0fad7395f8a4616cec4f6"
   },
   "rest": {
     "sha256": "97f721a133bf3e58bcd83ad73f065ba90c9fdd19817ebc4fa2d6d93ad46172b8",

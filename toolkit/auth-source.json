@@ -8,5 +8,18 @@
   "revision": "2732acc2ae3ded09b71f5964decc631b8a2fe6bb",
   "module": "./internal/forks/godotenv",
   "tree": "6bb1389f87c5a945e46274983f27fb196ca7b01e",
-  "limitations": "BuildKit local context with declared VCS revision. Source correlation only. No independent signature or complete module advisory coverage."
+  "limitations": "BuildKit local context with declared VCS revision. Source correlation only. No independent signature or complete module advisory coverage.",
+  "files": {
+    "go.mod": "5dac202434d19360a5149c4b07883f6a366ca7b34f9e46f693ba6a99382d1961",
+    "godotenv.go": "1f71fe740cd6c976e9a151bb4fef1fc624d7e6b603c5b3ba193f834115d017ff",
+    "parser.go": "23c622051f713cd94fa474d26460165c78697419db8c83512d647c16648493de"
+  },
+  "advisory_snapshot": {
+    "source": "https://codeload.github.com/golang/vulndb/tar.gz/f764e30d5e27e614a783fcc8692f29c18c7a55e5",
+    "sha256": "84e0375cc38087e18d7b4100e34d42e8ea1cb6502897b0d892b386c276eac41c",
+    "reports": 4999,
+    "query": "joho/godotenv",
+    "matches": [],
+    "scope": "Case-insensitive text search in data/reports/*.yaml. Excludes fork-specific defects."
+  }
 }

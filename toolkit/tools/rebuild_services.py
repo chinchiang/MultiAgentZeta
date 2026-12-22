@@ -63,6 +63,12 @@ def auth(cache, work):
         with tarfile.open(fileobj=io.BytesIO(fetch(cache, *dep))) as source:
             source.extractall(work, filter='data')
     source, = work.glob('auth-*')
+    fork = source / 'internal/forks/godotenv'
+    evidence = transport.read_json(ROOT / 'toolkit/auth-source.json')
+    if not AUTH[0].endswith('/' + evidence['revision']):
+        raise ValueError('unexpected GoTrue source')
+    for filename, digest in evidence['files'].items():
+        checked((fork / filename).read_bytes(), digest)
     for path in ('internal/utilities/postgres.go', 'internal/hooks/hookspgfunc/hookspgfunc_test.go'):
         file = source / path
         text = file.read_text()
@@ -77,13 +83,15 @@ def auth(cache, work):
            'GOPROXY': 'https://proxy.golang.org|direct', 'GIT_TERMINAL_PROMPT': '0'}
     def go(*args):
         subprocess.run(['go', *args], env=env, cwd=source, check=True, timeout=1200)
-    go('build', '-mod=readonly', '-buildvcs=false', '-trimpath', '-ldflags',
+    # An assembly include in gnark-crypto leaks the absolute module cache path even with -trimpath.
+    subprocess.run(['go', 'test', '-tags=purego', '-mod=readonly', './...'], cwd=fork, env=env, check=True, timeout=300)
+    go('build', '-tags=purego', '-mod=readonly', '-buildvcs=false', '-trimpath', '-ldflags',
        '-X github.com/supabase/auth/internal/utilities.Version=v2.200.0-maz.1', '-o', str(work / 'auth'), '.')
     go('mod', 'verify')
     if any((source / file).read_bytes() != (LOCK / file).read_bytes() for file in ('go.mod', 'go.sum')):
         raise ValueError('Go lock changed')
     if os.environ.get('GITHUB_ACTIONS') == 'true':
-        go('test', '-mod=readonly', './internal/utilities')
+        go('test', '-tags=purego', '-mod=readonly', './internal/utilities')
 
 
 def add(archive, name, data):
