@@ -38,6 +38,7 @@ nm --defined-only /build/rest > /build/symbols
 strip --strip-all --remove-section=.note.gnu.build-id /build/rest
 if readelf -l /build/rest | grep 'INTERP'; then exit 1; fi
 /build/rest --version
+cd /build
 # Positive control against the pinned GHC archive before checking the linked executable.
 archive=(/opt/ghc/9.12.4/lib/ghc-9.12.4/lib/*/ghc-internal-*/libHSghc-internal-*[0-9a-f].a)
 test "${#archive[@]}" = 1

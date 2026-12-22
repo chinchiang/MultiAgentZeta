@@ -107,3 +107,9 @@ Sprint 3.1 上游映像的阻擋項包含 [warp](https://github.com/haskell/secu
 - 對 HSEC-2023-0007，工具先從 GHC 靜態庫確認可辨識 Numeric.readFloat，再檢查移除符號前的 PostgREST ELF。若發現該具名符號即停止。此檢查不能排除內聯或其他間接途徑。缺少獨立覆核前，版本比對命中仍阻擋發布。
 
 PR 核准和樣本基準答案逐案覆核分開記錄。簽署工作僅由通過稽核的 main 推送觸發，不能將 PR 的跳過狀態計入已驗簽。若合併前須有 GitHub 簽署證明，需先在受信任的受保護分支部署獨立候選簽署流程，嚴禁對 PR 程式碼開放簽署權限。
+
+## 匯入 main 保護規則
+
+儲存庫管理員可從 Settings → Rules → Rulesets → New ruleset → Import a ruleset 匯入 [main.json](.github/rulesets/main.json)。先檢查是否已有重疊規則，再核對對象為 main、狀態為 Active、無略過者。規則禁止刪除與強制推送，要求至少一位覆核者核准、最新推送由他人核准、舊核准失效、對話已解決、分支同步，以及 GitHub Actions 的 audit 和三個 Python 版本檢查通過。僅將檔案提交到倉庫不會啟用規則。
+
+環境與發布工作依變更路徑觸發。將它們設為每個 PR 都必須回報的狀態前，須先確保所有 PR 都有相應工作，避免純文件 PR 無限等待。發布候選仍須逐項檢查 env-tests、release-acceptance 與可信建置簽署證明。
