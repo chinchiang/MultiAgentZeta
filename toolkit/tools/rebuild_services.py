@@ -152,7 +152,25 @@ def sources(cache, path):
 
 
 EVIDENCE = ('initial.status', 'builder.status', 'os-release', 'debian_version', 'headers.list', 'zlib.symbols',
-            'numeric.symbols', 'linked.txt', 'native.sha256')
+            'numeric.symbols', 'numeric.map', 'linked.txt', 'native.sha256')
+
+
+def validate_numeric_map(data):
+    """Check both discarded sections and a live control in the same GHC object."""
+    expected = {}
+    for fn, phase in [('Float', 'discarded'), ('Hex', 'linked')]:
+        for section, suffix in [('text', 'info'), ('data', 'closure')]:
+            expected[f'.{section}.ghczminternal_GHCziInternalziNumeric_read{fn}_{suffix}'] = phase
+    origins = set()
+    for line in data.decode('ascii').splitlines():
+        phase, section, address, size, archive = line.split()
+        if (expected.pop(section, None) != phase or not archive.endswith('.a(Numeric.o)')
+                or not address.startswith('0x') or not size.startswith('0x') or int(size, 16) <= 0
+                or (int(address, 16) == 0) != (phase == 'discarded')):
+            raise ValueError('unexpected GHC link map entry')
+        origins.add(archive)
+    if expected or len(origins) != 1:
+        raise ValueError('missing or inconsistent GHC link map evidence')
 
 
 def validate_evidence(files, binary, lock):
@@ -165,6 +183,7 @@ def validate_evidence(files, binary, lock):
             raise ValueError('invalid builder evidence size')
         if hashlib.sha256(data).hexdigest() != lock['files'][name]:
             raise ValueError(f'compiler evidence checksum mismatch: {name}')
+    validate_numeric_map(files['numeric.map'])
     if b'GHCziInternalziNumeric_readFloat_info' not in files['numeric.symbols']:
         raise ValueError('no positive control for readFloat')
     if b'zipOpenNewFileInZip' in files['zlib.symbols'] or b' deflate' not in files['zlib.symbols']:

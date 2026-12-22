@@ -7,6 +7,7 @@ import argparse
 import datetime as dt
 import hashlib
 import http.client
+import io
 import json
 import os
 import re
@@ -440,6 +441,30 @@ def updated_scan(binary, cache, name, ref, base):
     return record, packages
 
 
+def verify_go_snapshot(cache, snapshot):
+    """Reproduce the upstream module search. A local fork still needs independent review."""
+    source, digest = snapshot['source'], snapshot['sha256']
+    require(re.fullmatch(r'https://codeload[.]github[.]com/golang/vulndb/tar[.]gz/[a-f0-9]{40}', source)
+            and re.fullmatch('[a-f0-9]{64}', digest) and snapshot['query'] == 'joho/godotenv',
+            'invalid Go advisory source')
+    prefix = 'vulndb-' + source.rsplit('/', 1)[1] + '/data/reports/'
+    reports, matches = set(), []
+    data = rebuild.fetch(cache, source, digest)
+    with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
+        for entry in archive:
+            if not entry.name.startswith(prefix) or not entry.name.endswith('.yaml'):
+                continue
+            name = entry.name[len(prefix):]
+            require(entry.isfile() and name not in reports and '/' not in name and 0 < entry.size <= 2 ** 20,
+                    'invalid Go advisory entry')
+            reports.add(name)
+            if b'joho/godotenv' in archive.extractfile(entry).read().lower():
+                matches.append(name)
+    require(reports and type(snapshot['reports']) is int and len(reports) == snapshot['reports'], 'incomplete Go advisory snapshot')
+    require(not matches and snapshot['matches'] == [], 'Go advisory match requires review')
+    return dict(reports=len(reports), matches=matches, sha256=digest, source=source)
+
+
 def image_scan(binary, cache, c, item):
     for ref in references(c):
         try:
@@ -463,6 +488,9 @@ def image_scan(binary, cache, c, item):
                 item['components'].append(lib)
         try:
             supplement(c, item, record)
+            if c['component'] == 'auth':
+                snapshot = record['local_module_source']['advisory_snapshot']
+                record['verified_go_snapshot'] = verify_go_snapshot(cache, snapshot)
         except ERRORS as error:
             record['gaps'].append('supplemental inventory: ' + reason(error))
         return record
@@ -587,11 +615,12 @@ def compiler_scan(binary, cache):
     record['output_sha256'] = lock['rest']
     record['linked_archives'] = files['linked.txt'].decode().splitlines()
     record['native_archives'] = native_inventory(files, packages)
+    record['numeric_link_map'] = files['numeric.map'].decode('ascii').splitlines()
     record['linked_debian_findings'] = native_advisories(record['native_archives'], record['findings'])
     record['observations'] = [
         'Linked Debian findings match binary package names and versions. Reachability is unconfirmed.',
         'libCffi.a rebuilt from upstream libffi 3.8.3. Neither libffi nor PostgreSQL source builds are dpkg packages.',
-        'GHC archive exports Numeric.readFloat. No corresponding named symbol in the unstripped ELF. Inlining not excluded.',
+        'The linker discarded the named Numeric.readFloat sections and retained readHex. No readFloat symbol in the unstripped ELF. Inlining not excluded.',
         'linux-libc-dev file list contains only include and share paths. Check the actual host kernel separately.',
         'No zipOpenNewFileInZip symbol in the static or dynamic zlib libraries.',
         'No dpkg-source, systemd-homed, infocmp or Perl Archive::Tar in the build stage.',

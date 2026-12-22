@@ -1069,12 +1069,16 @@ def _stage_images(services, verified, step):
     return registry
 
 
-# Only emit fixed markers. Container environment values can carry database credentials.
-_REST_LOCALE_CHECK = (
-    '{{range .Config.Env}}{{if eq . "' + kong_image.REST_LOCALE + '"}}ok'
+# TK-SBX-003. Only emit fixed markers. Container environment values can carry database credentials.
+_REST_RUNTIME_CHECK = (
+    '{{range .Config.Env}}{{if eq . "' + kong_image.REST_LOCALE + '"}}L'
+    '{{else if eq . "' + kong_image.REST_HEAP + '"}}H'
     '{{else}}{{$key := index (split . "=") 0}}'
-    '{{if or (eq $key "LC_ALL") (eq $key "LOCPATH") (eq $key "GCONV_PATH")}}override{{end}}'
+    '{{if or (eq $key "LC_ALL") (eq $key "LOCPATH") (eq $key "GCONV_PATH") (eq $key "GHCRTS")}}X{{end}}'
     '{{end}}{{end}}'
+    '{{if ne .Path "/bin/postgrest"}}X{{end}}'
+    # GHC accepts command line RTS options even when GHCRTS is fixed.
+    '{{range .Args}}{{if eq . "+RTS"}}X{{end}}{{end}}'
 )
 
 
@@ -1094,9 +1098,9 @@ def _running_services(env, matrix, step):
                 or env.image_sources.get(name) != (pin.get('image'), pin.get('digest'))):
             raise _Stop(Blocked(step, f'{name} is not running the verified service image'))
         if name == 'rest':
-            locale = _run(['docker', 'container', 'inspect', '--format', _REST_LOCALE_CHECK, container], timeout=60)
-            if locale.returncode or locale.stdout.strip() != 'ok':
-                raise _Stop(Blocked(step, 'cannot verify PostgREST locale'))
+            runtime = _run(['docker', 'container', 'inspect', '--format', _REST_RUNTIME_CHECK, container], timeout=60)
+            if runtime.returncode or runtime.stdout.strip() not in ('LH', 'HL'):
+                raise _Stop(Blocked(step, 'cannot verify PostgREST locale and heap limit'))
         if name in ('auth', 'db', 'kong', 'rest'):
             if actual.stdout.strip() != pin['compatibility']['runtime_id']:
                 raise _Stop(Blocked(step, f'{name} runtime differs from the support matrix'))

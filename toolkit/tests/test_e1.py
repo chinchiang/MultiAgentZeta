@@ -256,6 +256,25 @@ class PrepareVulnerableEnv(unittest.TestCase):
         for name, s in services.items():
             self.assertTrue(s['image_digest'].startswith('sha256:'), (name, s))
 
+    def test_rest_inspection_rejects_overrides_without_printing_values(self):
+        image = self.profile['services']['rest']['image_digest']
+        for options, command in [
+                (['-e', 'GHCRTS=-M2g'], ['/bin/postgrest']),
+                (['-e', 'LOCPATH=/private'], ['/bin/postgrest']),
+                ([], ['/bin/postgrest', '+RTS', '-M2g', '-RTS']),
+                ([], ['/other'])]:
+            with self.subTest(options=options, command=command):
+                created = e1._run(['docker', 'create', '--network=none', *options, image, *command], timeout=60)
+                self.assertEqual(created.returncode, 0)
+                container = created.stdout.strip()
+                try:
+                    check = e1._run(['docker', 'container', 'inspect', '--format', e1._REST_RUNTIME_CHECK,
+                                     container], timeout=60)
+                    self.assertEqual(check.returncode, 0)
+                    self.assertRegex(check.stdout.strip(), '^[LHX]*X[LHX]*$')
+                finally:
+                    self.assertEqual(e1._run(['docker', 'rm', container], timeout=60).returncode, 0)
+
     def test_every_v01_identity_has_a_recorded_path(self):
         identities = self.profile['identities']
         self.assertEqual(set(identities), V01_IDENTITIES)
@@ -477,9 +496,9 @@ class ServiceImageGate(unittest.TestCase):
         elif cmd[:2] == ['docker', 'ps']:
             result = ''.join(f'supabase_{n}_sample\t{self.env.image_registry}/'
                              f'{self.pins[n]["cli_cache"]}\t\n' for n in self.running)
-        elif cmd[:3] == ['docker', 'container', 'inspect'] and cmd[-2] == e1._REST_LOCALE_CHECK:
+        elif cmd[:3] == ['docker', 'container', 'inspect'] and cmd[-2] == e1._REST_RUNTIME_CHECK:
             self.assertEqual(cmd[-1], 'supabase_rest_sample')
-            result = getattr(self, 'locale_markers', 'ok')
+            result = getattr(self, 'runtime_markers', 'LH')
         elif cmd[:3] == ['docker', 'container', 'inspect']:
             result = self.running[cmd[-1].split('_')[1]]
         else:
@@ -528,10 +547,12 @@ class ServiceImageGate(unittest.TestCase):
         with self.assertRaisesRegex(e1._Stop, 'kong security update'):
             e1._service_images(self.env, self.matrix, 'service_init')
 
-    def test_postgrest_locale_must_be_unique_without_unsafe_overrides(self):
+    def test_postgrest_requires_one_locale_and_heap_marker_without_overrides(self):
         self.env.image_ids = e1._service_images(self.env, self.matrix, 'service_init')
-        for markers in ('', 'override', 'okoverride', 'okok', 'unexpected secret'):
-            self.locale_markers = markers
+        self.runtime_markers = 'HL'
+        e1._running_services(self.env, self.matrix, 'health')
+        for markers in ('', 'L', 'H', 'X', 'LHX', 'XLH', 'LLH', 'LHH', 'unexpected secret'):
+            self.runtime_markers = markers
             with self.assertRaisesRegex(e1._Stop, 'PostgREST locale') as result:
                 e1._running_services(self.env, self.matrix, 'health')
             self.assertNotIn('secret', str(result.exception))

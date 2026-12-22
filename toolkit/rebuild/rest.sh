@@ -83,6 +83,18 @@ grep 'GHCziInternalziNumeric_readFloat_' runtime.symbols > numeric.symbols
 grep -q 'GHCziInternalziNumeric_readFloat_info$' numeric.symbols
 grep -q 'PostgREST' symbols
 if grep -i 'Numeric_readFloat' symbols; then exit 1; fi
+# Keep the linker's decision for each section, with readHex as a live
+# control from the same object. Never infer exclusion from an empty match.
+awk '
+  /^Discarded input sections$/ { phase = "discarded"; next }
+  /^Memory map$/ { phase = "linked"; next }
+  /^ \.(text|data)\.ghczminternal_GHCziInternalziNumeric_read(Float|Hex)_(info|closure)$/ {
+    section = $1
+    if (getline != 1 || NF != 3 || $3 !~ /\/libHSghc-internal-[^/]+\.a\(Numeric\.o\)$/) exit 1
+    print phase, section, $1, $2, $3
+  }
+' static.map > numeric.map
+grep -q 'GHCziInternalziNumeric_readHex_info$' symbols
 grep -q 'libpq.a(' static.map
 awk -F'[(]' '/\.a\(/ {print $1}' static.map | awk '{print $NF}' | LC_ALL=C sort -u > linked.txt
 # All non-Haskell archives in the link map are measured, including bundled libffi.

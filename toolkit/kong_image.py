@@ -60,6 +60,9 @@ def _read(archive, name):
 # CVE-2026-146838 affects specific glibc character sets. Keep both the image and
 # the CLI-created container on a fixed locale, including after a database reset.
 REST_LOCALE = 'LC_ALL=C.UTF-8'
+# Reserve half of the E1 2048 MiB container budget for native allocations
+# and other non-heap use. HSEC-2023-0007 remains a blocking advisory.
+REST_HEAP = 'GHCRTS=-M1024m'
 
 
 def runtime_config(raw, name, update):
@@ -73,7 +76,7 @@ def runtime_config(raw, name, update):
     if name == 'rest':
         if config['config'].get('Env') != []:
             raise ValueError('unexpected PostgREST base environment')
-        config['config']['Env'] = [REST_LOCALE]
+        config['config']['Env'] = [REST_LOCALE, REST_HEAP]
     if name == 'auth':
         config['rootfs']['diff_ids'].append(security_layer.binary_pin(name)['layer'])
         config['history'].append({'created_by': 'MultiAgentZeta: rebuild GoTrue with pgx v5'})

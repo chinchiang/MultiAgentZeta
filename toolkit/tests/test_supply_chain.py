@@ -3,6 +3,7 @@ import datetime as dt
 import hashlib
 import io
 import json
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -119,6 +120,11 @@ class CompilerEvidence(unittest.TestCase):
         self.files.update({'numeric.symbols': b'GHCziInternalziNumeric_readFloat_info',
                            'headers.list': b'/usr/include/linux/kernel.h',
                            'zlib.symbols': b'T deflate'})
+        self.files['numeric.map'] = b'''discarded .text.ghczminternal_GHCziInternalziNumeric_readFloat_info 0x0 0xc8 a.a(Numeric.o)
+discarded .data.ghczminternal_GHCziInternalziNumeric_readFloat_closure 0x0 0x10 a.a(Numeric.o)
+linked .text.ghczminternal_GHCziInternalziNumeric_readHex_info 0x10 0x5e a.a(Numeric.o)
+linked .data.ghczminternal_GHCziInternalziNumeric_readHex_closure 0x20 0x10 a.a(Numeric.o)
+'''
         self.lock = dict(compiler=sc.rebuild.COMPILER, files=self.digests(),
                          rest=hashlib.sha256(b'rest').hexdigest())
 
@@ -148,6 +154,15 @@ class CompilerEvidence(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     sc.rebuild.validate_evidence(self.files, b'rest', dict(self.lock, files=self.digests()))
                 self.files[name] = original
+
+    def test_link_map_needs_unique_discarded_and_live_sections_from_one_object(self):
+        data = self.files['numeric.map']
+        sc.rebuild.validate_numeric_map(data)
+        for broken in (b'', data + data, data.split(b'linked')[0], data.replace(b'linked', b'discarded'),
+                       data.replace(b'0x0 ', b'0x1 '), data.replace(b'0x10 ', b'0x0 '),
+                       data.replace(b'a.a', b'b.a', 1), data.replace(b'0xc8', b'0x00'), data + b'unknown'):
+            with self.subTest(broken=broken), self.assertRaises(ValueError):
+                sc.rebuild.validate_numeric_map(broken)
 
     def test_compiler_pins_patched_seccomp_and_lzma_without_xz_tools(self):
         lock = sc.transport.read_json(sc.rebuild.LOCK / 'builder.json')
@@ -290,6 +305,36 @@ class Policy(unittest.TestCase):
         self.assertTrue(record['gaps'])
         with self.assertRaises(ValueError):
             sc.supplement(c, item, dict(record, image_id=base['image_id']))
+
+    def test_go_snapshot_is_recounted_and_matches_require_review(self):
+        snapshot = sc.transport.read_json(sc.ROOT / 'toolkit/auth-source.json')['advisory_snapshot']
+        prefix = 'vulndb-' + snapshot['source'].rsplit('/', 1)[1] + '/data/reports/'
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory)
+
+            def fixture(reports):
+                data = io.BytesIO()
+                with tarfile.open(fileobj=data, mode='w:gz') as archive:
+                    for name, content in reports:
+                        entry = tarfile.TarInfo(prefix + name)
+                        entry.size = len(content)
+                        archive.addfile(entry, io.BytesIO(content))
+                digest = hashlib.sha256(data.getvalue()).hexdigest()
+                (cache / digest).write_bytes(data.getvalue())
+                return dict(snapshot, reports=1, sha256=digest)
+
+            clean = ('GO-2026-0001.yaml', b'other')
+            pin = fixture([clean])
+            self.assertEqual(sc.verify_go_snapshot(cache, pin)['reports'], 1)
+            for invalid in (dict(pin, reports=2), dict(pin, reports=True), dict(pin, matches=None),
+                            dict(pin, query='other'), dict(pin, source='file:///tmp/x'),
+                            fixture([clean, clean]), fixture([]),
+                            fixture([('report.yaml', b'github.com/Joho/Godotenv')])):
+                with self.assertRaises(ValueError):
+                    sc.verify_go_snapshot(cache, invalid)
+            (cache / pin['sha256']).write_bytes(b'changed')
+            with self.assertRaises(ValueError):
+                sc.verify_go_snapshot(cache, pin)
 
     def test_local_fork_requires_all_and_only_reviewed_production_files(self):
         with tempfile.TemporaryDirectory() as directory:

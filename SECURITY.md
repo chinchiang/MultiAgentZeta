@@ -119,6 +119,14 @@ PR 核准和樣本基準答案逐案覆核分開記錄。簽署工作僅由通�
 
 GoTrue 的本機 godotenv 分支與上游 [v1.5.1](https://github.com/joho/godotenv/tree/3fc4292b58a67b78e1dbb6e47b4879a6cc602ec4) 的差異見 `toolkit/auth-source.json`。分支會保留變數參照原文，不能直接替換成同名上游版本。建置檢查正式 Go 檔案清單與摘要，再執行分支測試。此證據不能取代獨立覆核。
 
+## Sprint 3.4 風險與證據核對
+
+2026-12-22 19:13 UTC 版 Trivy 資料庫將原始映像與編譯階段的 Unknown 分別列為 365 和 353 筆。相較同日 07:12 UTC，新增的 343 筆均來自 linux-libc-dev。Critical、High 數目不變。標頭清單不能證明執行主機的核心安全，主機風險需依部署環境另行核實。
+
+- PostgREST 容器固定 Haskell 堆積上限並核對啟動參數，詳見規格的 PostgREST 執行限制。上限降低記憶體耗盡的影響，不能保證服務不中斷。建置時擷取連結器對同一個 Numeric.o 中 readFloat 和 readHex 的程式碼與資料區段處置，將四筆記錄鎖定於 `numeric.map` 的 SHA-256。只接受前者兩個具名區段被丟棄、後者兩個保留的證據。仍不能排除內聯，因此保留 HSEC-2023-0007。
+- GoTrue 稽核重新下載或讀取已鎖定的 Go 漏洞資料庫快照，核對內容摘要、報告數、重複項及模組文字。只有完成核對才寫入 `verified_go_snapshot`。快照截至指定提交，應在升級或公告更新時重核。任何命中、遺漏或下載錯誤都須重新調查。上游查無模組名稱無法證明分支安全。
+- 回復須同時還原建置腳本、證據鎖、支援矩陣、映像設定、E1 與稽核檢查，重新評估風險。PR 核准與基準答案覆核仍分開記錄。
+
 ## 匯入 main 保護規則
 
 儲存庫管理員可從 Settings → Rules → Rulesets → New ruleset → Import a ruleset 匯入 [main.json](.github/rulesets/main.json)。先檢查是否已有重疊規則，再核對對象為 main、狀態為 Active、無略過者。規則禁止刪除與強制推送，要求至少一位覆核者核准、最新推送由他人核准、舊核准失效、對話已解決、分支同步，以及 GitHub Actions 的 audit 和三個 Python 版本檢查通過。僅將檔案提交到倉庫不會啟用規則。

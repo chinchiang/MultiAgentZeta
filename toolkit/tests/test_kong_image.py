@@ -19,7 +19,7 @@ class KongImage(unittest.TestCase):
         base = dict(os='linux', architecture='amd64', config=dict(User='1000', Env=[]),
                     rootfs=dict(diff_ids=[]), history=[])
         config = json.loads(kong.runtime_config(json.dumps(base).encode(), 'rest', 'layer'))
-        self.assertEqual(config['config']['Env'], ['LC_ALL=C.UTF-8'])
+        self.assertEqual(config['config']['Env'], ['LC_ALL=C.UTF-8', 'GHCRTS=-M1024m'])
         base['config']['Env'] = ['LC_ALL=yi_US']
         with self.assertRaises(ValueError):
             kong.runtime_config(json.dumps(base).encode(), 'rest', 'layer')

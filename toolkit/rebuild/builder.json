@@ -10,7 +10,8 @@
     "zlib.symbols": "824a15f04e483713f56f9e92c0eab11f3d651cda8dfa94006a95600243d0ce41",
     "numeric.symbols": "8f85acfdcc8738f0a33178e6403857698ad8e6cb516f35d0dd4ca187d9835ef9",
     "linked.txt": "6a673c29f096eafc8c148074e1b341d39abfd4f72bc9f2b7d63e4a222802b3f7",
-    "native.sha256": "9d8be29cb2e42cb1447fb0a3831b5e6106c5524284e473876dda2dec75ae6bd7"
+    "native.sha256": "9d8be29cb2e42cb1447fb0a3831b5e6106c5524284e473876dda2dec75ae6bd7",
+    "numeric.map": "33ec20add84a5c993030b1f58877d2b8a4717a9383db0f303a54764a3137dafc"
   },
   "packages": {
     "builder.status": [
