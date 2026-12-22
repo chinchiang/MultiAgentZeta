@@ -71,3 +71,13 @@ Kong 3 以已驗證的官方映像為基底。工具加入權限 0700 的 /home/
 在專用 Linux amd64 Docker 主機執行。GoTrue、Postgres 和 Kong 先核對上游摘要，再下載 `toolkit/security-updates.json` 指定的套件並核對 SHA-256。僅在無網路的臨時容器內以 root 執行發行版套件管理器與安裝腳本。E1 保留服務原本的使用者。封裝套件檔與實際安裝紀錄後，比對固定的層摘要與配置 ID。套件下架或內容不同即停止，不得自動接受替代版。更新時重新核對發行版簽署資料、套件內容和兩次獨立建置結果。
 
 Trivy 另掃描完整修補映像，核對來源層和新增層。稽核報告的 upstream 保留基底公告，執行映像的例外需另以該配置 ID 評估。修補映像失敗時列出基底風險並阻擋發布。GitHub 的 release-acceptance 在另一台乾淨執行機跑發布模式，未評估或缺少獨立審查均不通過。main 簽署後由唯讀工作下載同次建置產物，驗證摘要、簽署流程、來源提交及分支。
+
+## 靜態連結與本機模組的補充證據
+
+2026-12-22 核對 Linux amd64 上游索引、平台 manifest 與配置摘要。此處使用的上游聲明未經獨立簽章驗證，不能等同於本專案的 GitHub 建置簽署。
+
+- PostgREST 16.8 的官方壓縮檔、ELF 雜湊及平台摘要見 `toolkit/image-evidence.json`。從與映像一致的 ELF 擷取 NUL 分隔、含版本及建置識別碼的 GHC unit 字串。對照 [Haskell Security Advisories 固定快照](https://github.com/haskell/security-advisories/tree/1e3dd91437a9d296b90b9d008136902d4dc0dce8/advisories/hackage)，按套件名稱解析到 published 原文，保留文件 SHA-256、CVSS 與受影響區間。這是固定快照，更新時須重新取樣、檢查同名多版本與公告撤回，並核對原生靜態函式庫。名稱和版本命中不代表服務一定可觸發該問題。
+- BusyBox 索引的 linux/amd64 關聯 SPDX 僅列出 busybox 1.37.0。subject 為空，也未列出 ELF 中觀察到的 glibc。保留不完整標記。
+- GoTrue 索引的 BuildKit 來源聲明列出 supabase/auth 提交。按該提交的 go.mod 追溯到內嵌 godotenv 目錄，記錄 Git tree 與來源聲明摘要於 `toolkit/auth-source.json`。建置使用本機內容，Git tree 不能證明二進位逐位元一致，仍需該分支的公告或可重現建置證據。
+
+已知阻擋項包含 [warp](https://github.com/haskell/security-advisories/blob/1e3dd91437a9d296b90b9d008136902d4dc0dce8/advisories/published/2026/HSEC-2026-0013.md)、scientific、base 以及 GoTrue 使用的 pgproto3/v2。不得以空白的 Trivy 套件清單判定安全。

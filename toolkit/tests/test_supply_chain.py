@@ -86,7 +86,7 @@ class Evidence(unittest.TestCase):
         for name, info in sc.transport.read_json(sc.ROOT / 'toolkit/image-evidence.json').items():
             c = {'component': name, 'digest': info['index_digest']}
             item = {'bom-ref': name}
-            record = dict(image_id=info['image_id'], diff_ids=info['diff_ids'], gaps=['no inventory'], findings=[])
+            record = dict(target=name, image_id=info['image_id'], diff_ids=info['diff_ids'], gaps=['no inventory'], findings=[])
             sc.supplement(c, item, record)
             self.assertTrue(item['components'])
             self.assertEqual(sc.decide([record], {}), 'blocked')
@@ -173,3 +173,31 @@ class Policy(unittest.TestCase):
         for change in ({'ImageID': pin['base_id']}, {'DiffIDs': []}):
             with self.assertRaises(ValueError):
                 sc.parse_scan(dict(doc, Metadata={**metadata, **change}), 'db', runtime=pin)
+
+    def test_static_dependencies_are_advisory_inputs_not_a_coverage_waiver(self):
+        evidence = sc.transport.read_json(sc.ROOT / 'toolkit/image-evidence.json')['rest']
+        found = {v['id']: v['severity'] for v in sc.hackage_findings(evidence)}
+        self.assertEqual(found, {'HSEC-2023-0007': 'HIGH', 'HSEC-2026-0011': 'HIGH',
+                                 'HSEC-2026-0013': 'CRITICAL', 'HSEC-2026-0015': 'MEDIUM'})
+        evidence['haskell_units'].update(warp='3.4.17', scientific='0.3.10.0', http2='5.4.14')
+        self.assertEqual([f['package'] for f in sc.hackage_findings(evidence)], ['base'])
+
+    def test_local_fork_source_preserves_missing_version_gap(self):
+        source = sc.transport.read_json(sc.ROOT / 'toolkit/auth-source.json')
+        c = {'component': 'auth', 'digest': source['index_digest']}
+        record = dict(image_id=source['image_id'], gaps=['unversioned component: ' + source['module']])
+        item = {'bom-ref': 'auth'}
+        sc.supplement(c, item, record)
+        self.assertTrue(record['gaps'])
+        self.assertIn(source['tree'], item['components'][0]['version'])
+        with self.assertRaises(ValueError):
+            sc.supplement(c, item, dict(record, image_id='stale'))
+
+    def test_installed_security_update_identity_requires_exact_version(self):
+        packages = {('login', '1:4.13+dfsg1-4ubuntu3.4'): None, ('passwd', '1:4.13+dfsg1-4ubuntu3.4'): None}
+        sc.check_installed('kong', packages)
+        sc.check_installed('auth', {(p, '1.38.0-r13'): None for p in ('busybox', 'busybox-binsh', 'ssl_client')})
+        with self.assertRaises(ValueError):
+            sc.check_installed('db', {(p, '1.37.0-r34'): None for p in ('busybox', 'busybox-binsh', 'ssl_client')})
+        with self.assertRaises(ValueError):
+            sc.check_installed('kong', {('login', '1:4.13+dfsg1-4ubuntu3.2'): None})

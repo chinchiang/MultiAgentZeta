@@ -1,0 +1,12 @@
+{
+  "index_digest": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e",
+  "image_id": "sha256:2a33d094cb4af09ddf618caec6ad45ada2588b4cb9bb058113004591639435b5",
+  "platform": "sha256:b782026e322b3a6926c36cf2037b3d68e2a821f76e0c3fc5548d9cef47f395dd",
+  "manifest": "sha256:e14bed12c706799f0365f845d990e0a62b98c128f04daef905b07dd58c6514e2",
+  "slsa_blob": "sha256:2de2e27e7a6c2fc30005ca1916306e00bd5a5febf5cbce74ebb7c46be1dbc252",
+  "repository": "https://github.com/supabase/auth",
+  "revision": "2732acc2ae3ded09b71f5964decc631b8a2fe6bb",
+  "module": "./internal/forks/godotenv",
+  "tree": "6bb1389f87c5a945e46274983f27fb196ca7b01e",
+  "limitations": "BuildKit local context with declared VCS revision. Source correlation only. No independent signature or complete module advisory coverage."
+}

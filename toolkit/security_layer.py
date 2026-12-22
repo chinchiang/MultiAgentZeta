@@ -33,7 +33,7 @@ apk --no-network add --no-cache --upgrade /tmp/*.apk >&2
 cd /
 { for pkg in /tmp/*.apk; do
     name=$(basename "$pkg" | sed 's/-[0-9].*$//')
-    apk info -L "$name" > /tmp/files
+    apk --no-network info -L "$name" > /tmp/files
     sed '1d;s,^/,,' /tmp/files
   done
   echo etc/apk/world

@@ -87,7 +87,7 @@ def build(out, fetch=False):
 
 def statement(out, revision):
     materials = ['toolkit/requirements.lock', 'rust/Cargo.lock', 'rust-toolchain.toml',
-                 'toolkit/support-matrix.json', 'toolkit/kong_image.py', 'toolkit/security_layer.py', 'toolkit/security-updates.json', 'toolkit/image-evidence.json', '.github/supply-exceptions.toml', 'toolkit/tools/supply_chain.py']
+                 'toolkit/support-matrix.json', 'toolkit/kong_image.py', 'toolkit/security_layer.py', 'toolkit/security-updates.json', 'toolkit/image-evidence.json', 'toolkit/auth-source.json', '.github/supply-exceptions.toml', 'toolkit/tools/supply_chain.py']
     return {'_type': 'https://in-toto.io/Statement/v1',
             'subject': [{'name': n, 'digest': {'sha256': sha(out / n)}}
                         for n in ('maz-secrets', 'bom.cdx.json', 'audit.json')],
@@ -287,8 +287,40 @@ def references(c):
             yield mirror + repo[len(prefix):] + '@' + c['digest']
 
 
+def hackage_findings(evidence):
+    """Reviewed HSEC snapshot for the pinned binary. Numeric Cabal versions, exclusive fixed bound."""
+    def parts(version):
+        return tuple(int(n) for n in version.split('.'))
+
+    # CVSS 3.1 classifications for reviewed vectors. New vectors default to blocking unknown.
+    prefix = 'CVSS:3.1/AV:N/AC:'
+    severity = {prefix + 'L/PR:N/UI:N/S:U/C:H/I:H/A:L': 'CRITICAL',
+                prefix + 'L/PR:N/UI:N/S:U/C:N/I:N/A:H': 'HIGH',
+                prefix + 'H/PR:N/UI:N/S:U/C:L/I:H/A:N': 'MEDIUM'}
+    for advisory in evidence['hsec']:
+        package = advisory['package']
+        version = evidence['haskell_units'][package]
+        for bounds in advisory['versions']:
+            fixed = bounds.get('fixed', '')
+            if parts(version) >= parts(bounds['introduced']) and (not fixed or parts(version) < parts(fixed)):
+                yield {'id': advisory['id'], 'package': package, 'version': version, 'fixed': fixed,
+                       'severity': severity.get(advisory['cvss'], 'UNKNOWN'), 'cvss': advisory['cvss'],
+                       'source_commit': evidence['hsec_commit'], 'source_sha256': advisory['sha256']}
+                break
+
+
 def supplement(c, item, record):
     # These are reviewed observations of the pinned amd64 filesystem, not advisory coverage.
+    if c['component'] == 'auth':
+        source = transport.read_json(ROOT / 'toolkit/auth-source.json')
+        require(source['index_digest'] == c['digest'] and source['image_id'] == record.get('upstream', record)['image_id'],
+                'stale GoTrue source evidence')
+        record['local_module_source'] = source
+        item.setdefault('components', []).append(component(
+            'library', source['module'], 'git-tree:' + source['tree'], item['bom-ref'] + '/local-module',
+            source=source['repository'] + '/tree/' + source['revision'] + source['module'][1:],
+            evidence=source['slsa_blob'], limitations=source['limitations']))
+        return
     if c['component'] == 'kong':
         pin = e1.load_matrix()['services']['kong']['compatibility']
         require(record['image_id'] == pin['runtime_id'] and pin['layer'] == kong_image.digest(kong_image.compatibility_layer()),
@@ -310,6 +342,30 @@ def supplement(c, item, record):
             'file', path, f.get('version', 'unknown'), item['bom-ref'] + '/elf/' + path,
             f['sha256'], evidence='toolkit/image-evidence.json'))
     record['supplemental_elf_files'] = len(evidence['files'])
+    if c['component'] == 'busybox':
+        record['upstream_spdx'] = evidence['spdx']
+        item.setdefault('properties', []).append({'name': 'maz:spdx-blob', 'value': evidence['spdx']['blob']})
+    else:
+        record['hsec_commit'] = evidence['hsec_commit']
+        record['observed_haskell_units'] = len(evidence['haskell_units'])
+        for name, version in evidence['haskell_units'].items():
+            item['components'].append(component('library', name, version, item['bom-ref'] + '/hackage/' + name,
+                                                evidence='GHC unit identifier in ' + evidence['files'][0]['sha256']))
+        record['findings'].extend(hackage_findings(evidence))
+
+
+def check_installed(name, packages):
+    """A clean scan is insufficient if the scanner missed the updated packages."""
+    expected = set()
+    for filename in security_layer.pins()[name]['packages']:
+        if filename.endswith('.apk'):
+            pkg, version = re.fullmatch(r'(.+)-([0-9.]+-r[0-9]+)\.apk', filename).groups()
+        else:
+            pkg, version, arch = filename.split('_')
+            require(arch == 'amd64.deb' and name == 'kong', 'unexpected distribution package')
+            version = '1:' + version  # Ubuntu shadow epoch, omitted from pool filenames.
+        expected.add((pkg, version))
+    require(expected and expected.issubset(packages.keys()), 'missing installed security updates')
 
 
 def updated_scan(binary, cache, name, ref, base):
@@ -326,6 +382,7 @@ def updated_scan(binary, cache, name, ref, base):
         record, packages = scan(binary, cache, ref, archive=target, runtime=pin)
     require(record['diff_ids'] == base['diff_ids'] + [pin['update']] + ([pin['layer']] if name == 'kong' else []),
             'runtime ancestry mismatch')
+    check_installed(name, packages)
     record['upstream'] = base
     record['security_update'] = security_layer.pins()[name]
     record['gaps'].extend(gap for gap in base['gaps'] if gap not in record['gaps'])
