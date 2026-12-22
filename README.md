@@ -21,7 +21,11 @@
 - **網路與預算**　E1 使用內部網路，宿主機透過回送入口存取。模型適配器在控制區另核對允許的供應商與主機。允許模型端點不會開放 E1 對外連線。執行受請求數、時間及模型費用限制。
 - **中止與續跑**　中止時停止派送、登出並清理環境。使用 `--resume` 時核對輸入，沿用已有明確結果的案例，剩餘案例在新環境執行。報告列出未驗證項目、證據缺口與清理結果。
 - **人工覆核**　覆核紀錄採用平台帳號。放寬預設的項目若尚無第二人決定，仍以單人核准生效並列入定期覆核。第二人退回後不再套用。
-- **供應鏈**　[支援矩陣](toolkit/support-matrix.json)記錄預期版本、來源、摘要及變更紀錄。E1 啟動後核對服務映像，差異記入 `EnvironmentProfile.unsupported`。AG-17 檢查固定內容與變更紀錄，無法據此判定映像沒有已知弱點或產物已有簽章。現有 CI 分別執行[文件與快速測試](.github/workflows/docs-check.yml)及[環境測試](.github/workflows/env-tests.yml)，純文件 PR 不會觸發後者。
+- **供應鏈**　[支援矩陣](toolkit/support-matrix.json)記錄預期版本、來源、摘要及變更紀錄。E1 啟動前核對來源與摘要，啟動後核對容器映像 ID。AG-17 檢查固定內容與變更紀錄，無法據此判定映像沒有已知弱點或產物已有簽章。本機分支另有待驗證的供應鏈工作流程。既有 CI 分別執行[文件與快速測試](.github/workflows/docs-check.yml)及[環境測試](.github/workflows/env-tests.yml)，純文件 PR 不會觸發後者。
+
+## 工具包供應鏈
+
+安裝鎖定依賴後，在 Linux x86_64 執行 `.venv/bin/python -I toolkit/tools/supply_chain.py --out scratch/audit-001`。輸出含 CycloneDX SBOM、公告比對和建置來源紀錄。每次使用新目錄。發布門檻、例外、更新與回復見 [SECURITY.md](SECURITY.md)。
 
 ## 目錄
 
@@ -48,14 +52,14 @@ SQL 盤點與 E1 回送連線統一由 Python（`toolkit/extract.py`、`toolkit/
 
 ## 開始使用
 
-快速測試需要 Python 3.12 以上、鎖定的相依套件，以及建置好的 Rust 元件：有模型審查的執行以 `maz-secrets` 遮罩，沒有它的執行檔就受阻。Rust 工具鏈由 `rust-toolchain.toml` 指定。E1 掃描與環境測試另需 Docker 和支援矩陣指定的 Supabase CLI。
+快速測試的鎖定環境為 Linux x86_64、CPython 3.12／3.13／3.14、鎖定的相依套件，以及建置好的 Rust 元件：有模型審查的執行以 `maz-secrets` 遮罩，沒有它的執行檔就受阻。Rust 工具鏈由 `rust-toolchain.toml` 指定。E1 掃描與環境測試另需 Docker 和支援矩陣指定的 Supabase CLI。
 
 ```sh
 # 安裝相依套件（雜湊鎖定）；工具列腳本可直接用 .venv/bin/python -I 執行，不一定要做可編輯安裝
 python3 -m venv .venv
 .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r toolkit/requirements.lock
-# 若要安裝 maz-scan、maz-init 等命令列入口（-e），Python 3.12+ 虛擬環境預設不含 setuptools，需先有 setuptools>=68：
-#   .venv/bin/python -m pip install --no-deps -e .
+# 若要安裝 maz-scan、maz-init 等命令列入口（-e），使用上一步已鎖定的 setuptools：
+#   .venv/bin/python -m pip install --no-build-isolation --no-deps -e .
 # 只支援從簽出的倉庫做可編輯安裝（-e）：工具包還會讀取套件以外的內容（CI 設定、樣本、rust/target 下的 maz-secrets）
 
 # 建置 Rust 元件（Cargo.lock 照原樣使用）
@@ -76,9 +80,17 @@ toolkit/tools/run-env-tests.sh NAME                                # 啟動；�
 toolkit/tools/run-env-tests.sh --status NAME                       # 查進度與失敗
 ```
 
+## 離線機密掃描
+
+```sh
+.venv/bin/python -I toolkit/tools/scan_secrets.py PROJECT_DIR
+```
+
+可單獨執行，不呼叫模型或 Docker。JSON 輸出到標準輸出，若要保留請寫到受測目錄之外。指紋每次重新加鹽，僅限當次比對。結束碼 0 表示掃描範圍內沒有命中，1 表示命中，2 表示掃描失敗、不完整或沒有可掃描檔案。`.git` 和 `node_modules` 不在範圍內。檔案路徑只能提示可能公開，請另以發布清單核實。
+
 ## 執行一次掃描
 
-需要能執行 Linux 容器、套用 CPU、記憶體及程序數限制的 Docker，以及支援矩陣固定的 Supabase CLI。執行前確認 `docker info` 顯示可用的 cgroup 控制器，並預留映像解壓與容器可寫層的磁碟空間。先在受測來源之外選一個新的控制區目錄。以內附樣本為例，從 repo 根目錄建立範本：
+需要支援 CPU、記憶體及程序數限制的專用 Docker 主機與支援矩陣固定的 Supabase CLI。候選映像尚未通過 E1，請勿發布。啟動與重置前會核對四個服務映像的儲存庫及摘要，啟動後再核對實際映像 ID。已驗證映像會保留在 `maz-e1-*.invalid` 本機標籤下，讓固定版本 CLI 只用此快取。不要覆寫此保留網域或讓其他作業同時變更本機映像。先在受測來源之外選一個新的控制區目錄。以內附樣本為例，從 repo 根目錄建立範本：
 
 ```sh
 .venv/bin/python -I toolkit/tools/init_manifest.py \
@@ -125,6 +137,8 @@ export MAZ_SUPABASE_BIN="$(toolkit/tools/fetch-supabase-cli.sh)"
 ```
 
 ## 內附樣本的驗收
+
+`toolkit/tools/acceptance_run.py` 與 `toolkit/tests/acceptance_set.py run` 預設採 `--mode regression`，只判斷已評估群組。發布時加 `--mode release`，要求整體通過、獨立覆核完成且沒有待處理或未評估項目。目前樣本無法涵蓋全部要求，發布驗收預期回傳 1。兩個模式都保留評估紀錄。
 
 倉庫自己的樣本（`samples/object-authz`）有一組基準答案與七次執行。下面兩個指令是樣本維護者用的，放在 `toolkit/tests/` 而不是工具目錄：它會以樣本負責人的身分確認清單項目並簽發測試授權，這是工具包自己不做的事。
 

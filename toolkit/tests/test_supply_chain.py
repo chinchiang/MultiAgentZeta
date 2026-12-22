@@ -1,0 +1,152 @@
+"""Toolkit supply-chain evidence and release policy (TK-SUP-002, TK-SUP-003, TK-SUP-004)."""
+import datetime as dt
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from toolkit.tools import supply_chain as sc
+
+
+class Evidence(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.out = Path(temp.name)
+
+    def test_inventory_preserves_direct_transitive_and_actual_hash(self):
+        artifact = self.out / 'binary'
+        artifact.write_bytes(b'test')
+        found = sc.acceptance.repository_components()[0]
+        bom = sc.inventory(found, [{'name': 'maz-secrets', 'version': '1'}], artifact)
+        items = {c['name']: c for c in bom['components']}
+        self.assertEqual(items['maz-secrets']['version'], '1')
+        self.assertEqual(items['maz-secrets']['hashes'][0]['content'], sc.sha(artifact))
+        for name, role in [('jsonschema', 'direct'), ('attrs', 'transitive')]:
+            self.assertIn({'name': 'maz:dependency', 'value': role}, items[name]['properties'])
+        with self.assertRaises(ValueError):
+            sc.inventory([c for c in found if c['component'] != 'jsonschema'], [], artifact)
+
+    @patch.object(sc, 'source', return_value={'commit': 'a', 'dirty': False})
+    @patch.object(sc, 'run', return_value=b'rustc test')
+    def test_subject_and_source_mismatch(self, run, source):
+        for name in ('maz-secrets', 'bom.cdx.json', 'audit.json'):
+            (self.out / name).write_bytes(b'original')
+        sc.write(self.out / 'provenance.json', sc.statement(self.out, source()))
+        sc.verify(self.out)
+        source.return_value['dirty'] = True
+        with self.assertRaises(ValueError):
+            sc.verify(self.out)
+        source.return_value['dirty'] = False
+        for name in ('maz-secrets', 'bom.cdx.json', 'audit.json'):
+            (self.out / name).write_bytes(b'changed')
+            with self.assertRaises(ValueError):
+                sc.verify(self.out)
+            (self.out / name).write_bytes(b'original')
+
+    def test_corrupt_download_never_installed(self):
+        dest = self.out / 'trivy'
+        with patch.object(sc.urllib.request, 'urlopen', return_value=io.BytesIO(b'corrupt')):
+            with self.assertRaises(ValueError):
+                sc.download('https://example.invalid', dest, '0' * 64)
+        self.assertFalse(dest.exists())
+
+    def test_database_time_bounds(self):
+        folder = self.out / 'db/db'
+        folder.mkdir(parents=True)
+        clock = sc.now()
+        sc.write(folder / 'metadata.json', {'Version': 2, 'UpdatedAt': clock.isoformat(),
+                 'NextUpdate': (clock + dt.timedelta(days=1)).isoformat()})
+        self.assertEqual(sc.db_info(self.out, clock)['Version'], 2)
+        for delta in (-1, 1):
+            with self.assertRaises(ValueError):
+                sc.db_info(self.out, clock + dt.timedelta(days=delta))
+
+    def test_pypi_requires_wheel_and_advisory_data(self):
+        c = dict(component='demo', version='1', digest='sha256:' + 'a' * 64)
+        doc = dict(info=dict(version='1', yanked=False), vulnerabilities=[dict(id='A'), dict(id='B', withdrawn=True)],
+                   urls=[dict(digests=dict(sha256='a' * 64), yanked=False, packagetype='bdist_wheel')])
+
+        def query():
+            with patch.object(sc.urllib.request, 'urlopen', return_value=io.BytesIO(json.dumps(doc).encode())):
+                return sc.pypi(c)
+
+        self.assertEqual([v['id'] for v in query()['findings']], ['A'])
+        doc['urls'][0]['yanked'] = True
+        with self.assertRaises(ValueError):
+            query()
+        doc['urls'][0]['yanked'] = False
+        doc['vulnerabilities'] = None
+        with self.assertRaises(ValueError):
+            query()
+
+    def test_binary_evidence_is_bound_to_content_and_never_waives_missing_inventory(self):
+        for name, info in sc.transport.read_json(sc.ROOT / 'toolkit/image-evidence.json').items():
+            c = {'component': name, 'digest': info['index_digest']}
+            item = {'bom-ref': name}
+            record = dict(image_id=info['image_id'], diff_ids=info['diff_ids'], gaps=['no inventory'], findings=[])
+            sc.supplement(c, item, record)
+            self.assertTrue(item['components'])
+            self.assertEqual(sc.decide([record], {}), 'blocked')
+            for field in ('image_id', 'diff_ids'):
+                with self.assertRaises(ValueError):
+                    sc.supplement(c, item, record | {field: None})
+            with self.assertRaises(ValueError):
+                sc.supplement(c | {'digest': 'wrong'}, item, record)
+
+    def test_coverage_and_digest(self):
+        doc = dict(SchemaVersion=2, ArtifactType='container_image', Metadata=dict(RepoDigests=['ref']))
+        with self.assertRaises(ValueError):
+            sc.parse_scan(doc, 'different')
+        self.assertTrue(sc.parse_scan(doc, 'ref')[0]['gaps'])
+        doc['Results'] = [dict(Packages=[dict(Name='demo', Version='1')], Vulnerabilities=[
+            dict(Severity='HIGH', VulnerabilityID='ADV', PkgName='demo', InstalledVersion='1')])]
+        self.assertFalse(sc.parse_scan(doc, 'Cargo.lock', {('demo', '1')})[0]['gaps'])
+        self.assertTrue(sc.parse_scan(doc, 'Cargo.lock', {('demo', '2')})[0]['gaps'])
+        doc['Metadata']['OS'] = dict(EOSL=True)
+        doc['Results'][0]['Packages'].append(dict(Name='unknown'))
+        report, _ = sc.parse_scan(doc, 'ref')
+        self.assertEqual(len(report['gaps']), 2)
+        self.assertEqual(report['findings'][0]['id'], 'ADV')
+
+
+class Policy(unittest.TestCase):
+    today = dt.date(2026, 1, 1)
+    entry = dict(target='image@digest', id='ADV', package='lib', version='1', owner='alice', approver='bob',
+                 reason='isolated', issue='123', approved=today, expires=today + dt.timedelta(days=30))
+
+    def test_no_self_approval_duplicate_wildcard_future_or_expired(self):
+        for change in [dict(approver=' Alice '), dict(id='*'), dict(approved=self.today + dt.timedelta(days=1)),
+                       dict(expires=self.today), dict(expires=self.today + dt.timedelta(days=31)), dict(reason='')]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                sc.exceptions({'exceptions': [self.entry | change]}, self.today)
+        with self.assertRaises(ValueError):
+            sc.exceptions({'exceptions': [self.entry] * 2}, self.today)
+
+    def test_only_exact_high_may_be_waived(self):
+        approvals = sc.exceptions({'exceptions': [self.entry]}, self.today)
+        finding = dict(id='ADV', package='lib', version='1', severity='HIGH')
+        record = dict(target='image@digest', findings=[finding])
+        self.assertEqual(sc.decide([record], {}), 'blocked')
+        self.assertEqual(sc.decide([record], approvals), 'passed')
+        self.assertEqual(finding['exception'], '123')
+        for change in [dict(target='other'), dict(gaps=['missing'])]:
+            self.assertEqual(sc.decide([record | change], approvals), 'blocked')
+        for change in [dict(version='2'), dict(severity='CRITICAL'), dict(severity='UNKNOWN')]:
+            self.assertEqual(sc.decide([record | dict(findings=[finding | change])], approvals), 'blocked')
+
+    def test_only_trusted_push_can_attest(self):
+        workflows = sc.ROOT / '.github/workflows'
+        for path in workflows.glob('*.yml'):
+            text = path.read_text()
+            self.assertEqual(text.count('actions/checkout@'), text.count('persist-credentials: false'))
+        audit, signer = (workflows / 'supply-chain.yml').read_text().split('  provenance:')
+        self.assertNotIn(': write', audit)
+        self.assertNotIn('pull_request_target', audit)
+        self.assertIn('needs: audit', signer)
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", signer)
+        self.assertNotIn('actions/checkout', signer)
+        self.assertNotIn('run:', signer)
+        self.assertIn('subject-digest: ${{ needs.audit.outputs.digest }}', signer)

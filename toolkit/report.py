@@ -1234,6 +1234,7 @@ PACKAGE_ITEM_LABELS = {
     'error_records': '錯誤紀錄', 'timing': '時間', 'cost': '費用', 'retries': '重試', 'cancellation': '取消紀錄',
     'reproduction_steps': '可重現步驟', 'fix_and_regression': '修復建議與回歸測試', 'limitations': '限制'}
 INCOMPLETE_NOTE = '證據包有缺件：本報告的結論只及於已具備的項目，不代表受測範圍內沒有其他問題。'
+ACCEPTANCE_MODE_LABELS = {'regression': '回歸', 'release': '發布'}
 ACCEPTANCE_RESULT_LABELS = {'passed': '通過', 'not_passed': '未通過', 'not_evaluated': '未評估'}
 ACCEPTANCE_OVERALL_LABELS = {
     'passed': '完整通過',

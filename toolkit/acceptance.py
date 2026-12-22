@@ -477,11 +477,23 @@ def _read_json(path):
         raise ValueError(f'{path} cannot be read: {transport.unreadable_reason(e)}') from e
 
 
+def release_ready(record):
+    """A finite regression set alone cannot certify the release (〈定義：v0.1 驗收〉)."""
+    source = record['ground_truth']
+    return (record['result'] == record['overall_status'] == 'passed'
+            and not record['open_items'] and not record['not_evaluated']
+            and _texts(source['reviewed_by']) and _texts(source['reviewed_at'])
+            and source['reviewed_by'] != source['labelled_by']
+            and bool(record['groups']) and all(g['result'] == 'passed' for g in record['groups']))
+
+
 def main(argv, out, err):
     """Evaluate sealed reports against a ground truth and write acceptance.json and acceptance.md. Nothing is
-    run here: the reports come from scan runs (toolkit/tools/scan_run.py). Returns 0 when every evaluated
-    group passed, 1 when one did not, 2 when an input was refused and nothing was written."""
+    run here: the reports come from scan runs (toolkit/tools/scan_run.py). Returns 0 when the selected gate
+    passes, 1 otherwise, 2 on refused input."""
     parser = argparse.ArgumentParser(prog='acceptance_run.py', description='Evaluate scan reports against a ground truth.')
+    parser.add_argument('--mode', choices=('regression', 'release'), default='regression',
+                        help='release additionally requires complete coverage and independent review')
     parser.add_argument('--ground-truth', required=True, help='the ground truth, a JSON file')
     parser.add_argument('--report', action='append', default=[], metavar='RUN=DIRECTORY',
                         help='the sealed output directory of the scan run the ground truth calls RUN; once per run')
@@ -516,6 +528,8 @@ def main(argv, out, err):
     found, changes, kinds = repository_components()
     record = evaluate(ground_truth, {r['run']: reports.get(r['run']) for r in ground_truth['runs']}, found, changes,
                       kinds=kinds)
+    passed = release_ready(record) if args.mode == 'release' else record['result'] == 'passed'
+    record['gate'] = {'mode': args.mode, 'result': 'passed' if passed else 'not_passed'}
     with open(directory / ACCEPTANCE_JSON, 'x', encoding='utf-8', newline='\n') as f:
         f.write(json.dumps(record, ensure_ascii=False, indent=2) + '\n')
     with open(directory / ACCEPTANCE_MARKDOWN, 'x', encoding='utf-8', newline='\n') as f:
@@ -524,4 +538,5 @@ def main(argv, out, err):
     for group in record['groups']:
         print(f'{group["group"]}: {group["result"]} ({group["met"]} of {group["cases"]} cases)', file=out)
     print(f'record: {directory / ACCEPTANCE_JSON}', file=out)
-    return EXIT_PASSED if record['result'] == 'passed' else EXIT_NOT_PASSED
+    print(f'gate: {args.mode} {record["gate"]["result"]} (overall: {record["overall_status"]})', file=out)
+    return EXIT_PASSED if passed else EXIT_NOT_PASSED

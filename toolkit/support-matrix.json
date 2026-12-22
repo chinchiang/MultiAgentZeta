@@ -2,6 +2,12 @@
   "_說明": "支援矩陣（TK-SCP-001）。版本在原型啟動前固定；執行時偵測到矩陣外版本即標示不支援。",
   "matrix_version": "1",
   "tools": {
+    "trivy": {
+      "version": "0.77.0",
+      "source": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz",
+      "archive_sha256": "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6",
+      "binary_sha256": "ced1c210b96d6c27142c6d08b2abcd5a818cc3248c9d98deb23e8f93ed39ac37"
+    },
     "supabase-cli": {
       "version": "2.122.0",
       "source": "https://github.com/supabase/cli/releases/tag/v2.122.0",
@@ -41,20 +47,20 @@
       "binary_sha256_other_builds": {"amd64": "dc61317da24db892bd614ef8af0ec54f22b2b8235e0fcdcda51b3a82e4ee61c5"}
     }
   },
-  "_services": "supabase-cli 2.122.0 所使用的服務映像，2026-10-31 於 E1 實際啟動後記錄。",
+  "_services": "Sprint 3 待驗收映像。cli_cache 是固定 CLI 2.122.0 的本機查找鍵，實際版本由 image 和 digest 決定。",
   "services": {
-    "db": {"image": "public.ecr.aws/supabase/postgres:17.11.0.006",
-           "digest": "sha256:c141fd17ac6a76c4323e90b3aee8ff1a23d2e89e547c2b963cfadc309c079cc2"},
-    "auth": {"image": "public.ecr.aws/supabase/gotrue:v2.197.0",
-             "digest": "sha256:1736a63078f5922b198c4cbe50f80ab9a2d3b54fe8b7b6cfb2e9dc5dbbc12c6b"},
-    "rest": {"image": "public.ecr.aws/supabase/postgrest:v16.5",
-             "digest": "sha256:1347d7552b88f17832912c06afbf7c43209af6eeeb60834b04aae12c9bd9d5cc"},
-    "kong": {"image": "public.ecr.aws/supabase/kong:2.8.1",
-             "digest": "sha256:1b53405d8680a09d6f44494b7990bf7da2ea43f84a258c59717d4539abf09f6d"}
+    "db": {"image": "ghcr.io/supabase/postgres:17.12.0.012", "cli_cache": "supabase/postgres:17.11.0.006",
+           "digest": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626"},
+    "auth": {"image": "ghcr.io/supabase/gotrue:v2.200.0", "cli_cache": "supabase/gotrue:v2.197.0",
+             "digest": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e"},
+    "rest": {"image": "ghcr.io/supabase/postgrest:v16.8", "cli_cache": "supabase/postgrest:v16.5",
+             "digest": "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe"},
+    "kong": {"image": "registry-1.docker.io/library/kong:3.9.1", "cli_cache": "supabase/kong:2.8.1",
+             "digest": "sha256:76c14b93e989f7f4418039f7f9789ca32564016211c86ac1a18022f4788e7b9c"}
   },
   "_build_images": "建置沙盒可用的映像（〈定義：建置沙盒〉）；配方以名稱指定，執行時以內容摘要拉取。摘要為多架構索引的摘要，2026-11-29 自映像登錄庫查得。",
   "build_images": {
-    "busybox": {"image": "public.ecr.aws/docker/library/busybox:1.37.0",
+    "busybox": {"image": "registry-1.docker.io/library/busybox:1.37.0",
                 "digest": "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"}
   },
   "_changes": "固定內容的變更紀錄（TK-SUP-002，〈定義：v0.1 驗收〉 供應鏈固定）。每次變更一筆：日期、涉及的元件（名稱，或 kind:<種類> 表示該種類全部，只用於 Python 套件與 CI 動作）、所引用的執行測試時各元件固定的內容（pinned：外部元件的摘要、工具包規則的版本；kind:python_package 是 requirements.lock 的摘要，kind:ci_action 是各動作與其提交雜湊清單的摘要）、測試紀錄（變更後通過的 CI 執行）與回復方式。驗收以 pinned 比對現在的固定內容，不比對日期。變更只經由 PR 進入，PR 上的 CI 即測試紀錄；回復是還原該次提交，前一版的固定內容在版本歷史中。",
@@ -104,6 +110,18 @@
      "components": ["sql-rls-v4"],
      "pinned": {"sql-rls-v4": "v4"},
      "test_record": "GitHub Actions env-tests run 48728952484 and docs-check run 48728952434 on pull request 176 (2026-12-11): the fast and environment tests extract the migrations of every sample with sql-rls-v4 and find them fully resolved; a create table whose name goes on past what the rule reads and a statement with a name longer than 63 bytes are listed as unresolved; the clauses of a policy are read as the earlier pattern read them; the acceptance of the repository's own set found no gap other than this record",
-     "rollback": "revert the commit that changed the rule (toolkit/extract.py and toolkit/support-matrix.json together); the earlier rule is in the version history"}
+     "rollback": "revert the commit that changed the rule (toolkit/extract.py and toolkit/support-matrix.json together); the earlier rule is in the version history"},
+    {"date": "2026-12-22",
+     "components": ["kind:python_package"],
+     "pinned": {"kind:python_package": "sha256:c73fc0d96e881b03868f246fe5c7e7952ca8fa43273655805b4de479bcf298c0"},
+     "test_record": "Linux x86_64 CPython 3.12, 3.13 and 3.14 locked wheel installation and pip check passed. Added pip 26.3.1, setuptools 84.2.1 and the cp313 rpds-py wheel.",
+     "rollback": "restore the preceding requirements.lock and interpreter matrix together in a fresh virtual environment after security review"},
+    {"date": "2026-12-22",
+     "components": ["trivy", "kind:ci_action"],
+     "pinned": {"trivy": "sha256:ced1c210b96d6c27142c6d08b2abcd5a818cc3248c9d98deb23e8f93ed39ac37",
+                "kind:ci_action": "sha256:988f65f47976e8ae91dd465237343058cc5519efd6df6d7dc19bf5f3b55b778b"},
+     "test_record": "Linux amd64 Trivy 0.77.0 checksum and image reports checked. GitHub release commits verified via API and workflow pins checked locally. Hosted attestation pending.",
+     "rollback": "restore previous reviewed workflow, matrix, policy and checker together, recheck advisory coverage before release"},
+    {"date": "2026-12-22", "components": ["db", "auth", "rest", "kong", "busybox"], "pinned": {"db": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626", "auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e", "rest": "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe", "kong": "sha256:76c14b93e989f7f4418039f7f9789ca32564016211c86ac1a18022f4788e7b9c", "busybox": "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"}, "test_record": "Linux amd64 image pulls and Trivy comparison completed. Full environment test run failed on a rootless Docker host lacking cgroup controls. Compatibility and hosted CI unverified. Release blocked.", "rollback": "Restore the previous reviewed matrix and E1 cache mapping together. Re-scan before use. Do not release vulnerable predecessors."}
   ]
 }

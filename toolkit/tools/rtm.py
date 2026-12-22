@@ -61,6 +61,8 @@ def collect(repo=REPO):
     repo = Path(repo)
     impl_files = (
         list((repo / 'toolkit').glob('*.py'))
+        + list((repo / 'toolkit' / 'tools').glob('*.py'))
+        + list((repo / 'toolkit' / 'tools').glob('*.sh'))
         + list((repo / 'toolkit' / 'schemas').glob('*.json'))
         + list((repo / 'toolkit' / 'policy-templates').glob('*.json'))
         + list((repo / 'rust' / 'maz-secrets' / 'src').glob('*.rs'))
@@ -128,12 +130,19 @@ def render_markdown(rows):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Generate v0.1 Requirements Traceability Matrix.')
-    parser.add_argument('--out', help='write Markdown RTM to this file')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--check', action='store_true', help='fail if the checked-in matrix is stale')
+    mode.add_argument('--out', help='write Markdown RTM to this file')
     parser.add_argument('--json', dest='json_out', help='write JSON RTM to this file')
     args = parser.parse_args(argv)
     rows = collect(REPO)
     md = render_markdown(rows)
-    if args.out:
+    if args.check:
+        target = REPO / 'docs/toolkit/v0.1-rtm.md'
+        if not target.is_file() or target.read_text(encoding='utf-8') != md:
+            print('Stale RTM. Run python3 -I toolkit/tools/rtm.py --out docs/toolkit/v0.1-rtm.md', file=sys.stderr)
+            return 1
+    elif args.out:
         Path(args.out).write_text(md, encoding='utf-8', newline='\n')
     else:
         sys.stdout.write(md)

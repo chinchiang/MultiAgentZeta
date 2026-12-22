@@ -1,0 +1,65 @@
+# 工具包供應鏈維運
+
+## 重跑與判讀
+
+在乾淨的 Linux x86_64 工作區，依 README 安裝鎖定的 Python 套件並備妥指定的 Rust 工具鏈。使用自己的空白或可信快取，避免和其他使用者共用可寫目錄。
+
+```sh
+.venv/bin/python -I toolkit/tools/supply_chain.py --out scratch/audit-001
+.venv/bin/python -I toolkit/tools/supply_chain.py --verify --out scratch/audit-001
+```
+
+第一個命令每次用新目錄。完整檢查回傳 0 表示通過，1 表示阻擋，2 表示執行失敗。任何非零狀態都不得發布。加上 `--inventory-only` 只在本機離線建置並產生清單，需已備妥依賴，成功回傳 0 時公告狀態仍是 `not_evaluated`。第二個命令比對本機來源、工具版本、材料與產物摘要，無法驗證簽章或取代發布檢查。
+
+| 檔案 | 範圍與限制 |
+| --- | --- |
+| `bom.cdx.json` | CycloneDX 1.6。Python 依 pyproject 與 lock 區分直接、間接與安裝工具，候選 wheel 雜湊在屬性中。另列 Cargo.lock、支援矩陣、CI 動作、規則、實際建置的 maz-secrets 和可辨識的映像套件。完整模式依固定摘要的官方 schema 驗證。清單標為不完整，無法保證還原所有靜態連結元件。 |
+| `audit.json` | 逐一向 PyPI 查詢鎖定版本、撤回狀態、wheel 雜湊與公告。Trivy 以當期資料庫比對外部 crate 及 Linux amd64 映像，記錄資料庫時間與實際來源。沒有外部 crate 時標示不適用。映像只讀取遠端內容，若矩陣列出 ECR 來源但無法取得，僅嘗試相同摘要的 Supabase GHCR 或 Docker 官方庫。 |
+| `provenance.json` | 未簽署的 in-toto Statement，使用 SLSA provenance v1 格式。記錄提交、工作區狀態、未忽略檔案內容摘要、材料與三個輸出摘要。保留原始建置目錄以便核對。 |
+
+工具包自身的公告檢查不涵蓋受測應用、授權合規、惡意套件、名稱混淆或實際可利用性。公告來源與映像服務會收到查詢的公開套件版本或映像識別碼。資料缺失、無法確認摘要、資料庫到期、作業系統停止支援、無法辨識套件或版本均阻擋發布。Critical、High、Unknown 阻擋，Medium、Low 由維護者登記追蹤。PyPI 公告未統一提供嚴重度，未撤回者一律按 Unknown 處理。
+
+## 更新與回復
+
+1. Dependabot 每週檢查 GitHub Actions 和 Rust。維護者每週在只安裝鎖定套件的虛擬環境執行 `.venv/bin/python -I -m pip list --outdated --only-binary=:all:`，同步查核支援矩陣中映像與工具的上游公告。收到 Critical 或停止支援通知即暫停相關發布並優先處理。
+2. 用 PR 更新。Python 同步宣告及 lock，逐項核對上游 wheel 雜湊與支援的 Python 版本。Rust 審查 Cargo.lock 來源、校驗碼與新增建置腳本。映像以供應商版本、平台及摘要核對，動作核對官方提交完整 SHA。同步更新 `toolkit/support-matrix.json` 的固定內容、測試紀錄與回復方式，遵守文件版本規則。禁止自動合併。
+3. 在新環境重跑鎖定安裝、快速測試、文件檢查與完整供應鏈檢查。映像改動另跑 E1 相容測試。比對前後清單、缺口和公告，將執行連結與回復目標附在 PR。
+4. 發生回歸時停止部署，保留失敗證據。在修復分支用 `git revert <更新提交>` 一併還原鎖定檔、設定及矩陣，依規則另升文件版本，再走相同檢查與審查。前版若已撤回或無法通過現行門檻，維持停發並向前修補。
+
+## 限期例外
+
+只有 High 可逐筆申請。將 `.github/supply-exceptions.toml` 的空陣列改成下列格式。從報告原樣複製 target、id、package、version。到期日以 UTC 計算，當日即失效，最長 30 日。無效、重複或過期的紀錄會阻擋整次檢查，修復後刪除。日期為 TOML 日期。
+
+```toml
+[[exceptions]]
+target = "從報告複製含摘要的完整目標"
+id = "公告識別碼"
+package = "套件名"
+version = "安裝版本"
+owner = "負責人帳號"
+approver = "獨立核准者帳號"
+reason = "影響評估、補償控制及移除條件"
+issue = "追蹤單連結"
+approved = 2026-01-01
+expires = 2026-01-15
+```
+
+程式只檢查欄位與帳號字串。儲存庫管理者須保護 main、要求獨立審查、更新後撤銷舊核准，並核對核准者與 PR 實際身分。把 supply-chain 的 audit 設為必要檢查前先處理既有阻擋項，否則所有未解決它們的 PR 都會受阻。政策、工作流程和檢查器的變更同樣需要審查。
+
+## 來源證明
+
+PR、main 推送、每日排程與手動執行都跑 audit。失敗時盡可能保留 JSON。只有檢查通過才上傳二進位檔。只有推送 main 且 audit 成功時，獨立工作才可用 GitHub OIDC 為該二進位檔摘要產生證明。該工作不簽署本機 JSON。須確認儲存庫方案支援 GitHub artifact attestations。下載並解壓縮後，使用預期的發布提交驗證，再使用檔案。
+
+```sh
+gh attestation verify maz-secrets --repo chinchiang/MultiAgentZeta \
+  --signer-workflow chinchiang/MultiAgentZeta/.github/workflows/supply-chain.yml \
+  --source-ref refs/heads/main --source-digest "$EXPECTED_COMMIT"
+```
+
+## Sprint 3 候選版本的驗收限制
+
+候選映像仍在驗收。固定 CLI 2.122.0 的 `cli_cache` 只表示保留網域下的本機查找鍵。來源與實際版本以支援矩陣的 `image` 和 `digest` 為準。不得由本機查找鍵推斷部署版本。Kong 候選跨主版本且來源改為 Docker 官方庫，閘道配置、登入與路由仍須在支援環境確認。
+
+`toolkit/image-evidence.json` 是指定 Linux amd64 映像的補充證據。更新時依固定摘要拉取並以 `docker image save` 匯出，在不執行容器的情況下讀取設定檔及各層。核對映像 ID 和未壓縮層的 SHA-256，逐一記錄 ELF 檔案摘要。現有兩個樣本均只有一層。PostgREST 另比對官方發行封裝的摘要及解壓後執行檔。BusyBox 核對硬連結與檔案內版本字串。掃描器僅在映像摘要、設定及層都相符時附上這些檔案。無套件資料庫或靜態連結依賴清單的缺口仍阻擋發布。
+
+本機 rootless Docker 未提供 CPU、記憶體與程序數控制，完整環境測試失敗。請在具備這些控制器的專用主機重跑全部環境測試及供應鏈檢查，保留成功的相容性與恢復測試證據，才可評估發布。

@@ -1,0 +1,74 @@
+{
+  "rest": {
+    "index_digest": "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe",
+    "image_id": "sha256:471ab3e35906f71ebb52d4c36a68269a16e203571b9ea87d7f2261edf605aebe",
+    "diff_ids": [
+      "sha256:cba66a0224fa6f2e385c9b18de1df5bd1cdcde72f7f5fa32737e7af022a1d4fd"
+    ],
+    "files": [
+      {
+        "path": "bin/postgrest",
+        "sha256": "3cef965f90084b02e42d0327e81e3d329d836f315c2af69e6db2bebca0d33aa6",
+        "version": "16.8",
+        "release": "https://github.com/PostgREST/postgrest/releases/download/v16.8/postgrest-v16.8-linux-static-x86-64.tar.xz",
+        "archive": "sha256:b71a3d14938c9539d04080d14ecfb21bf2ee010feb8f20261abd38eabcaf2fac"
+      }
+    ]
+  },
+  "busybox": {
+    "index_digest": "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec",
+    "image_id": "sha256:30ecbe1509090b38ef3260f3609d64d8261230464eaa4d235901db496e9647fb",
+    "diff_ids": [
+      "sha256:5a9bfd996c6d49c6c3cb4ddfb76e8d09cf16b6b7cf6601d1f2dffbdbc3edb5d4"
+    ],
+    "files": [
+      {
+        "path": "bin/busybox",
+        "sha256": "786295804cdc6f04ce18325a96b2a7bf17ecc29d89fbb76d23b6f46370deb451",
+        "version": "1.37.0",
+        "hardlink_to": "bin/["
+      },
+      {
+        "path": "bin/getconf",
+        "sha256": "294c7c37360039a661143ffacb5db31d9722c844536284479927a4d8b1d422af"
+      },
+      {
+        "path": "lib/ld-linux-x86-64.so.2",
+        "sha256": "c8438e4fde1934e61c88311633f00949ff645d5c04cdb8671fa3d78164d2f307"
+      },
+      {
+        "path": "lib/libc.so.6",
+        "sha256": "9792e3cbb541c8f44c7acf5f14f4022ea62998ecc787d326bed4d8b6547dfd92",
+        "version": "2.41-12+deb13u4"
+      },
+      {
+        "path": "lib/libm.so.6",
+        "sha256": "6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+      },
+      {
+        "path": "lib/libnss_compat.so.2",
+        "sha256": "1e3f5cf8f1a868301de80638546142205d90ea0e0606c9adae8254fd95ea6740"
+      },
+      {
+        "path": "lib/libnss_dns.so.2",
+        "sha256": "d6ff05b8003825fbef5ad779b5e2f870f179953e4fb560697b6f261010efe8d4"
+      },
+      {
+        "path": "lib/libnss_files.so.2",
+        "sha256": "8c93b2ae43dac3c2d688d227609d713f71620d3f0980ebf6bbb371c6eb542108"
+      },
+      {
+        "path": "lib/libnss_hesiod.so.2",
+        "sha256": "8da91b801b5349aca633ffb8cb33e7b9f17cf949624623ea9882406c5779512f"
+      },
+      {
+        "path": "lib/libpthread.so.0",
+        "sha256": "85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+      },
+      {
+        "path": "lib/libresolv.so.2",
+        "sha256": "d41dd4adacf5a35df426461dd8a92d7bdd5ba29bb61a1c3531bec0ada386f8dd"
+      }
+    ]
+  }
+}

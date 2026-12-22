@@ -29,10 +29,12 @@ v1.3.6 以前的單一文件 `docs/research/vibe-coding-multiagent-testing-toolk
 6. 依 repo 根目錄的 [`CODING_STANDARDS.md`](../../CODING_STANDARDS.md) 審查本輪 diff。
 7. `python3 -I docs/toolkit/tools/build.py --check` 結束碼為 0，且 `CODING_STANDARDS.md` 每條規則都有結論，才提交。
 
+需求追蹤矩陣另以 `python3 -I toolkit/tools/rtm.py --check` 核對。引用有變動時執行 `python3 -I toolkit/tools/rtm.py --out docs/toolkit/v0.1-rtm.md`，一併提交矩陣與升版紀錄。
+
 ## 版本規則
 
 - 四份文件共用一個版本號，寫在每份文件的檔頭。
-- 改動 `docs/toolkit/`（含本檔與 `tools/`）、`GLOSSARY.md`、`docs/adr/`、`CODING_STANDARDS.md` 、代理指示檔（`AGENTS.md`、`docs/agents/`、`.claude/agents/`）或 CI 與提交前檢查的設定（`.github/workflows/`、`.githooks/`）與它們執行的檢查工具（`toolkit/tools/check_docker_engine.py`、`toolkit/tools/check_rust_toolchain.py`、`toolkit/tools/fetch-supabase-cli.sh`、`toolkit/tools/pull_build_images.py`）時，四份文件一起升版；沒改內容的文件只改檔頭版本號與修訂日期。`toolkit/`、`samples/` 與 `rust/` 的其他程式改動不升版。CI 與提交前檢查的設定定義檢查本身，它們執行的檢查工具決定檢查的結果，和 `tools/` 的檢查工具一樣，改動要留修訂紀錄。CI 以目錄找到的測試（`toolkit/tests/`）不在此列。
+- 改動 `docs/toolkit/`（含本檔與 `tools/`）、`GLOSSARY.md`、`docs/adr/`、`CODING_STANDARDS.md` 、代理指示檔（`AGENTS.md`、`docs/agents/`、`.claude/agents/`）或 CI 與提交前檢查的設定（`.github/workflows/`、`.github/dependabot.yml`、`.github/supply-exceptions.toml`、`.githooks/`）與它們執行的檢查工具（`toolkit/tools/check_docker_engine.py`、`toolkit/tools/check_rust_toolchain.py`、`toolkit/tools/fetch-supabase-cli.sh`、`toolkit/tools/pull_build_images.py`、`toolkit/tools/rtm.py`、`toolkit/tools/supply_chain.py`）時，四份文件一起升版；沒改內容的文件只改檔頭版本號與修訂日期。`toolkit/`、`samples/` 與 `rust/` 的其他程式改動不升版。CI 與提交前檢查的設定定義檢查本身，它們執行的檢查工具決定檢查的結果，和 `tools/` 的檢查工具一樣，改動要留修訂紀錄。CI 以目錄找到的測試（`toolkit/tests/`）不在此列。
 - 結構性變更（拆分、重新分章）升第二位數；一般修訂升第三位數。
 - 修訂紀錄只記在 `review-log.md` 第 4 章，寫明改了哪幾份。
 

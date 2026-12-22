@@ -1,0 +1,459 @@
+"""Build the toolkit SBOM, provenance and advisory report (TK-SUP-002 through TK-SUP-004).
+
+Run from the checkout with .venv/bin/python -I. No target application or container runs.
+The offline inventory is deliberately separate from a passing audit.
+"""
+import argparse
+import datetime as dt
+import hashlib
+import http.client
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tomllib
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+if __name__ == '__main__':
+    sys.path.insert(0, str(ROOT))
+
+import toolkit
+from toolkit import acceptance, e1, transport
+
+SCHEMA_URL = 'https://raw.githubusercontent.com/CycloneDX/specification/1.6/schema/bom-1.6.schema.json'
+SCHEMA_HASH = '3e92dddbc30cf7f6a02b80f0942b1a4cfd4fb1c26f1dfc4310afa9d613cafb93'
+DB = 'ghcr.io/aquasecurity/trivy-db:2'
+ERRORS = (AttributeError, tarfile.TarError, OSError, http.client.HTTPException, ValueError, KeyError, TypeError, subprocess.SubprocessError, RecursionError)
+SEVERITIES = {'UNKNOWN', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL'}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def now():
+    return dt.datetime.now(dt.UTC)
+
+
+def sha(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def write(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+
+def run(*cmd, cwd=ROOT, timeout=600):
+    return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, timeout=timeout).stdout
+
+
+def source():
+    """Commit alone would misidentify a local build with outstanding edits."""
+    paths = run('git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard').split(b'\0')
+    digest = hashlib.sha256()
+    for name in sorted(set(paths) - {b''}):
+        path = ROOT / os.fsdecode(name)
+        digest.update(name + b'\0')
+        if path.is_symlink():
+            digest.update(b'link:' + os.fsencode(os.readlink(path)))
+        else:
+            digest.update(sha(path).encode() if path.is_file() else b'deleted')
+        digest.update(b'\0')
+    return {'commit': run('git', 'rev-parse', 'HEAD').decode().strip(),
+            'dirty': bool(run('git', 'status', '--porcelain')), 'tree_sha256': digest.hexdigest()}
+
+
+def build(out, fetch=False):
+    before = source()
+    run(sys.executable, '-I', 'toolkit/tools/check_rust_toolchain.py')
+    if fetch:
+        run('cargo', 'fetch', '--locked', '--manifest-path', 'rust/Cargo.toml')
+    # A fresh target directory prevents an old binary from being attributed to this run.
+    with tempfile.TemporaryDirectory() as target:
+        run('cargo', 'build', '--release', '--locked', '--offline', '--manifest-path', 'rust/Cargo.toml',
+            '--target-dir', target)
+        shutil.copy2(Path(target) / 'release/maz-secrets', out / 'maz-secrets')
+    require(before == source(), 'source changed during build')
+    return before
+
+
+def statement(out, revision):
+    materials = ['toolkit/requirements.lock', 'rust/Cargo.lock', 'rust-toolchain.toml',
+                 'toolkit/support-matrix.json', 'toolkit/image-evidence.json', '.github/supply-exceptions.toml', 'toolkit/tools/supply_chain.py']
+    return {'_type': 'https://in-toto.io/Statement/v1',
+            'subject': [{'name': n, 'digest': {'sha256': sha(out / n)}}
+                        for n in ('maz-secrets', 'bom.cdx.json', 'audit.json')],
+            'predicateType': 'https://slsa.dev/provenance/v1',
+            'predicate': {'buildDefinition': {
+                'buildType': 'https://github.com/chinchiang/MultiAgentZeta/build/maz-secrets/v1',
+                'externalParameters': {'source': revision, 'profile': 'release', 'locked': True, 'offline': True},
+                'resolvedDependencies': [{'uri': 'file:' + n, 'digest': {'sha256': sha(ROOT / n)}} for n in materials]},
+                'runDetails': {'builder': {'id': 'https://github.com/chinchiang/MultiAgentZeta/toolkit/tools/supply_chain.py',
+                                           'version': {'rustc': run('rustc', '--version').decode().strip(),
+                                                       'python': sys.version.split()[0]}},
+                               'metadata': {'finishedOn': now().isoformat()}}}}
+
+
+def verify(out):
+    doc = transport.read_json(out / 'provenance.json')
+    expected = statement(out, source())
+    for key in ('_type', 'subject', 'predicateType'):
+        require(doc[key] == expected[key], f'provenance mismatch: {key}')
+    require(doc['predicate']['runDetails']['builder'] == expected['predicate']['runDetails']['builder'],
+            'build tool versions differ')
+    require(doc['predicate']['buildDefinition'] == expected['predicate']['buildDefinition'], 'build inputs differ')
+
+
+def component(kind, name, version, ref, digest=None, **properties):
+    item = {'type': kind, 'name': name, 'version': version, 'bom-ref': ref}
+    if digest:
+        require(re.fullmatch('[0-9a-f]{64}', digest), 'invalid SHA-256')
+        item['hashes'] = [{'alg': 'SHA-256', 'content': digest}]
+    if properties:
+        item['properties'] = [{'name': 'maz:' + k, 'value': str(v)} for k, v in properties.items()]
+    return item
+
+
+def inventory(found, crates, artifact):
+    """Distinguish alternative locked wheels from a hash of an actual file."""
+    project = tomllib.loads((ROOT / 'pyproject.toml').read_text())
+    direct = set(project['project']['dependencies'] + project['build-system']['requires'])
+    for line in (ROOT / 'toolkit/requirements.lock').read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith('#'):
+            require(acceptance.LOCKED.match(line) or re.fullmatch(r'--hash=sha256:[0-9a-f]{64}(?: +\\)?', line),
+                    'unsupported lock entry')
+    locked = {c['component'] + '==' + c['version'] for c in found if c['kind'] == 'python_package'}
+    require(direct <= locked, 'declared dependency missing or inconsistent with lock')
+    items = []
+    for c in found:
+        kind, name, version = c['kind'], c['component'], c['version']
+        ref = f'{kind}:{name}@{version}'
+        typ = 'container' if kind.endswith('_image') else 'application' if kind == 'tool' else 'library'
+        digest = c['digest']
+        actual = digest[7:] if re.fullmatch('sha256:[0-9a-f]{64}', digest or '') else None
+        item = component(typ, name, version, ref, actual, category=kind, source=c['source'], pin=digest)
+        if kind == 'python_package':
+            item['purl'] = f'pkg:pypi/{name}@{version}'
+            scope = 'installer' if name == 'pip' else 'direct' if f'{name}=={version}' in direct else 'transitive'
+            item['properties'].append({'name': 'maz:dependency', 'value': scope})
+        items.append(item)
+    for crate in crates:
+        name, version = crate['name'], crate['version']
+        item = component('library' if 'source' in crate else 'application', name, version,
+                         f'cargo:{name}@{version}', crate.get('checksum'), source=crate.get('source', 'workspace'))
+        if 'source' in crate:
+            item['purl'] = f'pkg:cargo/{name}@{version}'
+        items.append(item)
+    versions = [c['version'] for c in crates if c['name'] == 'maz-secrets' and 'source' not in c]
+    require(len(versions) == 1, 'missing or ambiguous maz-secrets version')
+    items.append(component('file', 'maz-secrets', versions[0], 'artifact:maz-secrets', sha(artifact)))
+    require(len({i['bom-ref'] for i in items}) == len(items), 'ambiguous component identity')
+    return {'bomFormat': 'CycloneDX', 'specVersion': '1.6', 'version': 1,
+            'metadata': {'timestamp': now().isoformat(), 'component': {
+                'name': 'multiagentzeta-toolkit', 'version': toolkit.__version__, 'type': 'application'}},
+            'components': items, 'compositions': [{'aggregate': 'incomplete'}]}
+
+
+def download(url, dest, expected):
+    if dest.is_file() and sha(dest) == expected:
+        return
+    with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
+        path = Path(temp) / 'download'
+        with urllib.request.urlopen(url, timeout=120) as response, path.open('wb') as output:
+            shutil.copyfileobj(response, output)
+        require(sha(path) == expected, 'download checksum mismatch')
+        path.replace(dest)
+
+
+def scanner(cache, pin):
+    """Only execute a verified Linux x86_64 binary, including on cache hits."""
+    binary = cache / 'trivy'
+    if not binary.is_file() or sha(binary) != pin['binary_sha256']:
+        archive = cache / 'trivy.tar.gz'
+        download(pin['source'], archive, pin['archive_sha256'])
+        with tempfile.TemporaryDirectory(dir=cache) as temp, tarfile.open(archive, 'r:gz') as tar:
+            path = Path(temp) / 'trivy'
+            member = tar.getmember('trivy')
+            require(member.isfile(), 'missing Trivy executable')
+            with tar.extractfile(member) as stream, path.open('wb') as output:
+                shutil.copyfileobj(stream, output)
+            require(sha(path) == pin['binary_sha256'], 'Trivy checksum mismatch')
+            path.chmod(0o700)
+            path.replace(binary)
+    return binary
+
+
+def db_info(cache, clock):
+    info = transport.read_json(cache / 'db/db/metadata.json')
+    require(info['Version'] == 2 and dt.datetime.fromisoformat(info['UpdatedAt']) <= clock
+            < dt.datetime.fromisoformat(info['NextUpdate']), 'database missing, expired or from the future')
+    return info
+
+
+def database(cache, binary):
+    try:
+        return db_info(cache, now())
+    except ERRORS:
+        run(binary, 'image', '--cache-dir', cache / 'db', '--download-db-only', '--db-repository', DB,
+            '--no-progress', cwd=cache)
+        return db_info(cache, now())
+
+
+def pypi(c):
+    name, version = c['component'], c['version']
+    require(re.fullmatch(r'[a-zA-Z0-9_.-]+', name) and re.fullmatch(r'[a-zA-Z0-9_.+-]+', version), 'invalid pin')
+    url = f'https://pypi.org/pypi/{name}/{version}/json'
+    with urllib.request.urlopen(url, timeout=30) as reply:
+        raw = transport.read_bounded(reply, 16 * 1024 * 1024)
+    doc = transport.loads_bounded(raw)
+    require(doc['info']['version'] == version and doc['info']['yanked'] is False, 'withdrawn or mismatched version')
+    hashes = {'sha256:' + f['digests']['sha256'] for f in doc['urls'] if not f['yanked'] and f['packagetype'] == 'bdist_wheel'}
+    require(set(c['digest'].split(', ')) <= hashes, 'locked wheel unavailable or hash mismatch')
+    require(isinstance(doc['vulnerabilities'], list), 'missing advisory list')
+    findings = [{'id': v['id'], 'package': name, 'version': version, 'severity': 'UNKNOWN',
+                 'fixed': v.get('fixed_in', [])} for v in doc['vulnerabilities'] if not v.get('withdrawn')]
+    return {'source': url, 'snapshot_sha256': hashlib.sha256(raw).hexdigest(), 'findings': findings}
+
+
+def parse_scan(doc, ref, expected_crates=None):
+    require(doc['SchemaVersion'] == 2, 'unsupported Trivy report')
+    if expected_crates is None:
+        require(doc['ArtifactType'] == 'container_image' and ref in doc['Metadata']['RepoDigests'],
+                'image digest not confirmed')
+    results = doc.get('Results', [])
+    require(isinstance(results, list), 'invalid results')
+    packages, findings, gaps = {}, [], []
+    for result in results:
+        for p in result.get('Packages', []):
+            name, version = p['Name'], p.get('Version')
+            require(isinstance(name, str) and name, 'missing package identity')
+            if not version:
+                gaps.append(f'unversioned component: {name}')
+                version = 'unknown'
+            packages[name, version] = p.get('Identifier', {}).get('PURL')
+        for v in result.get('Vulnerabilities', []):
+            require(v['Severity'] in SEVERITIES and v['VulnerabilityID'], 'invalid advisory')
+            findings.append({'id': v['VulnerabilityID'], 'package': v['PkgName'], 'version': v['InstalledVersion'],
+                             'severity': v['Severity'], 'fixed': v.get('FixedVersion', '')})
+    if not packages:
+        gaps.append('no identifiable package inventory')
+    if expected_crates is not None and not expected_crates.issubset(packages.keys()):
+        gaps.append('unmatched Cargo.lock packages')
+    if doc.get('Metadata', {}).get('OS', {}).get('EOSL'):
+        gaps.append('operating system no longer supported')
+    return {'source': ref, 'findings': findings, 'gaps': gaps, 'package_count': len(packages),
+            'image_id': doc.get('Metadata', {}).get('ImageID'), 'diff_ids': doc.get('Metadata', {}).get('DiffIDs'),
+            'os': doc.get('Metadata', {}).get('OS')}, packages
+
+
+def scan(binary, cache, ref, crates=None):
+    with tempfile.TemporaryDirectory() as td:
+        if crates is None:
+            args = ['image', '--image-src', 'remote', '--platform', 'linux/amd64']
+            target = ref
+        else:
+            shutil.copyfile(ROOT / 'rust/Cargo.lock', Path(td) / 'Cargo.lock')
+            args, target = ['fs'], '.'
+        raw = run(binary, *args, '--cache-dir', cache / 'db', '--skip-db-update', '--skip-version-check',
+                  '--no-progress', '--offline-scan', '--scanners', 'vuln', '--list-all-pkgs',
+                  '--format', 'json', target, cwd=td)
+        return parse_scan(transport.loads_bounded(raw), ref, crates)
+
+
+def references(c):
+    repo = c['source'].rsplit(':', 1)[0]
+    yield repo + '@' + c['digest']
+    for prefix, mirror in [('public.ecr.aws/supabase/', 'ghcr.io/supabase/'),
+                           ('public.ecr.aws/docker/library/', 'registry-1.docker.io/library/')]:
+        if repo.startswith(prefix):
+            yield mirror + repo[len(prefix):] + '@' + c['digest']
+
+
+def supplement(c, item, record):
+    # These are reviewed observations of the pinned amd64 filesystem, not advisory coverage.
+    if c['component'] not in ('rest', 'busybox'):
+        return
+    evidence = transport.read_json(ROOT / 'toolkit/image-evidence.json')[c['component']]
+    require(evidence['index_digest'] == c['digest'] and record['image_id'] == evidence['image_id']
+            and record['diff_ids'] == evidence['diff_ids'] and evidence['files'], 'stale image evidence')
+    for f in evidence['files']:
+        path = f['path']
+        item.setdefault('components', []).append(component(
+            'file', path, f.get('version', 'unknown'), item['bom-ref'] + '/elf/' + path,
+            f['sha256'], evidence='toolkit/image-evidence.json'))
+    record['supplemental_elf_files'] = len(evidence['files'])
+
+
+def image_scan(binary, cache, c, item):
+    for ref in references(c):
+        try:
+            record, packages = scan(binary, cache, ref)
+        except subprocess.CalledProcessError:
+            continue
+        if packages:
+            item['components'] = []
+            for i, ((name, version), purl) in enumerate(sorted(packages.items())):
+                lib = component('library', name, version, item['bom-ref'] + f'/{i}')
+                if purl:
+                    lib['purl'] = purl
+                item['components'].append(lib)
+        try:
+            supplement(c, item, record)
+        except ERRORS as error:
+            record['gaps'].append('supplemental inventory: ' + reason(error))
+        return record
+    raise ValueError('pinned image unavailable from approved sources')
+
+
+def exceptions(policy, today):
+    """One exact HIGH finding, at most 30 days. Git review is the identity boundary."""
+    fields = {'target', 'id', 'package', 'version', 'owner', 'approver', 'reason', 'issue', 'approved', 'expires'}
+    require(set(policy) == {'exceptions'} and isinstance(policy['exceptions'], list), 'invalid exception policy')
+    approvals = {}
+    for entry in policy['exceptions']:
+        require(set(entry) == fields and all(isinstance(entry[k], str) and entry[k].strip()
+                for k in fields - {'approved', 'expires'}), 'incomplete exception')
+        start, end = entry['approved'], entry['expires']
+        require(type(start) is dt.date and type(end) is dt.date and start <= today < end <= start + dt.timedelta(days=30), 'invalid or expired exception')
+        require(entry['owner'].strip().casefold() != entry['approver'].strip().casefold(), 'independent review required')
+        key = (entry['target'], entry['id'], entry['package'], entry['version'])
+        require(key not in approvals and all('*' not in part for part in key), 'duplicate or wildcard exception')
+        approvals[key] = entry['issue']
+    return approvals
+
+
+def decide(records, approvals):
+    blocked = not records
+    for record in records:
+        if record.get('gaps'):
+            blocked = True
+        for finding in record['findings']:
+            key = (record['target'], finding['id'], finding['package'], finding['version'])
+            level = finding['severity']
+            if level == 'HIGH' and key in approvals:
+                finding['exception'] = approvals[key]
+            elif level not in ('MEDIUM', 'LOW'):
+                blocked = True
+    return 'blocked' if blocked else 'passed'
+
+
+def reason(error):
+    # No child output, network URLs containing credentials or exception bodies in CI artifacts.
+    if isinstance(error, ValueError) and type(error) is ValueError:
+        return str(error)
+    return type(error).__name__
+
+
+def audit(cache, found, crates, bom):
+    records = []
+    result = {'checked_at': now().isoformat(), 'checks': records, 'gaps': []}
+    try:
+        approvals = exceptions(tomllib.loads((ROOT / '.github/supply-exceptions.toml').read_text()), now().date())
+    except ERRORS as error:
+        result['gaps'].append('exception policy: ' + reason(error))
+        approvals = {}
+    try:
+        pin = e1.load_matrix()['tools']['trivy']
+        binary = scanner(cache, pin)
+        result['database'] = {'repository': DB, 'scanner': pin['version'], **database(cache, binary)}
+    except ERRORS as error:
+        result['gaps'].append('Trivy unavailable: ' + reason(error))
+        binary = None
+    require(any(c['kind'] == 'python_package' for c in found), 'missing Python inventory')
+    require(any(c['kind'] == 'service_image' for c in found) and any(c['kind'] == 'build_image' for c in found),
+            'missing container inventory')
+    for c, item in zip(found, bom['components']):
+        if c['kind'] not in ('python_package', 'service_image', 'build_image'):
+            continue
+        target = item.get('purl') or c['source'].rsplit(':', 1)[0] + '@' + c['digest']
+        try:
+            if c['kind'] == 'python_package':
+                record = pypi(c)
+            else:
+                require(binary, 'scanner unavailable')
+                record = image_scan(binary, cache, c, item)
+        except ERRORS as error:
+            record = {'gaps': [reason(error)], 'findings': []}
+        if record.get('gaps'):
+            item['properties'].extend({'name': 'maz:inventory-gap', 'value': gap} for gap in record['gaps'])
+        records.append({'target': target, **record})
+        print(target, len(record['findings']), 'incomplete' if record.get('gaps') else 'checked', flush=True)
+    external = {(p['name'], p['version']) for p in crates if 'source' in p}
+    if external:
+        try:
+            require(binary, 'scanner unavailable')
+            rust, _ = scan(binary, cache, 'rust/Cargo.lock', external)
+        except ERRORS as error:
+            rust = {'gaps': [reason(error)], 'findings': []}
+    else:
+        rust = {'status': 'not_applicable', 'package_count': 0, 'findings': []}
+    records.append({'target': 'Cargo.lock@sha256:' + sha(ROOT / 'rust/Cargo.lock'), **rust})
+    if rust.get('gaps'):
+        bom['metadata']['properties'] = [{'name': 'maz:cargo-gap', 'value': gap} for gap in rust['gaps']]
+    result['status'] = decide(records, approvals)
+    if result['gaps']:
+        result['status'] = 'blocked'
+    return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', type=Path, required=True, help='new evidence directory under scratch/ or outside checkout')
+    parser.add_argument('--cache', type=Path, default=ROOT / 'scratch/supply-cache')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--inventory-only', action='store_true', help='offline build only, no advisory or release decision')
+    modes.add_argument('--verify', action='store_true', help='check local evidence against this checkout')
+    args = parser.parse_args(argv)
+    out, cache = args.out.resolve(), args.cache.resolve()
+    try:
+        if args.verify:
+            verify(out)
+            print('Local subject and build input digests match. This does not verify a signature.')
+            return 0
+        for path in (out, cache):
+            require(not path.is_relative_to(ROOT) or path.is_relative_to(ROOT / 'scratch'), 'use scratch/ for outputs')
+        out.mkdir(parents=True, exist_ok=False)
+        found, changes, kinds = acceptance.repository_components()
+        require(acceptance._supply_chain(found, changes, kinds)['result'] == 'passed', 'AG-17 pin or change record missing')
+        crates = tomllib.loads((ROOT / 'rust/Cargo.lock').read_text())['package']
+        external = [c for c in crates if 'source' in c]
+        require(all(c['source'] == 'registry+https://github.com/rust-lang/crates.io-index'
+                    and c.get('checksum') for c in external), 'unsupported Cargo source')
+        revision = build(out, fetch=bool(external) and not args.inventory_only)
+        bom = inventory(found, crates, out / 'maz-secrets')
+        if args.inventory_only:
+            report = {'status': 'not_evaluated', 'checks': [], 'gaps': ['offline inventory only']}
+        else:
+            import jsonschema
+            cache.mkdir(parents=True, exist_ok=True)
+            report = audit(cache, found, crates, bom)
+            schema = cache / 'bom-1.6.schema.json'
+            try:
+                download(SCHEMA_URL, schema, SCHEMA_HASH)
+                jsonschema.Draft7Validator(transport.read_json(schema)).validate(bom)
+            except (*ERRORS, jsonschema.ValidationError) as error:
+                report['gaps'].append('CycloneDX schema: ' + reason(error))
+                report['status'] = 'blocked'
+        require(source() == revision, 'checkout changed during audit')
+        write(out / 'bom.cdx.json', bom)
+        write(out / 'audit.json', report)
+        write(out / 'provenance.json', statement(out, revision))
+        verify(out)
+        print('Supply chain:', report['status'], report['gaps'])
+        return int(report['status'] == 'blocked')
+    except ERRORS as error:
+        print('Supply-chain check failed:', reason(error), file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

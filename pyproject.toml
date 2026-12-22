@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -11,9 +11,8 @@ requires-python = ">=3.12"
 # For hash-pinned installation (TK-SUP-002), install dependencies first with:
 #   pip install --require-hashes --only-binary=:all: -r toolkit/requirements.lock
 # Tool scripts under toolkit/tools/ run directly via `python -I` without installing this package.
-# To also install the maz-* console scripts (Python 3.12+ venv does not pre-install setuptools; omit
-# --no-build-isolation or pre-install setuptools>=68 first):
-#   pip install --no-deps -e .
+# To also install the maz-* console scripts after the locked install:
+#   pip install --no-build-isolation --no-deps -e .
 # Only an editable install from a checkout of the repository is supported: the toolkit also reads what is not part
 # of the package (the CI workflows and samples for the acceptance, the maz-secrets executable under rust/target for
 # a run with a model review). The package data below covers every file toolkit/ itself loads at run time.
@@ -22,6 +21,7 @@ dependencies = [
 ]
 
 [project.scripts]
+maz-secrets-scan = "toolkit.tools.scan_secrets:cli_main"
 maz-scan = "toolkit.scan_cli:cli_main"
 maz-init = "toolkit.tools.init_manifest:cli_main"
 maz-confirmation = "toolkit.tools.confirmation_list:cli_main"
