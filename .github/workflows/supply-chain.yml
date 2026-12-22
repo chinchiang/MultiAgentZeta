@@ -28,18 +28,40 @@ jobs:
           python3 -m venv .venv
           .venv/bin/python -I -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r toolkit/requirements.lock
           .venv/bin/python -I -m pip check
-      - name: Inspect Alpine update candidates
+      - name: Use config digest image IDs
         run: |
-          for branch in 3.23 3.25; do
-            repo="https://dl-cdn.alpinelinux.org/alpine/v$branch/main/x86_64"
-            curl -fsS --retry 2 "$repo/APKINDEX.tar.gz" | tar -xzO APKINDEX > "$RUNNER_TEMP/index"
-            awk '/^P:/{pkg=substr($0,3)} /^V:/ && pkg ~ /^(libcrypto3|libssl3|busybox|busybox-binsh|ssl_client)$/ {print pkg "-" substr($0,3)}' "$RUNNER_TEMP/index" > "$RUNNER_TEMP/packages"
-            while read -r package; do
-              [[ "$package" =~ ^[a-z0-9_-]+-[0-9.]+-r[0-9]+$ ]] || exit 1
-              hash=$(curl -fsS --retry 2 "$repo/$package.apk" | sha256sum | cut -d' ' -f1)
-              echo "::notice title=Alpine $branch::$package $hash"
-            done < "$RUNNER_TEMP/packages"
-          done
+          # Docker 29 fresh installs may expose the index digest as Id. The
+          # Kong archive pins the config digest. Only configure this disposable runner.
+          config=/etc/docker/daemon.json
+          sudo mkdir -p /etc/docker
+          if ! sudo test -f "$config"; then echo '{}' | sudo tee "$config" >/dev/null; fi
+          sudo jq '.features["containerd-snapshotter"] = false | .["storage-driver"] = "overlay2"' "$config" > "$RUNNER_TEMP/daemon.json"
+          sudo dockerd --validate --config-file "$RUNNER_TEMP/daemon.json"
+          sudo install -m 600 "$RUNNER_TEMP/daemon.json" "$config"
+          sudo systemctl restart docker
+          test "$(docker info --format '{{.Driver}}')" = overlay2
+
+      - name: Measure offline package layers
+        run: |
+          .venv/bin/python - <<'PYTHON'
+          import hashlib, subprocess, tarfile, io
+          from toolkit import security_layer, e1
+          for name, pin in security_layer.pins().items():
+              image = e1.load_matrix()['services'][name]
+              ref = image['image'].rsplit(':', 1)[0] + '@' + image['digest']
+              subprocess.run(['docker', 'pull', ref], check=True)
+              try:
+                  raw = security_layer.build(name, pin['base_id'])
+              except subprocess.CalledProcessError as error:
+                  print(error.stderr[-500:])
+                  print(f'::error title=Package manager::{name} exit {error.returncode}')
+                  continue
+              names = tarfile.open(fileobj=io.BytesIO(raw)).getnames()
+              print(f'::notice title={name}::{hashlib.sha256(raw).hexdigest()} {len(names)} {len(raw)}')
+              for path in names:
+                  if path.endswith(('busybox','libssl.so.3','libcrypto.so.3','installed','ssl_client')):
+                      print(f'::notice title={name}::{path}')
+          PYTHON
 
       - name: Build and check dependencies and pinned images
         id: build
