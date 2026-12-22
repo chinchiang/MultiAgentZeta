@@ -22,6 +22,7 @@ from toolkit import transport
 
 USER = '65534:65534'  # nobody: no account of the host, no capability
 SOURCE, WORK = '/src', '/work'
+CONTROLLER_FORMAT = '{{.MemoryLimit}} {{.CPUCfsQuota}} {{.PidsLimit}}'
 LIMIT_NAMES = ('cpus', 'memory_mb', 'pids', 'disk_mb', 'seconds')
 DEFAULT = {'cpus': 2, 'memory_mb': 2048, 'pids': 256, 'disk_mb': 1024, 'seconds': 600}
 MAXIMUM = {'cpus': 4, 'memory_mb': 8192, 'pids': 1024, 'disk_mb': 4096, 'seconds': 3600}
@@ -34,6 +35,11 @@ NOT_COVERED = (
     'the CPU limit slows a build down, it does not end it; the time limit ends it (TK-SBX-003)',
     'no download is possible in the sandbox: a build that fetches packages fails (TK-SBX-004)',
 )
+
+
+def controllers_available(code, output):
+    # Rootless Docker can silently ignore resource flags. Require explicit support (TK-SBX-003).
+    return code == 0 and output.split() == ['true', 'true', 'true']
 
 
 def limits(resources):
@@ -178,6 +184,9 @@ def run(project_dir, name, image, commands, limit):
               'not_covered': list(NOT_COVERED), 'commands': [], 'problem': None, 'removed': False}
     if ',' in str(project_dir):
         record.update(problem='the source path holds a comma and cannot be mounted', removed=True)
+        return record
+    if not controllers_available(*_docker(['info', '--format', CONTROLLER_FORMAT])):
+        record.update(problem='Docker cannot confirm memory, CPU and PID limits before build', removed=True)
         return record
     _docker(['rm', '-f', name])
     try:

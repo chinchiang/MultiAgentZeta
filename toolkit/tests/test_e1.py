@@ -196,6 +196,20 @@ class SourcePinned(unittest.TestCase):
             self.assert_digest_blocked(e1.prepare(Path(d)), False)
 
 
+def _setup_diagnostic(blocked):
+    # No free-form Docker output, paths, URLs, environment variables or credentials in annotations.
+    stage = blocked.step if blocked.step in e1.RECIPE_STEPS else 'setup'
+    component = next((s for s in ('postgres', 'postgrest', 'gotrue', 'kong')
+                      if s in blocked.reason.lower()), 'stack')
+    for label in ('cannot verify local service versions', 'cannot confirm memory',
+                  'cannot pull service image', 'cannot inspect service image', 'does not match the pinned',
+                  'cannot cache verified image', 'cache differs', 'failed to start', 'not running the verified',
+                  'running service set differs', 'resource limits', 'isolation', 'legit operation failed'):
+        if label in blocked.reason:
+            return f'{stage} / {component} / {label}'
+    return f'{stage} / {component} / preparation blocked'
+
+
 @needs_env
 class PrepareVulnerableEnv(unittest.TestCase):
     """The vulnerable version starts from a clean state and passes its health checks."""
@@ -203,6 +217,8 @@ class PrepareVulnerableEnv(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.result = e1.prepare(SAMPLES / 'vulnerable')
+        if isinstance(cls.result, e1.Blocked) and os.environ.get('GITHUB_ACTIONS') == 'true':
+            print('::error title=E1 preparation::' + _setup_diagnostic(cls.result), flush=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -455,6 +471,11 @@ class ServiceImageGate(unittest.TestCase):
         self.assertIn(['docker', 'pull', image], self.commands)
         services = e1._running_services(self.env, self.matrix, 'health')
         self.assertEqual(services['auth']['image_digest'], self.pins['auth']['digest'])
+
+    def test_diagnostic_never_repeats_external_text(self):
+        blocked = e1.Blocked('service_init', 'cannot pull service image postgres:private', 'secret')
+        self.assertEqual(_setup_diagnostic(blocked), 'service_init / postgres / cannot pull service image')
+        self.assertEqual(_setup_diagnostic(e1.Blocked('untrusted', 'unexpected')), 'setup / stack / preparation blocked')
 
     def test_limits_required_before_pull(self):
         for self.controllers in ('', 'true false true', 'false true true', 'true true false', '1 1 1'):
@@ -910,6 +931,11 @@ class BuildInTheSandboxEnv(unittest.TestCase):
             if resources:
                 r['source_build']['resources'] = resources
         self.src = failing_copy(self.tmp.name, recipe_change=change)
+        # Only the disposable sample needs to be readable by the unprivileged build user.
+        # copytree preserves a restrictive checkout umask (0700/0600 on some hosts).
+        for path in [self.src, *self.src.rglob('*')]:
+            if not path.is_symlink():
+                path.chmod(0o755 if path.is_dir() else 0o644)
         self.before = sorted(p.relative_to(self.src).as_posix() for p in self.src.rglob('*'))
         return e1.prepare(self.src)
 

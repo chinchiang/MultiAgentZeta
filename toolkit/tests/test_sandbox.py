@@ -70,6 +70,8 @@ class Docker:
 
     def docker(self, args, timeout=60):
         self.commands.append(list(args))
+        if args[0] == 'info':
+            return 0, 'true true true'
         if args[0] == 'run':
             return self.run
         if args[0] == 'ps':
@@ -124,6 +126,15 @@ class Run(unittest.TestCase):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, text)
         self.assertEqual([run[i + 1] for i, a in enumerate(run) if a == '--env'], ['HOME=/work'])  # nothing of this process
+
+    def test_unconfirmed_controllers_stop_before_any_build_or_removal(self):
+        for reply in [(1, 'true true true'), (None, 'timeout'), (0, 'true true'),
+                      (0, 'true false true'), (0, 'false true true'), (0, 'true true false')]:
+            with self.subTest(reply=reply), mock.patch.object(sandbox, '_docker', return_value=reply) as docker:
+                record = sandbox.run(Path('/input'), NAME, 'image', ['make'], self.LIMIT)
+                self.assertIn('limits', record['problem'])
+                self.assertEqual(record['commands'], [])
+                docker.assert_called_once_with(['info', '--format', sandbox.CONTROLLER_FORMAT])
 
     def test_the_sandbox_carries_every_limit(self):
         docker = Docker()

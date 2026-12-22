@@ -137,6 +137,13 @@ class Policy(unittest.TestCase):
         for change in [dict(version='2'), dict(severity='CRITICAL'), dict(severity='UNKNOWN')]:
             self.assertEqual(sc.decide([record | dict(findings=[finding | change])], approvals), 'blocked')
 
+    def test_blocking_summary_counts_only_unresolved_findings_and_escapes_target(self):
+        record = dict(target='repo\n::warning%0A@digest', gaps=['private'], findings=[
+            dict(severity='HIGH'), dict(severity='HIGH', exception='private'), dict(severity='LOW')])
+        self.assertEqual(sc.blocking_summary(dict(checks=[record], gaps=['private'])),
+                         ['repo_::warning_0A CRITICAL=0 HIGH=1 UNKNOWN=0 gaps=1',
+                          'Global policy, database or schema gaps=1'])
+
     def test_only_trusted_push_can_attest(self):
         workflows = sc.ROOT / '.github/workflows'
         for path in workflows.glob('*.yml'):

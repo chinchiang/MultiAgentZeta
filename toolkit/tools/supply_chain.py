@@ -405,6 +405,24 @@ def audit(cache, found, crates, bom):
     return result
 
 
+def blocking_summary(report):
+    # Keep third-party text out of Actions commands and make failure causes visible without a log download.
+    lines = []
+    for record in report['checks']:
+        counts = {k: 0 for k in ('CRITICAL', 'HIGH', 'UNKNOWN')}
+        for v in record['findings']:
+            if v['severity'] in counts and 'exception' not in v:
+                counts[v['severity']] += 1
+        gaps = len(record.get('gaps', []))
+        if gaps or any(counts.values()):
+            target = re.sub(r'[^a-zA-Z0-9._/@:+-]', '_', record['target'].split('@')[0])[:120]
+            totals = ' '.join(f'{name}={value}' for name, value in counts.items())
+            lines.append(f'{target} {totals} gaps={gaps}')
+    if report['gaps']:
+        lines.append(f"Global policy, database or schema gaps={len(report['gaps'])}")
+    return lines
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True, help='new evidence directory under scratch/ or outside checkout')
@@ -448,6 +466,10 @@ def main(argv=None):
         write(out / 'audit.json', report)
         write(out / 'provenance.json', statement(out, revision))
         verify(out)
+        if report['status'] == 'blocked':
+            prefix = '::error title=Supply chain::' if os.environ.get('GITHUB_ACTIONS') == 'true' else 'Blocked: '
+            for line in blocking_summary(report):
+                print(prefix + line)
         print('Supply chain:', report['status'], report['gaps'])
         return int(report['status'] == 'blocked')
     except ERRORS as error:

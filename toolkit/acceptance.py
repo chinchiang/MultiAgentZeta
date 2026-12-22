@@ -46,6 +46,12 @@ def _texts(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def _independent(source):
+    reviewer, author = source.get('reviewed_by'), source.get('labelled_by')
+    return (_texts(reviewer) and _texts(author)
+            and reviewer.strip().casefold() != author.strip().casefold())
+
+
 def ground_truth_problems(doc):
     """Why a ground truth cannot be used, as text; an empty list when it can. TK-VAL-013: its source names how
     and by whom the cases were labelled and holds no model output."""
@@ -64,7 +70,7 @@ def ground_truth_problems(doc):
             problems.append('source.reviewed_by and source.reviewed_at are given together or not at all')
         if source.get('reviewed_by') is not None and (not _texts(source.get('reviewed_by')) or not _texts(source.get('reviewed_at'))):
             problems.append('source.reviewed_by and source.reviewed_at must be non-empty texts')
-        if _texts(source.get('reviewed_by')) and source.get('reviewed_by') == source.get('labelled_by'):
+        if _texts(source.get('reviewed_by')) and not _independent(source):
             problems.append('source.reviewed_by must be someone other than source.labelled_by')
     problems += _protection_problems(doc)
     runs = doc.get('runs')
@@ -483,7 +489,7 @@ def release_ready(record):
     return (record['result'] == record['overall_status'] == 'passed'
             and not record['open_items'] and not record['not_evaluated']
             and _texts(source['reviewed_by']) and _texts(source['reviewed_at'])
-            and source['reviewed_by'] != source['labelled_by']
+            and _independent(source)
             and bool(record['groups']) and all(g['result'] == 'passed' for g in record['groups']))
 
 

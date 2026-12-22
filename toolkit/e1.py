@@ -986,8 +986,8 @@ def _service_images(env, matrix, step):
             raise _Stop(Blocked(step, f'invalid service image pin for {name}'))
     _check_service_versions(env, services, step)
     # Rootless engines without delegated controllers can accept limits without enforcing them.
-    limits = _run(['docker', 'info', '--format', '{{.MemoryLimit}} {{.CPUCfsQuota}} {{.PidsLimit}}'], timeout=60)
-    if limits.returncode or limits.stdout.split() != ['true', 'true', 'true']:
+    limits = _run(['docker', 'info', '--format', sandbox.CONTROLLER_FORMAT], timeout=60)
+    if not sandbox.controllers_available(limits.returncode, limits.stdout):
         raise _Stop(Blocked(step, 'Docker cannot confirm memory, CPU and PID limits for E1'))
     for name, pin in sorted(services.items()):
         image, digest = pin['image'], pin['digest']

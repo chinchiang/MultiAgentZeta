@@ -94,7 +94,8 @@ class TheGroundTruth(unittest.TestCase):
         doc = truth(a=('control', {'R1': 'passed'}))
         doc['source'].update(reviewed_by='second-reader', reviewed_at='2026-11-30')
         self.assertEqual(acceptance.ground_truth_problems(doc), [])
-        for change in ({'reviewed_by': 'sample-maintainer'}, {'reviewed_at': None}, {'reviewed_by': ' '}):
+        for change in ({'reviewed_by': 'sample-maintainer'}, {'reviewed_by': ' Sample-Maintainer '},
+                       {'reviewed_at': None}, {'reviewed_by': ' '}):
             with self.subTest(change=change):
                 bad = copy.deepcopy(doc)
                 bad['source'].update(change)
@@ -593,7 +594,8 @@ class CommandLine(unittest.TestCase):
                       groups=[dict(result='passed')], ground_truth=source)
         self.assertTrue(acceptance.release_ready(record))
         for change in [dict(open_items=['review']), dict(not_evaluated=['coverage']), dict(groups=[]),
-                       dict(groups=[dict(result='not_evaluated')]), dict(ground_truth={**source, 'reviewed_by': 'A'})]:
+                       dict(groups=[dict(result='not_evaluated')]), dict(ground_truth={**source, 'reviewed_by': 'A'}),
+                       dict(ground_truth={**source, 'reviewed_by': ' a '})]:
             self.assertFalse(acceptance.release_ready({**record, **change}))
 
     def test_a_run_without_a_report_is_written_up_as_unmet_not_refused(self):
