@@ -151,6 +151,7 @@ def _response(ops, status, data):
     return {**seen, 'location': location} if location else seen
 
 
+# TK-DYN-009: exercise the actor data API and use a separate channel to observe changes.
 def _denial_case(ops, test, evidence):
     """Run one denial case. Appends evidence; returns (result, checks).
 
@@ -257,6 +258,7 @@ def _proven(ex):
     return not ex['checks']['no_disclosure_or_change'] or _side_effect(ex)
 
 
+# TK-DYN-015, TK-DYN-016: evidence in E1 determines the finding status separately from the test outcome.
 def _record_finding(state, findings, test, ex, proven):
     """The FindingRecord of a failed denial case. A run has one finding per fingerprint, fingerprint version and
     requirement version (〈定義：覆核紀錄〉 項目): a case that fails on a finding the run already has, such as the

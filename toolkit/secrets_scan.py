@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import json
 import re
+import stat
 import sys
 import threading
 import time
@@ -427,7 +428,7 @@ def mask_tree(scanner, value):
 
 
 def kind_of(relative):
-    """The kind of a project file by its path: a build artifact (what a browser can download, with source maps),
+    """The kind of a project file by its path: a local build artifact (including source maps),
     a configuration file (with public environment files), or source."""
     parts = Path(relative).parts
     if any(p in BUILD_DIRS for p in parts[:-1]) or parts[-1].endswith('.map'):
@@ -435,23 +436,39 @@ def kind_of(relative):
     return 'config' if CONFIG_NAMES.search(parts[-1]) else 'source'
 
 
+def frontend_candidate(relative):
+    """TK-SEC-011: a local path can suggest publication, never prove browser access."""
+    parts = Path(relative).parts
+    return parts[:2] == ('.next', 'static') or parts[0] in ('public', 'out')
+
+
 def scan_project(scanner, project):
     """What the files of a project hold (TK-SEC-010, TK-SEC-011). Returns
 
       {'rule_version', 'ignored', 'files': {kind: files scanned}, 'not_scanned': [{'file', 'reason'}],
-       'findings': [{'type', 'file', 'kind', 'line', 'fingerprint', 'rule_version', 'validity', 'frontend'}]}
+       'findings': [{'type', 'file', 'kind', 'line', 'fingerprint', 'rule_version', 'validity', 'frontend', 'exposure'}]}
 
     Every regular file under the project is read, whatever it is called: build output and source maps are
     scanned, not skipped. A file that cannot be read as text, or is too large, is listed and is not thereby
-    clean. A secret in a build artifact is in what a browser downloads: `frontend` says so. Raises ScanFailed."""
+    clean. The frontend flag marks candidates only. Raises ScanFailed."""
     root = Path(project)
     files, not_scanned, findings = dict.fromkeys(KINDS, 0), [], []
-    for path in sorted(p for p in root.rglob('*') if p.is_file() and not p.is_symlink()):
+
+    def failed_directory(error):
+        raise ScanFailed('a project directory could not be read') from error
+
+    paths = []
+    for folder, dirs, names in root.walk(on_error=failed_directory):
+        dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS]
+        paths.extend(folder / name for name in names)
+    for path in sorted(paths):
         relative = path.relative_to(root).as_posix()
-        if any(part in SKIPPED_DIRS for part in path.relative_to(root).parts):
-            continue
         try:
-            if path.stat().st_size > FILE_LIMIT:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                not_scanned.append({'file': relative, 'reason': 'not a regular file'})
+                continue
+            if info.st_size > FILE_LIMIT:
                 not_scanned.append({'file': relative, 'reason': f'larger than {FILE_LIMIT} bytes'})
                 continue
             text = path.read_text(encoding='utf-8')
@@ -460,7 +477,9 @@ def scan_project(scanner, project):
             continue
         kind = kind_of(relative)
         files[kind] += 1
-        findings += [{**hit, 'file': relative, 'kind': kind, 'frontend': kind == 'build_artifact'}
+        candidate = frontend_candidate(relative)
+        exposure = 'potentially_exposed' if candidate else 'unverified' if kind == 'build_artifact' else 'detected'
+        findings += [{**hit, 'file': relative, 'kind': kind, 'frontend': candidate, 'exposure': exposure}
                      for hit in _checked(scanner, scanner.scan, text)]
     return {'rule_version': scanner.rule_version, 'ignored': [dict(i) for i in IGNORED],
             'skipped_directories': list(SKIPPED_DIRS), 'files': files, 'not_scanned': not_scanned, 'findings': findings}

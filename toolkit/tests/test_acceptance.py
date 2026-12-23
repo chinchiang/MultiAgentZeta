@@ -94,7 +94,8 @@ class TheGroundTruth(unittest.TestCase):
         doc = truth(a=('control', {'R1': 'passed'}))
         doc['source'].update(reviewed_by='second-reader', reviewed_at='2026-11-30')
         self.assertEqual(acceptance.ground_truth_problems(doc), [])
-        for change in ({'reviewed_by': 'sample-maintainer'}, {'reviewed_at': None}, {'reviewed_by': ' '}):
+        for change in ({'reviewed_by': 'sample-maintainer'}, {'reviewed_by': ' Sample-Maintainer '},
+                       {'reviewed_at': None}, {'reviewed_by': ' '}):
             with self.subTest(change=change):
                 bad = copy.deepcopy(doc)
                 bad['source'].update(change)
@@ -504,7 +505,7 @@ class TheRecordAsMarkdown(unittest.TestCase):
         components = [*PINNED, {'component': 'engine', 'kind': 'tool', 'version': '29', 'source': None, 'digest': None}]
         record = acceptance.evaluate(doc, {'fixed': refused(), 'faults': faulted()}, components, CHANGES, now='2026-11-29T00:00:00Z')
         md = report.render_acceptance_markdown(record)
-        self.assertIn('- **整體結果**：未通過', md)
+        self.assertIn('- **已評估群組結果**：未通過', md)
         self.assertIn('不表示對集合以外的未知漏洞有任何偵測率（TK-VAL-003）', md)
         self.assertIn('任一案例不符即該群組未通過，不以比例或平均判定（TK-VAL-004）', md)
         self.assertIn('- **樣本**：`samples/x`，共 2 次執行、3 個案例', md)
@@ -550,10 +551,12 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(code, 0)
         return self.work / name
 
-    def main(self, doc, reports, out='acceptance'):
+    def main(self, doc, reports, out='acceptance', mode=None):
         path = self.work / 'truth.json'
         path.write_text(doc if isinstance(doc, str) else json.dumps(doc), encoding='utf-8')
         argv = ['--ground-truth', str(path), '--out', str(self.work / out)]
+        if mode:
+            argv += ['--mode', mode]
         for name, directory in reports:
             argv += ['--report', f'{name}={directory}']
         stdout, stderr = io.StringIO(), io.StringIO()
@@ -573,6 +576,46 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(groups(record)['AG-17']['gaps'], KNOWN_GAPS)
         self.assertEqual((code, record['result'], groups(record)['AG-17']['result']), (EXIT, SUPPLY_CHAIN, SUPPLY_CHAIN))
         self.assertIn(f'acceptance: {SUPPLY_CHAIN}', out)
+
+    def test_release_refuses_partial_evidence_even_when_regression_passes(self):
+        doc = truth(fixed=('control', {'R1': 'passed'}))
+        reports = [('fixed', self.scanned('fixed', scripted.World(attempt=DENIED), 'R1'))]
+        self.assertEqual(self.main(doc, reports, mode='regression')[0], 0)
+        code, out, err = self.main(doc, reports, out='release', mode='release')
+        self.assertEqual((code, err), (1, ''))
+        self.assertIn('gate: release not_passed (overall: partial)', out)
+        record = json.loads((self.work / 'release/acceptance.json').read_text())
+        self.assertEqual(record['gate'], {'mode': 'release', 'result': 'not_passed'})
+        self.assertIn('**發布驗收**：未通過', (self.work / 'release/acceptance.md').read_text())
+
+    def test_supplemental_cases_cannot_promote_partial_results_or_ignore_skips(self):
+        from toolkit.tests import release_groups
+        good = dict(result='passed', selected=['one'], passed=['one'], skipped=0, failures=0, errors=0)
+        for delta in ({}, dict(skipped=1), dict(passed=[]), dict(errors=1), dict(failures=1),
+                      dict(selected=['one', 'one'], passed=['one', 'one'])):
+            record = dict(result='passed', overall_status='partial', not_evaluated=[],
+                          groups=[dict(group=g) for g in release_groups.PRIMARY])
+            controls = dict(commit='a' * 40, groups={g: good for g in release_groups.SUITES})
+            controls['groups']['AG-03'] = dict(good, **delta)
+            with self.assertRaises(ValueError):
+                acceptance.include_controls(record, dict(controls, groups={}))
+            acceptance.include_controls(record, controls)
+            self.assertEqual(len(record['groups']), 23)
+            self.assertEqual(record['overall_status'], 'not_passed' if delta else 'partial')
+            self.assertTrue(record['not_evaluated'])
+
+    def test_release_requires_independent_review_and_every_group(self):
+        source = dict(labelled_by='A', reviewed_by='B', reviewed_at='2026-12-22')
+        record = dict(result='passed', overall_status='passed', open_items=[], not_evaluated=[],
+                      groups=[dict(group=g, result='passed', cases=1, met=1) for g in sorted(acceptance.RELEASE_GROUPS)],
+                      ground_truth=source)
+        self.assertTrue(acceptance.release_ready(record))
+        for change in [dict(open_items=['review']), dict(not_evaluated=['coverage']), dict(groups=[]),
+                       dict(groups=record['groups'][:-1]), dict(groups=[record['groups'][0]] * 23),
+                       dict(groups=[{**g, 'met': 0} for g in record['groups']]),
+                       dict(groups=[dict(result='not_evaluated')]), dict(ground_truth={**source, 'reviewed_by': 'A'}),
+                       dict(ground_truth={**source, 'reviewed_by': ' a '})]:
+            self.assertFalse(acceptance.release_ready({**record, **change}))
 
     def test_a_run_without_a_report_is_written_up_as_unmet_not_refused(self):
         code, out, _ = self.main(truth(fixed=('control', {'R1': 'passed'})), [])

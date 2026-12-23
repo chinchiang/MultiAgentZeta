@@ -68,6 +68,7 @@ from toolkit.report import (
     PACKAGE_STATUS_LABELS,
     PACKAGE_ITEM_LABELS,
     INCOMPLETE_NOTE,
+    ACCEPTANCE_MODE_LABELS,
     ACCEPTANCE_OVERALL_LABELS,
     ACCEPTANCE_RESULT_LABELS,
     ACCEPTANCE_GROUP_LABELS,
@@ -293,7 +294,8 @@ def _secrets_lines(found):
     lines.append('  - 忽略規則清單：' + '；'.join(f'{_code(i["pattern"])}（{_inline(i["reason"])}）' for i in project['ignored']))
     lines.append(f'  - 專案檔案中的機密：{len(project["findings"])} 處' + ('。' if project['findings'] else '（規則沒有命中不代表沒有機密）。'))
     for f in project['findings']:
-        front = '；**出現在前端產物：瀏覽器可下載，視同資料庫可被任意存取（TK-SEC-011）**' if f['frontend'] else ''
+        front = ('；**疑似前端產物，公開狀態未驗證（TK-SEC-011）**' if f['frontend'] else
+                 '；公開狀態未驗證' if f['kind'] == 'build_artifact' else '')
         lines.append(f'    - {_code(f["type"])}：{_code(f["file"])} 第 {f["line"]} 行（{SECRET_KIND_LABELS[f["kind"]]}），'
                      f'指紋 {_code(f["fingerprint"])}，視為有效{front}')
     return lines
@@ -914,8 +916,11 @@ def render_markdown(doc):
 def render_acceptance_markdown(record):
     """The acceptance record as Markdown (TK-VAL-003, TK-VAL-004): what the set is, how many cases each group
     has, which case was not met, and what a pass does not mean. No ratio is shown: the groups are finite sets."""
-    lines = ['# 工具包驗收紀錄', '',
-             f'- **整體結果**：{ACCEPTANCE_RESULT_LABELS[record["result"]]}',
+    gate = record.get('gate')
+    lines = ['# 工具包驗收紀錄', '']
+    if gate:
+        lines.append(f'- **{ACCEPTANCE_MODE_LABELS[gate["mode"]]}驗收**：{ACCEPTANCE_RESULT_LABELS[gate["result"]]}')
+    lines += [f'- **已評估群組結果**：{ACCEPTANCE_RESULT_LABELS[record["result"]]}',
              *([f'- **階段驗收狀態**：{ACCEPTANCE_OVERALL_LABELS[record["overall_status"]]}'] if 'overall_status' in record else []),
              f'- **工具包版本**：{_code(record["toolkit_version"])}，產生時間 {_code(record["created_at"])}',
              '', '> 本紀錄只說明下列驗收集合的結果。集合全部通過，表示這些案例通過，'
@@ -931,6 +936,8 @@ def render_acceptance_markdown(record):
                      + (f'{_code(run["run_id"])} | {RUN_LABELS[run["status"]]} |' if not run['problem']
                         else f'（無） | 沒有可用的報告：{_inline(run["problem"])} |'))
     lines += ['', '## 各驗收群組', '']
+    if 'controls_commit' in record:
+        lines += [f'補充案例的提交為 {_code(record["controls_commit"])}。個別測試名稱與結果列於 acceptance.json。', '']
     for group in record['groups']:
         lines.append(f'### {group["group"]} {ACCEPTANCE_GROUP_LABELS[group["group"]]}：{ACCEPTANCE_RESULT_LABELS[group["result"]]}')
         lines += ['', f'- **案例數**：{group["cases"]} 個，其中 {group["met"]} 個符合']

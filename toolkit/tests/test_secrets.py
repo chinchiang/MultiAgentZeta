@@ -71,6 +71,53 @@ def everything(value):
     return json.dumps(value, ensure_ascii=False)
 
 
+class OfflineScan(unittest.TestCase):
+    """TK-SEC-010, TK-SEC-011: local files are evidence of detection, never of public access."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.project = Path(self.tmp.name)
+
+    def scan(self):
+        import io
+        from toolkit.tools import scan_secrets
+        out, err = io.StringIO(), io.StringIO()
+        code = scan_secrets.main([str(self.project)], out, err)
+        self.assertNotIn(IN_SOURCE, out.getvalue() + err.getvalue())
+        return code, json.loads(out.getvalue())
+
+    def test_paths_indicate_candidates_only(self):
+        expected = {'.next/static/a.js': 'potentially_exposed', 'public/app.js': 'potentially_exposed',
+                    '.next/server/page.js': 'unverified', 'private/a.map': 'unverified', 'src/a.js': 'detected'}
+        for name in expected:
+            path = self.project / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(IN_SOURCE)
+        code, record = self.scan()
+        self.assertEqual(code, 1)
+        self.assertEqual({f['file']: f['exposure'] for f in record['findings']}, expected)
+        for finding in record['findings']:
+            self.assertEqual(finding['frontend'], finding['exposure'] == 'potentially_exposed')
+
+    def test_symlink_is_reported_without_reading_its_target(self):
+        (self.project / 'clean').write_text('ordinary text')
+        (self.project / 'link').symlink_to('missing')
+        code, result = self.scan()
+        self.assertEqual(code, 2)
+        self.assertEqual(result['not_scanned'], [{'file': 'link', 'reason': 'not a regular file'}])
+
+    def test_empty_clean_and_partial_are_distinct(self):
+        self.assertEqual(self.scan()[0], 2)
+        (self.project / 'readme').write_text('ordinary text')
+        self.assertEqual(self.scan()[0], 0)
+        (self.project / IN_SOURCE).write_bytes(b'\xff')
+        code, record = self.scan()
+        self.assertEqual(code, 2)
+        self.assertFalse(record['complete'])
+        self.assertTrue(record['not_scanned'])
+
+
 class TheScanner(unittest.TestCase):
     def test_a_placeholder_names_the_type_and_a_fingerprint_and_not_the_value(self):
         # TK-SEC-003
@@ -156,7 +203,7 @@ class TheProjectsFiles(unittest.TestCase):
                           ('.next/static/chunks/main.js.map', 'supabase_secret')])
         self.assertTrue(all(self.found['files'][k] > 0 for k in secrets_scan.KINDS))
 
-    def test_a_secret_in_what_a_browser_downloads_is_marked(self):
+    def test_a_secret_in_static_chunks_is_a_frontend_candidate(self):
         self.assertEqual({f['frontend'] for f in self.found['findings'] if f['kind'] == 'build_artifact'}, {True})
         self.assertEqual({f['frontend'] for f in self.found['findings'] if f['kind'] != 'build_artifact'}, {False})
 
@@ -223,7 +270,7 @@ class BeforeAnythingIsSent(unittest.TestCase):
                           ('config', 'assigned_secret'), ('source', 'supabase_secret')])
         self.assertEqual({f['validity'] for f in project['findings']}, {'assumed_valid'})
         section = self.result.markdown.split('**機密掃描與遮罩', 1)[1].split('\n- **', 1)[0]
-        for part in ('出現在前端產物', '.next/static/chunks/main.js', '忽略規則清單', '視為有效', '建置產物'):
+        for part in ('疑似前端產物，公開狀態未驗證', '.next/static/chunks/main.js', '忽略規則清單', '視為有效', '建置產物'):
             self.assertIn(part, section)
 
     def test_the_same_secret_has_the_same_fingerprint_in_the_slice_and_in_the_file_scan(self):

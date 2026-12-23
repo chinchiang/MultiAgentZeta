@@ -200,6 +200,7 @@ class TheGateIntoTheThreatList(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertEqual(self.gate(**change)[0]['decision'], 'rejected')
 
+    # TK-MOD-005: an invented source or line cannot enter the threat list.
     def test_a_location_that_is_not_in_the_commit_is_rejected(self):
         for location, expect in (({'file': 'supabase/migrations/no_such_file.sql', 'lines': [1, 2]}, 'is not in this commit'),
                                  ({'file': '../../etc/passwd', 'lines': [1, 1]}, 'is not in this commit'),

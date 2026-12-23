@@ -86,11 +86,12 @@ VERSIONED = (SPEC, DESIGN, REVIEW)  # v0.1-scope.md takes its version from spec.
 # README 版本規則: changing any of these (a trailing '/' means everything under it) needs a new shared version.
 VERSIONED_PATHS = ('docs/toolkit/', 'GLOSSARY.md', 'docs/adr/', 'CODING_STANDARDS.md',
                    'AGENTS.md', 'docs/agents/', '.claude/agents/',
+                   '.github/dependabot.yml', '.github/supply-exceptions.toml',
                    '.github/workflows/', '.githooks/',  # the checks themselves: a change to them leaves a record
                    # and the tools the workflows run as a check: a tool that always passes weakens CI as much as a
                    # step removed from it (validate_workflow_tools holds the list to what the workflows run)
                    'toolkit/tools/check_docker_engine.py', 'toolkit/tools/check_rust_toolchain.py',
-                   'toolkit/tools/fetch-supabase-cli.sh', 'toolkit/tools/pull_build_images.py')
+                   'toolkit/tools/fetch-supabase-cli.sh', 'toolkit/tools/pull_build_images.py', 'toolkit/tools/rtm.py', 'toolkit/tools/supply_chain.py', 'toolkit/tools/candidate.py', 'toolkit/tests/acceptance_set.py', 'toolkit/tools/rebuild_services.py', 'toolkit/tests/release_groups.py')
 
 LEVELS = ('須', '不得', '宜', '可')
 # 必做 names the stage of prototype v0.1 that accepts the requirement (spec.md §0.3).
@@ -351,6 +352,8 @@ def validate_workflow_actions(snapshot):
             if not used or used[0] in '|>':
                 problems.append(Problem('action-unpinned', path, f'a uses: whose action is not on the same line '
                                         f'({used or "empty"}) cannot be checked (TK-SUP-002)'))
+            elif used.startswith('docker://') and not re.fullmatch(r'docker://[^@]+@sha256:[0-9a-f]{64}', used):
+                problems.append(Problem('action-unpinned', path, f'{used} needs a sha256 digest (TK-SUP-002)'))
             elif not used.startswith(('./', 'docker://')) and not PINNED_ACTION.fullmatch(used):
                 problems.append(Problem('action-unpinned', path,
                                         f'{used} is not pinned to a 40-digit commit (TK-SUP-002)'))

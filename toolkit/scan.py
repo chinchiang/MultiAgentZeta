@@ -679,6 +679,7 @@ def _model_review(state, inv):
     return found
 
 
+# TK-DAT-011: preserve model provenance separately from the deterministic test template.
 def _model_threats(state, reviewed, settled):
     """The candidates that passed the gate, as threats (TK-REV-020). They say they come from the model and carry
     nothing of the extraction; the claim is kept for people and decides nothing (TK-PIJ-002, TK-DAT-007).

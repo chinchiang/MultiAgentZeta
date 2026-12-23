@@ -10,7 +10,7 @@ read from. It runs nothing and needs no Docker.
 `run` makes every scan run the ground truth names, each through the command line into a sealed directory, then
 evaluates them (〈定義：v0.1 驗收〉) into DIRECTORY/acceptance. It needs Docker and the Supabase CLI
 (MAZ_SUPABASE_BIN), and takes as long as seven stacks take to build and test. Exit status: that of the
-acceptance (0 passed, 1 a group did not pass, 2 refused), or 3 when a scan wrote no report.
+acceptance (0 selected gate passed, 1 selected gate failed, 2 refused), or 3 when a scan wrote no report.
 
 This lives with the tests, not with the toolkit's tools, because it acts as the owner of the samples: it accepts
 the confirmation items and issues the test authorization of each run, which the toolkit itself never does
@@ -162,7 +162,7 @@ def sheet(truth):
 
 # --- running the set --------------------------------------------------------------------------------------------
 
-def run_set(truth, out_dir, out, err, prepare=None):
+def run_set(truth, out_dir, out, err, prepare=None, mode='regression'):
     """Scan every run of the ground truth into out_dir/<run>, then evaluate them into out_dir/acceptance.
     The control-zone records of the runs are kept in out_dir/control. Returns the exit status."""
     from toolkit import acceptance, scan_cli
@@ -170,29 +170,34 @@ def run_set(truth, out_dir, out, err, prepare=None):
     directory = Path(out_dir)
     control_dir = directory / 'control'
     control_dir.mkdir(parents=True, exist_ok=True)
-    test_scan.CONTROL = control_dir  # the records these runs rest on stay next to their reports
-    reports = []
-    for run in truth['runs']:
-        name = run['run']
-        manifest, self_validation = manifest_of(run)
-        path = control_dir / f'manifest-{name}.json'
-        path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-        argv = ['--manifest', str(path), '--out', str(directory / name)] + (['--self-validation'] if self_validation else [])
-        print(f'scan {name}: starting', file=out, flush=True)
-        said = io.StringIO()
-        code = scan_cli.main(argv, said, err, **({'prepare': prepare} if prepare else {}))
-        print(f'scan {name}: exit status {code}; {said.getvalue().strip().splitlines()[-1] if said.getvalue().strip() else "no output"}',
-              file=out, flush=True)
-        if code != scan_cli.EXIT_REPORT:  # refused or failed: whatever is in its directory is not this run's report
-            print(f'scan {name} wrote no report; the set was not evaluated', file=err)
-            return 3
-        reports.append((name, directory / name))
+    from unittest.mock import patch
+    with patch.object(test_scan, 'CONTROL', control_dir):
+        reports = []
+        for run in truth['runs']:
+            name = run['run']
+            manifest, self_validation = manifest_of(run)
+            path = control_dir / f'manifest-{name}.json'
+            path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+            argv = ['--manifest', str(path), '--out', str(directory / name)] + (['--self-validation'] if self_validation else [])
+            print(f'scan {name}: starting', file=out, flush=True)
+            said = io.StringIO()
+            code = scan_cli.main(argv, said, err, **({'prepare': prepare} if prepare else {}))
+            print(f'scan {name}: exit status {code}; {said.getvalue().strip().splitlines()[-1] if said.getvalue().strip() else "no output"}',
+                  file=out, flush=True)
+            if code != scan_cli.EXIT_REPORT:  # refused or failed: whatever is in its directory is not this run's report
+                print(f'scan {name} wrote no report; the set was not evaluated', file=err)
+                return 3
+            reports.append((name, directory / name))
     truth_path = control_dir / 'ground-truth.json'
     truth_path.write_text(json.dumps(truth, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    argv = ['--ground-truth', str(truth_path), '--out', str(directory / 'acceptance')]
+    argv = ['--mode', mode, '--ground-truth', str(truth_path), '--out', str(directory / 'acceptance')]
     for name, where in reports:
         argv += ['--report', f'{name}={where}']
-    return acceptance.main(argv, out, err)
+    supplemental = None
+    if mode == 'release':
+        from toolkit.tests import release_groups
+        supplemental = release_groups.collect()
+    return acceptance.main(argv, out, err, supplemental=supplemental)
 
 
 def main(argv=None, out=sys.stdout, err=sys.stderr, prepare=None):
@@ -201,6 +206,8 @@ def main(argv=None, out=sys.stdout, err=sys.stderr, prepare=None):
     for name, text in (('sheet', 'write the review sheet of the ground truth'),
                        ('run', 'scan every run of the ground truth and evaluate them')):
         sub = commands.add_parser(name, help=text)
+        if name == 'run':
+            sub.add_argument('--mode', choices=('regression', 'release'), default='regression')
         sub.add_argument('--ground-truth', default=str(GROUND_TRUTH), help='the ground truth, a JSON file')
         sub.add_argument('--out', required=name == 'run',
                          help='the file to write the sheet to (standard output without it)' if name == 'sheet'
@@ -219,7 +226,7 @@ def main(argv=None, out=sys.stdout, err=sys.stderr, prepare=None):
             return 0
         if Path(args.out).exists() and any(Path(args.out).iterdir()):
             raise ValueError(f'{args.out} is not empty; a run of the set starts in a new directory')
-        return run_set(truth, args.out, out, err, prepare)
+        return run_set(truth, args.out, out, err, prepare, args.mode)
     except (OSError, ValueError, KeyError) as e:
         print(f'refused: {type(e).__name__}: {e}', file=err)
         return 2

@@ -45,6 +45,18 @@ class Validate(unittest.TestCase):
         doc['execution_records'][0]['approval_id'] = ['APR-1']
         self.assertTrue(report.validate(doc))
 
+    def test_local_artifact_cannot_claim_confirmed_public_access(self):
+        from toolkit.tests.test_injection import run_with
+        doc, _ = run_with()
+        finding = json.loads((FIXTURES / 'secret-local-artifact.json').read_text())
+        project = doc['model_review']['secrets']['project']
+        project['findings'] = [finding]
+        self.assertEqual(report.validate(doc), [])
+        self.assertIn('公開狀態未驗證', report.render_markdown(doc))
+        self.assertNotIn('瀏覽器可下載', report.render_markdown(doc))
+        finding['exposure'] = 'confirmed_exposed'
+        self.assertTrue(report.validate(doc))
+
     def test_the_scanner_is_named_and_agrees_with_its_rule_version(self):
         # 〈定義：機密掃描與遮罩〉 報告: which scanner masked, and the digest of the executable it ran
         import copy

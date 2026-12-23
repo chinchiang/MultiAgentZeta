@@ -1,0 +1,41 @@
+{
+  "index_digest": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e",
+  "image_id": "sha256:2a33d094cb4af09ddf618caec6ad45ada2588b4cb9bb058113004591639435b5",
+  "platform": "sha256:b782026e322b3a6926c36cf2037b3d68e2a821f76e0c3fc5548d9cef47f395dd",
+  "manifest": "sha256:e14bed12c706799f0365f845d990e0a62b98c128f04daef905b07dd58c6514e2",
+  "slsa_blob": "sha256:2de2e27e7a6c2fc30005ca1916306e00bd5a5febf5cbce74ebb7c46be1dbc252",
+  "repository": "https://github.com/supabase/auth",
+  "revision": "2732acc2ae3ded09b71f5964decc631b8a2fe6bb",
+  "module": "./internal/forks/godotenv",
+  "tree": "6bb1389f87c5a945e46274983f27fb196ca7b01e",
+  "limitations": "BuildKit local context with declared VCS revision. Source correlation only. No independent signature or complete module advisory coverage.",
+  "files": {
+    "go.mod": "5dac202434d19360a5149c4b07883f6a366ca7b34f9e46f693ba6a99382d1961",
+    "godotenv.go": "1f71fe740cd6c976e9a151bb4fef1fc624d7e6b603c5b3ba193f834115d017ff",
+    "parser.go": "23c622051f713cd94fa474d26460165c78697419db8c83512d647c16648493de"
+  },
+  "advisory_snapshot": {
+    "source": "https://codeload.github.com/golang/vulndb/tar.gz/f764e30d5e27e614a783fcc8692f29c18c7a55e5",
+    "sha256": "84e0375cc38087e18d7b4100e34d42e8ea1cb6502897b0d892b386c276eac41c",
+    "reports": 4999,
+    "query": "joho/godotenv",
+    "matches": [],
+    "scope": "Case-insensitive text search in data/reports/*.yaml. Excludes fork-specific defects."
+  },
+  "upstream_comparison": {
+    "repository": "https://github.com/joho/godotenv",
+    "tag": "v1.5.1",
+    "revision": "3fc4292b58a67b78e1dbb6e47b4879a6cc602ec4",
+    "files": {
+      "go.mod": "17bf16ae5dcbf139150e383764b63c8a60434f3b0c07400ef31d24b2cfabaab5",
+      "godotenv.go": "1f71fe740cd6c976e9a151bb4fef1fc624d7e6b603c5b3ba193f834115d017ff",
+      "parser.go": "67eeb68dd2329dd6e643937ac7c3c27d3407fc1a87b9b331035cf41ac9d0b534"
+    },
+    "changes": [
+      "godotenv.go is unchanged.",
+      "go.mod changes the Go directive from 1.12 to 1.27.5.",
+      "parser.go no longer substitutes variables from the parsed map. TestSubstitutions and TestExpanding require literal references."
+    ],
+    "scope": "Production Go files and module metadata only. This is a local replacement, not the upstream release."
+  }
+}

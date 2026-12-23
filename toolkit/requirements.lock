@@ -1,6 +1,10 @@
 # Toolkit Python dependencies, pinned with hashes (TK-SUP-002).
 # Install: python3 -m pip install --require-hashes --only-binary=:all: -r toolkit/requirements.lock
-# Hashes cover Linux x86_64 wheels for CPython 3.12 (CI) and 3.14 (WSL), recorded 2026-11-01.
+# Hashes cover Linux x86_64 wheels for CPython 3.12, 3.13 and 3.14, checked 2026-12-22.
+pip==26.3.1 \
+    --hash=sha256:5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb
+setuptools==84.2.1 \
+    --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
 attrs==26.1.0 \
     --hash=sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309
 jsonschema==4.26.0 \
@@ -14,4 +18,5 @@ typing-extensions==4.16.0 ; python_version < "3.13" \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
 rpds-py==2026.9.1 \
     --hash=sha256:addeda51556dac7c1a2f14cda62db8b621cd12afba3091d03a96c72932387eab \
+    --hash=sha256:7868b85224291c6cb6759f9b5adb9745f486d226f62b16a614dd5a2a5ab2b35b \
     --hash=sha256:eac2f5dbafd585dfe31f86a23ebf0d3ba480a9d49ebc87947267b5608d4ea0cd

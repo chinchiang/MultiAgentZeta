@@ -166,7 +166,7 @@ def record_holds_no_value():
     found = record['secrets']['project']['findings']
     leaked = [v[:14] for v in PLANTED if v in _text(record)]
     return not leaked and found and all(f['validity'] == 'assumed_valid' and set(f) == {
-        'type', 'file', 'kind', 'line', 'fingerprint', 'rule_version', 'validity', 'frontend'} for f in found), \
+        'type', 'file', 'kind', 'line', 'fingerprint', 'rule_version', 'validity', 'frontend', 'exposure'} for f in found), \
         f'kept in the clear: {leaked}' if leaked else None
 
 

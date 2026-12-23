@@ -497,6 +497,7 @@ class ApplyToReport(unittest.TestCase):
     def undecided(self):
         return review.publish(empty_record(), valid_report(), FakePlatform(), '2026-11-09T01:00:00Z')
 
+    # TK-HRV-007: time alone never authorizes a decision.
     def test_past_its_deadline_an_undecided_finding_is_overdue_and_keeps_its_status(self):
         # 候選問題覆核: 7 days from 2026-11-09T01:00:00Z (原型量測後核定)
         for now, state in (('2026-11-16T00:59:59Z', 'pending'), ('2026-11-16T01:00:00.5Z', 'overdue')):

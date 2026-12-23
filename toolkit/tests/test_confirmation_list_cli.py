@@ -27,6 +27,7 @@ class ConfirmationListCliTests(unittest.TestCase):
         code = confirmation_list.main(list(argv), out=out, err=err)
         return code, out.getvalue(), err.getvalue()
 
+    # TK-REQ-001, TK-REQ-015: even high-impact template entries start pending.
     def test_generate_creates_pending_list_and_refuses_overwrite(self):
         code, out, err = self.run_cli('generate', '--control-dir', str(self.ctrl))
         self.assertEqual(code, 0, err)
@@ -153,7 +154,7 @@ class PyprojectPackagingTests(unittest.TestCase):
         data = tomllib.loads((REPO / 'pyproject.toml').read_text(encoding='utf-8'))
         self.assertEqual(data['project']['version'], toolkit.__version__)
         scripts = data['project']['scripts']
-        self.assertEqual(set(scripts), {'maz-scan', 'maz-init', 'maz-confirmation', 'maz-acceptance', 'maz-review'})
+        self.assertEqual(set(scripts), {'maz-secrets-scan', 'maz-scan', 'maz-init', 'maz-confirmation', 'maz-acceptance', 'maz-review'})
         for name, target in scripts.items():
             with self.subTest(script=name):
                 mod_name, _, attr = target.partition(':')

@@ -769,7 +769,7 @@ class WorkflowActions(unittest.TestCase):
         self.assertEqual(self.workflow(f'actions/checkout@{COMMIT}', '.github/workflows/w.yaml'), set())
 
     def test_an_action_named_by_a_tag_a_branch_or_a_short_commit_is_a_problem(self):
-        for used in ('actions/checkout@v4', 'actions/checkout@main', 'actions/checkout', f'actions/checkout@{COMMIT[:7]}',
+        for used in ('docker://busybox:latest', 'docker://busybox@sha256:abcd', 'actions/checkout@v4', 'actions/checkout@main', 'actions/checkout', f'actions/checkout@{COMMIT[:7]}',
                      f'actions/checkout@{COMMIT.upper()}', f'actions/checkout@{COMMIT}0'):
             with self.subTest(used=used):
                 problems = [p for p in build.check_docs({**make(), '.github/workflows/w.yml': WORKFLOW.format(used=used)}).problems]
@@ -836,7 +836,7 @@ GOVERNED = ['docs/toolkit/spec.md', 'docs/toolkit/tools/build.py', 'docs/toolkit
             'docs/adr/0001-x.md', 'CODING_STANDARDS.md', 'AGENTS.md', 'docs/agents/issue-tracker.md',
             '.claude/agents/reviewer.md', '.github/workflows/docs-check.yml', '.githooks/pre-commit']
 EXEMPT = ['toolkit/scan.py', 'samples/a/b.json', 'README.md', 'CLAUDE.md', 'rust/maz-secrets/src/main.rs',
-          '.github/dependabot.yml']
+          '.github/ISSUE_TEMPLATE/bug.md']
 
 
 class RevisionMustBumpVersion(unittest.TestCase):
@@ -900,18 +900,18 @@ class RevisionMustBumpVersion(unittest.TestCase):
 
     def test_a_change_to_a_workflow_or_a_hook_needs_a_bump(self):
         # The checks themselves: a change to them leaves a record (CODING_STANDARDS rule 19)
-        for path in ('.github/workflows/env-tests.yml', '.githooks/pre-commit'):
+        for path in ('.github/workflows/env-tests.yml', '.githooks/pre-commit', '.github/dependabot.yml', '.github/supply-exceptions.toml'):
             with self.subTest(path=path):
                 self.assertEqual([p.rule for p in build.check_revision([path], BASE, BASE)], ['revision-version'])
                 self.assertEqual(build.check_revision([path], BASE, BUMPED), [])
-        for path in ('.github/ISSUE_TEMPLATE/bug.md', '.github/dependabot.yml', 'rust/maz-secrets/src/main.rs'):
+        for path in ('.github/ISSUE_TEMPLATE/bug.md', 'rust/maz-secrets/src/main.rs'):
             with self.subTest(path=path):
                 self.assertEqual(build.check_revision([path], BASE, BASE), [])
 
     def test_a_change_to_a_tool_ci_runs_as_a_check_needs_a_bump(self):
         # a check tool that always passes weakens CI as much as a step removed (CODING_STANDARDS rule 19)
         for path in ('toolkit/tools/check_docker_engine.py', 'toolkit/tools/check_rust_toolchain.py',
-                     'toolkit/tools/fetch-supabase-cli.sh', 'toolkit/tools/pull_build_images.py'):
+                     'toolkit/tools/fetch-supabase-cli.sh', 'toolkit/tools/pull_build_images.py', 'toolkit/tools/rtm.py', 'toolkit/tools/supply_chain.py'):
             with self.subTest(path=path):
                 self.assertEqual([p.rule for p in build.check_revision([path], BASE, BASE)], ['revision-version'])
                 self.assertEqual(build.check_revision([path], BASE, BUMPED), [])

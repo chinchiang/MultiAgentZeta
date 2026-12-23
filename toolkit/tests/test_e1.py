@@ -196,6 +196,35 @@ class SourcePinned(unittest.TestCase):
             self.assert_digest_blocked(e1.prepare(Path(d)), False)
 
 
+def _setup_diagnostic(blocked):
+    # No free-form Docker output, paths, URLs, environment variables or credentials in annotations.
+    stage = blocked.step if blocked.step in e1.RECIPE_STEPS else 'setup'
+    component = next((s for s in ('postgres', 'postgrest', 'gotrue', 'kong')
+                      if s in blocked.reason.lower()), 'stack')
+    for name in ('auth', 'db', 'kong', 'rest'):
+        if blocked.reason == f'cannot verify {name} security update' and blocked.detail in (
+                'invalid image digest', 'unrecognized base or layer', 'unexpected base image',
+                'unsupported service image', 'invalid layer count', 'invalid layer', 'invalid Docker metadata',
+                'cannot save base', 'runtime digest mismatch', 'cannot load runtime', 'cannot verify runtime',
+                'distribution package checksum mismatch', 'security layer digest mismatch', 'CalledProcessError',
+                'HTTPError', 'KeyError', 'ValueError', 'OSError', 'ReadError'):
+            return f'{stage} / {name} / {blocked.detail}'
+    if 'failed to start' in blocked.reason:
+        markers = ('supabase_kong_', 'supabase_auth_', 'supabase_db_', 'supabase_rest_', 'unhealthy',
+                   'permission denied', 'failed to copy', 'failed to pull', 'manifest unknown',
+                   'starting database', 'starting containers', 'waiting for health checks', 'timed out')
+        matches = [m for m in markers if m in blocked.detail.lower()]
+        if matches:
+            return f'{stage} / stack / failed to start / ' + ', '.join(matches)
+    for label in ('cannot verify local service versions', 'cannot confirm memory',
+                  'cannot pull service image', 'cannot inspect service image', 'does not match the pinned',
+                  'cannot cache verified image', 'cache differs', 'kong security update', 'failed to start', 'not running the verified',
+                  'running service set differs', 'resource limits', 'isolation', 'legit operation failed'):
+        if label in blocked.reason:
+            return f'{stage} / {component} / {label}'
+    return f'{stage} / {component} / preparation blocked'
+
+
 @needs_env
 class PrepareVulnerableEnv(unittest.TestCase):
     """The vulnerable version starts from a clean state and passes its health checks."""
@@ -203,6 +232,8 @@ class PrepareVulnerableEnv(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.result = e1.prepare(SAMPLES / 'vulnerable')
+        if isinstance(cls.result, e1.Blocked) and os.environ.get('GITHUB_ACTIONS') == 'true':
+            print('::error title=E1 preparation::' + _setup_diagnostic(cls.result), flush=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -224,6 +255,25 @@ class PrepareVulnerableEnv(unittest.TestCase):
         self.assertTrue({'db', 'auth', 'rest', 'kong'} <= set(services), services)
         for name, s in services.items():
             self.assertTrue(s['image_digest'].startswith('sha256:'), (name, s))
+
+    def test_rest_inspection_rejects_overrides_without_printing_values(self):
+        image = self.profile['services']['rest']['image_digest']
+        for options, command in [
+                (['-e', 'GHCRTS=-M2g'], ['/bin/postgrest']),
+                (['-e', 'LOCPATH=/private'], ['/bin/postgrest']),
+                ([], ['/bin/postgrest', '+RTS', '-M2g', '-RTS']),
+                ([], ['/other'])]:
+            with self.subTest(options=options, command=command):
+                created = e1._run(['docker', 'create', '--network=none', *options, image, *command], timeout=60)
+                self.assertEqual(created.returncode, 0)
+                container = created.stdout.strip()
+                try:
+                    check = e1._run(['docker', 'container', 'inspect', '--format', e1._REST_RUNTIME_CHECK,
+                                     container], timeout=60)
+                    self.assertEqual(check.returncode, 0)
+                    self.assertRegex(check.stdout.strip(), '^[LHX]*X[LHX]*$')
+                finally:
+                    self.assertEqual(e1._run(['docker', 'rm', container], timeout=60).returncode, 0)
 
     def test_every_v01_identity_has_a_recorded_path(self):
         identities = self.profile['identities']
@@ -363,20 +413,218 @@ class PrepareVulnerableEnv(unittest.TestCase):
 
 @needs_env
 class OutsideSupportMatrixEnv(unittest.TestCase):
-    """TK-SCP-001: a running version outside the support matrix is marked unsupported."""
+    """TK-SCP-001: service version and digest mismatches must block before start."""
 
-    def test_service_version_outside_the_matrix_is_unsupported(self):
-        matrix = json.loads(e1.SUPPORT_MATRIX.read_text(encoding='utf-8'))
+    def test_wrong_service_version_blocks_before_start(self):
+        from unittest import mock
+        matrix = e1.load_matrix()
         matrix['services']['rest']['image'] = 'public.ecr.aws/supabase/postgrest:v0.0.0'
-        result = e1.prepare(SAMPLES / 'vulnerable', matrix=matrix)
-        try:
-            self.assertIsInstance(result, e1.Ready, result)
-            unsupported = result.profile['unsupported']
-            self.assertEqual(len(unsupported), 1, unsupported)
-            self.assertIn('rest', unsupported[0])
-        finally:
-            if isinstance(result, e1.Ready):
-                e1.destroy(result.env)
+        with mock.patch.object(e1, '_create_network') as network:
+            result = e1.prepare(SAMPLES / 'vulnerable', matrix=matrix)
+        self.assertIsInstance(result, e1.Blocked)
+        self.assertEqual(result.step, 'service_init')
+        self.assertIn('postgrest', result.reason)
+        network.assert_not_called()
+
+    def test_wrong_service_digest_blocks_before_start(self):
+        from unittest import mock
+        matrix = e1.load_matrix()
+        matrix['services']['rest']['digest'] = 'sha256:' + '0' * 64
+        with mock.patch.object(e1, '_create_network') as network:
+            result = e1.prepare(SAMPLES / 'vulnerable', matrix=matrix)
+        self.assertIsInstance(result, e1.Blocked)
+        self.assertEqual(result.step, 'service_init')
+        self.assertIn('postgrest', result.reason)
+        network.assert_not_called()
+
+
+class ServiceImageGate(unittest.TestCase):
+    """TK-SUP-002: inspect every pinned service before start and every actual image before use."""
+
+    def setUp(self):
+        from unittest import mock
+        self.matrix = e1.load_matrix()
+        self.controllers = 'true true true'
+        self.versions = (Path(__file__).parent / 'fixtures/supabase-services-2.122.0.json').read_text()
+        self.pins = self.matrix['services']
+        self.env = e1.Environment(SAMPLES / 'patched', 'sample', {'service_init': {'services': list(self.pins)}}, 'cli')
+        self.ids = {name: 'sha256:' + str(i) * 64 for i, name in enumerate(self.pins)}
+        self.images = {pin['image']: [{'Id': self.ids[name], 'RepoDigests': [
+            'other@sha256:' + 'f' * 64, pin['image'].rsplit(':', 1)[0] + '@' + pin['digest']]}]
+            for name, pin in self.pins.items()}
+        self.kong = self.pins['kong']['compatibility']
+        for name in ('kong', 'auth', 'db', 'rest'):
+            pin = self.pins[name]
+            self.images[pin['image']][0]['Id'] = pin['compatibility']['base_id']
+            self.ids[name] = pin['compatibility']['runtime_id']
+        self.cache = {}
+        self.running = dict(self.ids)
+        self.commands = []
+        self.missing = set()
+        patcher = mock.patch.object(e1, '_run', side_effect=self.docker)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def docker(self, cmd, **kwargs):
+        import subprocess
+        self.commands.append(cmd)
+        status = 0
+        if cmd[:2] == ['cli', 'services']:
+            result = self.versions
+        elif cmd[:2] == ['docker', 'info']:
+            result = self.controllers
+        elif cmd[:2] == ['cli', 'start'] or cmd[:3] == ['cli', 'db', 'reset']:
+            self.assertEqual(kwargs['registry'], self.env.image_registry)
+            self.assertTrue(kwargs['registry'].endswith('.invalid'))
+            if cmd[1] == 'start':
+                self.assertIn('--exclude', cmd)
+            self.running['db'] = 'sha256:' + 'e' * 64
+            result = ''
+        elif cmd[:3] == ['docker', 'image', 'ls']:
+            result = self.cache.get(cmd[-1], '')
+        elif cmd[:3] == ['docker', 'image', 'tag']:
+            self.cache[cmd[-1]] = cmd[-2]
+            result = ''
+        elif cmd[:4] == ['docker', 'image', 'inspect', '--format']:
+            result = cmd[-1] if cmd[-1] in self.ids.values() else self.cache[cmd[-1]]
+        elif cmd[:3] == ['docker', 'image', 'inspect']:
+            status = int(cmd[-1] in self.missing)
+            result = json.dumps(self.images[cmd[-1]])
+        elif cmd[:2] == ['docker', 'pull']:
+            self.missing.remove(cmd[-1])
+            result = ''
+        elif cmd[:2] == ['docker', 'ps']:
+            result = ''.join(f'supabase_{n}_sample\t{self.env.image_registry}/'
+                             f'{self.pins[n]["cli_cache"]}\t\n' for n in self.running)
+        elif cmd[:3] == ['docker', 'container', 'inspect'] and cmd[-2] == e1._REST_RUNTIME_CHECK:
+            self.assertEqual(cmd[-1], 'supabase_rest_sample')
+            result = getattr(self, 'runtime_markers', 'LH')
+        elif cmd[:3] == ['docker', 'container', 'inspect']:
+            result = self.running[cmd[-1].split('_')[1]]
+        else:
+            self.fail(f'unexpected command {cmd}')
+        return subprocess.CompletedProcess(cmd, status, result, '')
+
+    def test_missing_tag_is_fetched_and_all_repository_digests_are_considered(self):
+        image = self.pins['auth']['image']
+        self.missing.add(image)
+        self.env.image_ids = e1._service_images(self.env, self.matrix, 'service_init')
+        self.assertEqual(self.env.image_ids, self.ids)
+        self.assertIn(['docker', 'pull', image], self.commands)
+        services = e1._running_services(self.env, self.matrix, 'health')
+        self.assertEqual(services['auth']['origin_digest'], self.pins['auth']['digest'])
+
+    def test_diagnostic_never_repeats_external_text(self):
+        blocked = e1.Blocked('service_init', 'cannot pull service image postgres:private', 'secret')
+        failure = e1.Blocked('service_init', 'failed to start', 'supabase_kong_private unhealthy secret')
+        self.assertEqual(_setup_diagnostic(failure), 'service_init / stack / failed to start / supabase_kong_, unhealthy')
+        self.assertEqual(_setup_diagnostic(blocked), 'service_init / postgres / cannot pull service image')
+        self.assertEqual(_setup_diagnostic(e1.Blocked('untrusted', 'unexpected')), 'setup / stack / preparation blocked')
+
+    def test_limits_required_before_pull(self):
+        for self.controllers in ('', 'true false true', 'false true true', 'true true false', '1 1 1'):
+            with self.assertRaisesRegex(e1._Stop, 'limits'):
+                e1._service_images(self.env, self.matrix, 'service_init')
+        self.assertFalse(any(cmd[:2] == ['docker', 'image'] for cmd in self.commands))
+
+    def test_cli_lookup_key_cannot_substitute_for_actual_source(self):
+        self.env.image_ids = e1._service_images(self.env, self.matrix, 'service_init')
+        running = e1._running_services(self.env, self.matrix, 'health')
+        self.assertEqual(running['db']['origin'], self.pins['db']['image'])
+        self.pins['db']['digest'] = 'sha256:' + '0' * 64
+        with self.assertRaisesRegex(e1._Stop, 'verified service image'):
+            e1._running_services(self.env, self.matrix, 'health')
+
+    def test_kong_source_and_runtime_are_distinct_and_both_verified(self):
+        self.env.image_ids = e1._service_images(self.env, self.matrix, 'service_init')
+        kong = e1._running_services(self.env, self.matrix, 'health')['kong']
+        self.assertEqual(kong['image_digest'], self.kong['runtime_id'])
+        self.assertEqual(kong['origin_digest'], self.pins['kong']['digest'])
+        self.running['kong'] = self.kong['base_id']
+        with self.assertRaisesRegex(e1._Stop, 'verified service image'):
+            e1._running_services(self.env, self.matrix, 'health')
+        self.images[self.pins['kong']['image']][0]['Id'] = self.kong['runtime_id']
+        with self.assertRaisesRegex(e1._Stop, 'kong security update'):
+            e1._service_images(self.env, self.matrix, 'service_init')
+
+    def test_postgrest_requires_one_locale_and_heap_marker_without_overrides(self):
+        self.env.image_ids = e1._service_images(self.env, self.matrix, 'service_init')
+        self.runtime_markers = 'HL'
+        e1._running_services(self.env, self.matrix, 'health')
+        for markers in ('', 'L', 'H', 'X', 'LHX', 'XLH', 'LLH', 'LHH', 'unexpected secret'):
+            self.runtime_markers = markers
+            with self.assertRaisesRegex(e1._Stop, 'PostgREST locale') as result:
+                e1._running_services(self.env, self.matrix, 'health')
+            self.assertNotIn('secret', str(result.exception))
+
+    def test_wrong_cli_cache_key_stops_before_pull(self):
+        self.pins['kong']['cli_cache'] = self.pins['auth']['cli_cache']
+        with self.assertRaisesRegex(e1._Stop, 'invalid CLI cache'):
+            e1._service_images(self.env, self.matrix, 'service_init')
+        self.assertEqual(self.commands, [])
+
+    def test_cache_must_point_to_verified_ids_and_is_not_overwritten(self):
+        e1._service_images(self.env, self.matrix, 'service_init')
+        self.assertTrue(self.env.image_registry.endswith('.invalid'))
+        self.assertEqual(set(self.cache.values()), set(self.ids.values()))
+        self.cache[next(iter(self.cache))] = 'sha256:' + 'e' * 64
+        self.commands.clear()
+        with self.assertRaisesRegex(e1._Stop, 'local cache differs'):
+            e1._service_images(self.env, self.matrix, 'snapshot_reset')
+        self.assertFalse(any(cmd[:3] == ['docker', 'image', 'tag'] for cmd in self.commands))
+
+    def test_no_start_on_bad_or_unreadable_image(self):
+        image = self.pins['rest']['image']
+        for bad in ([], None, [{}], [{'Id': self.ids['rest'], 'RepoDigests': None}],
+                    [{'Id': self.ids['rest'], 'RepoDigests': ['wrong@' + self.pins['rest']['digest']]}]):
+            with self.subTest(bad=bad), self.assertRaises(e1._Stop):
+                self.images[image] = bad
+                e1._service_images(self.env, self.matrix, 'service_init')
+        self.assertTrue(all(cmd[:2] in (['cli', 'services'], ['docker', 'info']) or cmd[:3] == ['docker', 'image', 'inspect']
+                            for cmd in self.commands))
+
+    def test_cli_plan_must_be_readable_complete_unique_and_match_local_tags(self):
+        rows = json.loads(self.versions)
+        for bad in ('invalid', '{}', '[null]', '[]', json.dumps(rows[1:]), json.dumps(rows + rows),
+                    json.dumps([{**rows[0], 'local': 'wrong'}, *rows[1:]])):
+            with self.subTest(bad=bad), self.assertRaises(e1._Stop):
+                self.versions = bad
+                e1._service_images(self.env, self.matrix, 'service_init')
+        self.assertTrue(all(cmd[:2] == ['cli', 'services'] for cmd in self.commands))
+
+    def test_service_set_must_be_complete(self):
+        del self.pins['db']
+        with self.assertRaises(e1._Stop):
+            e1._service_images(self.env, self.matrix, 'service_init')
+        self.assertEqual(self.commands, [])
+
+    def test_start_and_reset_use_only_the_cache_and_verify_before_initialization(self):
+        from unittest import mock
+        self.env.image_ids = e1._service_images(self.env, self.matrix, 'service_init')
+        with mock.patch.object(e1, '_create_network'), mock.patch.object(e1, '_open_relays'), \
+                mock.patch.object(e1, '_read_status') as status, self.assertRaisesRegex(e1._Stop, 'verified service image'):
+            e1._start(self.env, self.matrix)
+        status.assert_not_called()
+        self.running = dict(self.ids)
+        with mock.patch.object(e1, '_seeded_markers') as seeded, self.assertRaisesRegex(e1._Stop, 'verified service image'):
+            e1._reset(self.env, self.matrix)
+        seeded.assert_not_called()
+        self.assertEqual([cmd[1] for cmd in self.commands if cmd[0] == 'cli' and cmd[1] != 'services'], ['start', 'db'])
+
+    def test_changed_id_blocks_reset_before_cli(self):
+        self.running['db'] = 'sha256:' + 'e' * 64
+        with self.assertRaisesRegex(e1._Stop, 'verified service image'):
+            e1._reset(self.env, self.matrix)
+        self.assertFalse(any(c[:2] == ['cli', 'db'] for c in self.commands))
+
+    def test_missing_or_changed_running_service_is_refused(self):
+        self.env.image_ids = self.ids
+        self.running['db'] = 'sha256:' + 'e' * 64
+        with self.assertRaises(e1._Stop):
+            e1._running_services(self.env, self.matrix, 'service_init')
+        del self.running['db']
+        with self.assertRaises(e1._Stop):
+            e1._running_services(self.env, self.matrix, 'snapshot_reset')
 
 
 class ServiceImagesAgainstTheMatrix(unittest.TestCase):
@@ -696,6 +944,7 @@ def delete_as(env, identity, marker):
 class ResetEnv(unittest.TestCase):
     """快照與重置: after a reset the state equals the initial seed, and the identities work again."""
 
+    # TK-SBX-009: restoration of the E1 database, not an external queue.
     def test_reset_restores_the_seed_state(self):
         result = e1.prepare(SAMPLES / 'patched')
         self.assertIsInstance(result, e1.Ready, result)
@@ -749,6 +998,11 @@ class BuildInTheSandboxEnv(unittest.TestCase):
             if resources:
                 r['source_build']['resources'] = resources
         self.src = failing_copy(self.tmp.name, recipe_change=change)
+        # Only the disposable sample needs to be readable by the unprivileged build user.
+        # copytree preserves a restrictive checkout umask (0700/0600 on some hosts).
+        for path in [self.src, *self.src.rglob('*')]:
+            if not path.is_symlink():
+                path.chmod(0o755 if path.is_dir() else 0o644)
         self.before = sorted(p.relative_to(self.src).as_posix() for p in self.src.rglob('*'))
         return e1.prepare(self.src)
 
@@ -759,7 +1013,7 @@ class BuildInTheSandboxEnv(unittest.TestCase):
             build = result.profile['build_sandbox']
             self.assertEqual([(c['exit_code'], c['limit']) for c in build['commands']], [(0, None), (0, None)])
             self.assertEqual((build['network'], build['user']), ('none', '65534:65534'))
-            self.assertRegex(build['image'], r'busybox:[0-9.]+@sha256:[0-9a-f]{64}$')
+            self.assertEqual(build['image'], e1.load_matrix()['build_images']['busybox']['compatibility']['runtime_id'])
             self.assertEqual(build['limits'], {'cpus': 2, 'memory_mb': 2048, 'pids': 256, 'disk_mb': 1024, 'seconds': 600})
             self.assertTrue(build['not_covered'])
             self.assertNotIn('output', json.dumps(build))
@@ -1029,6 +1283,7 @@ class ObserverRoleEnv(unittest.TestCase):
         self.assertEqual(self.locks_on_documents(), before)
         self.assertEqual(before, [])
 
+    # TK-IDN-004, TK-ARC-003: the observer cannot assume provisioning privileges.
     def test_observer_is_not_privileged_and_cannot_become_service_role(self):
         ok, out = self.query("select rolsuper, rolcreaterole, rolcreatedb from pg_roles where rolname = current_user")
         self.assertEqual((ok, out), (True, 'f|f|f'))
@@ -1573,6 +1828,11 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, {'MAZ_SUPABASE_BIN': str(bin_path)})
         patcher.start()
         self.addCleanup(patcher.stop)
+        # These command simulations describe one container; image verification has its own tests.
+        for check in ('_service_images', '_running_services'):
+            patcher = mock.patch.object(e1, check, return_value={})
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.commands = []
         self.relays = []  # no real port in a fast test: (port, inner port) of each relay asked for
 
@@ -1972,7 +2232,7 @@ class SourceBuildFastChecks(unittest.TestCase):
 
 
 # The steps of a preparation, replaced so that prepare() ends Ready without Docker.
-QUIET_STEPS = ('_check_migrations', '_start', '_check_test_data', '_create_observer', '_check_auth')
+QUIET_STEPS = ('_check_migrations', '_service_images', '_start', '_check_test_data', '_create_observer', '_check_auth')
 
 
 class OneEnvironmentPerHost(unittest.TestCase):

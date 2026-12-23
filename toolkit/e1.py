@@ -26,12 +26,13 @@ import re
 import secrets
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from toolkit import declaration_map, forward, sandbox, transport
+from toolkit import declaration_map, forward, kong_image, sandbox, transport
 
 RECIPE_FILE = 'build-recipe.json'
 SUPPORT_MATRIX = Path(__file__).with_name('support-matrix.json')
@@ -110,6 +111,9 @@ class Environment:
     measure: dict = field(default_factory=lambda: new_measure())  # 〈定義：環境建置的量測〉, over prepare and resets
     isolation: dict = field(default_factory=dict)  # 〈定義：E1 隔離〉: what was checked after the last start
     build: dict | None = None  # 〈定義：建置沙盒〉: the record of the build commands; None when the recipe has none
+    image_registry: str = ''  # reserved local namespace shared by the four verified images
+    image_sources: dict = field(default_factory=dict)  # approved pull references, separate from CLI lookup keys
+    image_ids: dict = field(default_factory=dict)  # immutable IDs verified before the CLI starts services
     holds_host: bool = False  # this environment holds the host's E1 lock until it is destroyed
 
     @property
@@ -400,6 +404,26 @@ def build_problem(recipe, matrix):
     return sandbox.limits(sb['resources'])[1]
 
 
+def build_runtime(pinned):
+    """Bind the sandbox to an immutable runtime, including package updates for Alpine."""
+    ref = f'{pinned["image"]}@{pinned["digest"]}'
+    if 'compatibility' not in pinned and '/library/alpine:' not in pinned['image']:
+        return ref
+    try:
+        inspect = ['docker', 'image', 'inspect', '--format', '{{.Id}}', ref]
+        result = _run(inspect, timeout=60)
+        if result.returncode:
+            if _run(['docker', 'pull', ref]).returncode:
+                raise ValueError('cannot pull base')
+            result = _run(inspect, timeout=60)
+        if result.returncode:
+            raise ValueError('cannot inspect base')
+        return kong_image.prepare(_run, result.stdout.strip(), pinned['compatibility'], 'busybox')
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, tarfile.TarError,
+            EOFError, subprocess.SubprocessError) as error:
+        raise _Stop(Blocked('source_build', 'cannot verify the sandbox image update', type(error).__name__)) from None
+
+
 def _build(project_dir, recipe, matrix):
     """Run the recipe's build commands in the sandbox (TK-SBX-008). Returns the build record without the
     commands' output, or None when the recipe has no build command."""
@@ -411,7 +435,7 @@ def _build(project_dir, recipe, matrix):
         return None
     pinned = matrix['build_images'][sb['build_image']]
     record = sandbox.run(project_dir, f'maz_build_{_project_config(project_dir)["project_id"]}',
-                         f'{pinned["image"]}@{pinned["digest"]}', sb['build_commands'],
+                         build_runtime(pinned), sb['build_commands'],
                          sandbox.limits(sb['resources'])[0])
     output = '\n'.join(f'[build command {i}] exit {c["exit_code"]}, limit {c["limit"]}\n{c["output"]}'
                        for i, c in enumerate(record['commands'], 1))
@@ -517,12 +541,13 @@ COMMAND_SECONDS = 900  # how long one stack or docker command may take before th
 RESET_SECONDS = COMMAND_SECONDS
 
 
-def _run(cmd, timeout=COMMAND_SECONDS, stdin=None):
+def _run(cmd, timeout=COMMAND_SECONDS, stdin=None, *, registry=None):
     """A command in a session of its own (#118): a Ctrl-C at the terminal reaches the toolkit, which decides
     what to do, and not the command, which would stop halfway."""
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=stdin,
-                              env=transport.child_env(), start_new_session=True)
+                              env=transport.child_env({'SUPABASE_INTERNAL_IMAGE_REGISTRY': registry} if registry else None),
+                              start_new_session=True)
     except (subprocess.TimeoutExpired, OSError, UnicodeDecodeError) as e:
         raise _CommandFailed(f'{Path(cmd[0]).name} {cmd[1] if len(cmd) > 1 else ""}: {type(e).__name__}') from e
 
@@ -586,14 +611,22 @@ def _check_migrations(project_dir, recipe):
                                             'migrations are never skipped or added silently'))
 
 
-def _start(env):
+# supabase start --help, pinned CLI 2.122.0. Do not let extra services in a
+# project's config expand the set of images E1 has verified (TK-SUP-002).
+EXCLUDED_SERVICES = ('realtime,storage-api,imgproxy,mailpit,postgres-meta,studio,'
+                     'edge-runtime,logflare,vector,supavisor')
+
+
+def _start(env, matrix):
     si = env.recipe['service_init']
     _create_network(env)
     _open_relays(env)
-    r = _run([env.cli, 'start', '--workdir', str(env.project_dir), '--network-id', env.network])
+    r = _run([env.cli, 'start', '--exclude', EXCLUDED_SERVICES, '--workdir', str(env.project_dir), '--network-id', env.network],
+             registry=env.image_registry)
     if r.returncode:
         raise _Stop(Blocked('service_init', 'the stack failed to start (migrations and seed are applied at start)',
                             _tail(r.stdout + r.stderr)))
+    _running_services(env, matrix, 'service_init')
     _read_status(env)
     _limit_stack(env)
     env.isolation = _check_isolation(env)
@@ -917,6 +950,8 @@ def _check_health(env):
 
 def _containers(env):
     r = _run(['docker', 'ps', '--format', '{{.Names}}\t{{.Image}}\t{{.Ports}}'], timeout=60)
+    if r.returncode:
+        raise _CommandFailed('docker ps could not list the stack containers')
     suffix = '_' + env.project_id
     out = {}
     for line in r.stdout.splitlines():
@@ -926,13 +961,156 @@ def _containers(env):
     return out
 
 
-def _image_digest(image):
-    r = _run(['docker', 'image', 'inspect', '--format', '{{json .RepoDigests}}', image], timeout=60)
+# Local lookup keys of the pinned CLI. They are never used to pull an image.
+CLI_CACHE = {'auth': 'supabase/gotrue:v2.197.0', 'db': 'supabase/postgres:17.11.0.006',
+             'rest': 'supabase/postgrest:v16.5', 'kong': 'supabase/kong:2.8.1'}
+
+
+def _check_service_versions(env, services, step):
+    """Match the CLI's local plan before pulling anything. 2.122.0 omits Kong and
+    names PostgREST by its upstream repository. Remote versions are irrelevant.
+    """
+    for name, key in CLI_CACHE.items():
+        pin = services[name]
+        if (pin.get('cli_cache') != key or pin['image'].split('/')[-1].split(':')[0] != key.split('/')[-1].split(':')[0]):
+            raise _Stop(Blocked(step, f'invalid CLI cache mapping for {key}'))
+    result = _run([env.cli, 'services', '--workdir', str(env.project_dir), '-o', 'json'], timeout=60)
     try:
-        digests = json.loads(r.stdout)
-    except json.JSONDecodeError:
-        return ''
-    return digests[0].split('@', 1)[1] if digests else ''
+        rows = json.loads(result.stdout)
+    except (ValueError, RecursionError):
+        rows = None
+    if (result.returncode or not isinstance(rows, list)
+            or not all(isinstance(row, dict) and isinstance(row.get('name'), str) for row in rows)):
+        raise _Stop(Blocked(step, 'cannot verify local service versions from the Supabase CLI'))
+    for service, repo in [('db', 'supabase/postgres'), ('auth', 'supabase/gotrue'), ('rest', 'postgrest/postgrest')]:
+        versions = [row.get('local') for row in rows if row['name'] == repo]
+        if versions != [services[service]['cli_cache'].rsplit(':', 1)[1]]:
+            raise _Stop(Blocked(step, f'local version of {repo} does not match the support matrix'))
+
+
+def _service_images(env, matrix, step):
+    """TK-SUP-002: populate the pinned CLI's tag cache and verify it before start or reset.
+    Never run an image to inspect it. A cached tag with a changed digest blocks the run.
+    """
+    services = matrix.get('services')
+    requested = env.recipe['service_init']['services']
+    if (not isinstance(services, dict) or not isinstance(requested, list)
+            or not all(isinstance(s, str) for s in requested)
+            or len(requested) != len(services) or set(requested) != set(services) or set(services) != {'auth', 'db', 'kong', 'rest'}):
+        raise _Stop(Blocked(step, 'E1 needs the four pinned services in the recipe and support matrix'))
+    verified = {}
+    for name, pin in sorted(services.items()):
+        image = pin.get('image') if isinstance(pin, dict) else None
+        digest = pin.get('digest') if isinstance(pin, dict) else None
+        if (not isinstance(image, str) or not re.fullmatch(r'[a-z0-9][a-z0-9./_-]+:[\w.-]+', image)
+                or not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest)):
+            raise _Stop(Blocked(step, f'invalid service image pin for {name}'))
+    _check_service_versions(env, services, step)
+    # Rootless engines without delegated controllers can accept limits without enforcing them.
+    limits = _run(['docker', 'info', '--format', sandbox.CONTROLLER_FORMAT], timeout=60)
+    if not sandbox.controllers_available(limits.returncode, limits.stdout):
+        raise _Stop(Blocked(step, 'Docker cannot confirm memory, CPU and PID limits for E1'))
+    for name, pin in sorted(services.items()):
+        image, digest = pin['image'], pin['digest']
+        inspect = ['docker', 'image', 'inspect', image]
+        result = _run(inspect, timeout=60)
+        if result.returncode:
+            if _run(['docker', 'pull', image]).returncode:
+                raise _Stop(Blocked(step, f'cannot pull service image {image}'))
+            result = _run(inspect, timeout=60)
+        try:
+            item, = json.loads(result.stdout)
+            image_id = item['Id']
+            refs = item['RepoDigests']
+        except (ValueError, TypeError, KeyError, RecursionError):
+            raise _Stop(Blocked(step, f'cannot inspect service image {image}')) from None
+        expected = image.rsplit(':', 1)[0] + '@' + digest
+        if (result.returncode or not isinstance(image_id, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', image_id)
+                or not isinstance(refs, list) or expected not in refs):
+            raise _Stop(Blocked(step, f'service image {image} does not match the pinned repository and digest'))
+        verified[name] = image_id
+    # Bind all derived runtimes to their upstream images before assigning CLI tags.
+    for name in ('auth', 'db', 'kong', 'rest'):
+        try:
+            verified[name] = kong_image.prepare(_run, verified[name], services[name]['compatibility'], name)
+        except (ValueError, KeyError, TypeError, AttributeError, OSError, tarfile.TarError,
+                EOFError, subprocess.SubprocessError) as error:
+            reason = str(error) if str(error) in (
+                'invalid image digest', 'unrecognized base or layer', 'unexpected base image',
+                'unsupported service image', 'invalid layer count', 'invalid layer', 'invalid Docker metadata',
+                'cannot save base', 'runtime digest mismatch', 'cannot load runtime', 'cannot verify runtime',
+                'distribution package checksum mismatch', 'security layer digest mismatch') else type(error).__name__
+            raise _Stop(Blocked(step, f'cannot verify {name} security update', reason)) from error
+    env.image_sources = {name: (pin['image'], pin['digest']) for name, pin in services.items()}
+    env.image_registry = _stage_images(services, verified, step)
+    return verified
+
+
+def _stage_images(services, verified, step):
+    """Give the pinned CLI only a local cache (TK-SUP-002).
+    Supabase CLI v2.122.0, apps/cli-go/internal/utils/docker.go: GetRegistryImageUrls
+    uses only the override and DockerResolveImageIfNotCached inspects it before any pull.
+    The reserved .invalid domain (RFC 2606) has no public registry to fall back to.
+    Cache tags, like the source images, persist across runs on the dedicated host.
+    """
+    key = json.dumps(verified, sort_keys=True).encode()
+    registry = 'maz-e1-' + hashlib.sha256(key).hexdigest()[:32] + '.invalid'
+    for name, image_id in verified.items():
+        alias = registry + '/' + services[name]['cli_cache']
+        listed = _run(['docker', 'image', 'ls', '--quiet', '--no-trunc', alias], timeout=60)
+        if listed.returncode:
+            raise _Stop(Blocked(step, f'cannot check local cache for {name}'))
+        if not listed.stdout.strip():
+            if _run(['docker', 'image', 'tag', image_id, alias], timeout=60).returncode:
+                raise _Stop(Blocked(step, f'cannot cache verified image for {name}'))
+        actual = _run(['docker', 'image', 'inspect', '--format', '{{.Id}}', alias], timeout=60)
+        if actual.returncode or actual.stdout.strip() != image_id:
+            raise _Stop(Blocked(step, f'local cache differs from verified image for {name}'))
+    return registry
+
+
+# TK-SBX-003. Only emit fixed markers. Container environment values can carry database credentials.
+_REST_RUNTIME_CHECK = (
+    '{{range .Config.Env}}{{if eq . "' + kong_image.REST_LOCALE + '"}}L'
+    '{{else if eq . "' + kong_image.REST_HEAP + '"}}H'
+    '{{else}}{{$key := index (split . "=") 0}}'
+    '{{if or (eq $key "LC_ALL") (eq $key "LOCPATH") (eq $key "GCONV_PATH") (eq $key "GHCRTS")}}X{{end}}'
+    '{{end}}{{end}}'
+    '{{if ne .Path "/bin/postgrest"}}X{{end}}'
+    # GHC accepts command line RTS options even when GHCRTS is fixed.
+    '{{range .Args}}{{if eq . "+RTS"}}X{{end}}{{end}}'
+)
+
+
+def _running_services(env, matrix, step):
+    """Check the immutable ID of each container, not what its tag currently resolves to."""
+    running = _containers(env)
+    if set(running) != set(env.image_ids) or not running:
+        raise _Stop(Blocked(step, 'running service set differs from verified images'))
+    services = {}
+    for name, item in running.items():
+        container = f'supabase_{name}_{env.project_id}'
+        actual = _run(['docker', 'container', 'inspect', '--format', '{{.Image}}', container], timeout=60)
+        pin = matrix['services'][name]
+        if (actual.returncode or actual.stdout.strip() != env.image_ids[name]
+                or item['image'] != env.image_registry + '/' + CLI_CACHE[name]
+                or pin.get('cli_cache') != CLI_CACHE[name]
+                or env.image_sources.get(name) != (pin.get('image'), pin.get('digest'))):
+            raise _Stop(Blocked(step, f'{name} is not running the verified service image'))
+        if name == 'rest':
+            runtime = _run(['docker', 'container', 'inspect', '--format', _REST_RUNTIME_CHECK, container], timeout=60)
+            if runtime.returncode or runtime.stdout.strip() not in ('LH', 'HL'):
+                raise _Stop(Blocked(step, 'cannot verify PostgREST locale and heap limit'))
+        if name in ('auth', 'db', 'kong', 'rest'):
+            if actual.stdout.strip() != pin['compatibility']['runtime_id']:
+                raise _Stop(Blocked(step, f'{name} runtime differs from the support matrix'))
+            services[name] = {**item, 'image_digest': actual.stdout.strip(), 'origin': pin['image'],
+                              'origin_digest': pin['digest'], 'update_digest': pin['compatibility']['update']}
+            if 'layer' in pin['compatibility']:
+                services[name]['layer_digest'] = pin['compatibility']['layer']
+        else:
+            services[name] = {**item, 'image': pin['image'], 'image_digest': pin['digest']}
+    return services
 
 
 def _without_registry(image):
@@ -945,17 +1123,15 @@ def _without_registry(image):
 def service_in_matrix(pinned, image, digest):
     """Whether a running service image is the one the support matrix pins (TK-SCP-001, 〈定義：建置配方最低內容〉
     服務初始化與版本核對): the same repository, tag and content digest. The registry host is not compared: the
-    CLI pulls from a mirror registry when its first one fails, and a digest names the same content wherever it
-    was pulled from. Without a digest on both sides nothing is known to be the same."""
+    local cache uses its own registry name. The caller verifies the source digest, local registry and
+    running image ID separately. Without a digest on both sides nothing is known to be the same."""
     pinned = pinned or {}
     return bool(digest) and digest == pinned.get('digest') and isinstance(pinned.get('image'), str) and (
         _without_registry(pinned['image']) == _without_registry(image))
 
 
 def _profile(env, tools, matrix, health):
-    services = {}
-    for svc, c in _containers(env).items():
-        services[svc] = {'image': c['image'], 'image_digest': _image_digest(c['image']), 'ports': c['ports']}
+    services = _running_services(env, matrix, 'health')
     cli_entry = matrix['tools']['supabase-cli']
     version = _run([tools['supabase-cli'], '--version'], timeout=60).stdout.strip()
     engine = _run(['docker', 'version', '--format', '{{.Server.Version}}'], timeout=60).stdout.strip()
@@ -978,11 +1154,6 @@ def _profile(env, tools, matrix, health):
     engine_entry = matrix['tools'].get('docker-engine', {})
     if engine != engine_entry.get('version'):
         unsupported.append(f'docker-engine {engine} (matrix {engine_entry.get("version")})')
-    for svc, s in services.items():
-        pinned = matrix.get('services', {}).get(svc) or {}
-        if not service_in_matrix(pinned, s['image'], s['image_digest']):
-            unsupported.append(f'service {svc} {s["image"]}@{s["image_digest"]} '
-                               f'(matrix {pinned.get("image")}@{pinned.get("digest")})')
     return {
         'profile_version': '1',
         'mode': MODE,
@@ -1012,6 +1183,11 @@ def _profile(env, tools, matrix, health):
         # 〈定義：必要輸入〉 部署資訊: what the E1 stack does not give the application, as the recipe declares it
         'known_differences': [f'service disabled in this stack: {d}' for d in disabled] + deployment_differences(env.recipe) + [
             UNVERIFIED_AUTHENTICATION,
+            *[f"{name} security layer {item['update_digest']} applied to {item['origin']}@{item['origin_digest']}"
+              for name, item in services.items() if 'update_digest' in item],
+            *([f"Kong runtime derived from {services['kong']['origin']}@{services['kong']['origin_digest']} "
+               f"with compatibility layer {services['kong']['layer_digest']}; the CLI tag is a lookup key"]
+              if 'origin' in services.get('kong', {}) else []),
             'E1 local stack: no cloud network, real third-party identity or hosted-only limits; '
             'results here do not imply E2 or production (TK-ENV-007)',
         ],
@@ -1036,9 +1212,12 @@ def prepare(project_dir, matrix=None):
 
         measure['initialization']['attempts'] += 1
         _check_migrations(project_dir, recipe)
-        env = Environment(project_dir, _project_id(project_dir), recipe, tools['supabase-cli'],
-                          measure=measure, build=build, holds_host=True)
-        _step('service_init', _start, env)
+        pending = Environment(project_dir, _project_id(project_dir), recipe, tools['supabase-cli'],
+                              measure=measure, build=build, holds_host=True)
+        # A rejected image must not trigger 'supabase stop' against an existing project.
+        pending.image_ids = _step('service_init', _service_images, pending, matrix, 'service_init')
+        env = pending
+        _step('service_init', _start, env, matrix)
         measure['initialization']['successes'] += 1
         _measured(measure['test_data'], _step, 'test_data', _check_test_data, env)
         _step('auth', _create_observer, env)
@@ -1086,11 +1265,16 @@ def reset(env, matrix=None):
         raise
 
 
+# TK-SBX-009: only the E1 state identified by the reset recipe is restored.
 def _reset(env, matrix):
-    r = _run([env.cli, 'db', 'reset', '--workdir', str(env.project_dir), '--network-id', env.network])
+    env.image_ids = _service_images(env, matrix, 'snapshot_reset')
+    _running_services(env, matrix, 'snapshot_reset')
+    r = _run([env.cli, 'db', 'reset', '--workdir', str(env.project_dir), '--network-id', env.network],
+             registry=env.image_registry)
     if r.returncode:
         raise _Stop(Blocked('snapshot_reset', 'reset failed; environment isolated, later cases stop',
                             _tail(r.stdout + r.stderr)))
+    _running_services(env, matrix, 'snapshot_reset')
     expected = sorted(env.recipe['test_data']['markers'])
     found = _seeded_markers(env)
     if found != expected:

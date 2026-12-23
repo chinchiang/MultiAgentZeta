@@ -576,11 +576,17 @@
                                                                "properties": {"file": {"$ref": "#/$defs/text"}, "reason": {"$ref": "#/$defs/text"}}}},
                   "findings": {"type": "array", "items": {
                     "type": "object", "additionalProperties": false,
-                    "required": ["type", "file", "kind", "line", "fingerprint", "rule_version", "validity", "frontend"],
+                    "required": ["type", "file", "kind", "line", "fingerprint", "rule_version", "validity", "frontend", "exposure"],
+                    "if": {"properties": {"frontend": {"const": true}}},
+                    "then": {"properties": {"kind": {"const": "build_artifact"}, "exposure": {"const": "potentially_exposed"}}},
+                    "else": {"if": {"properties": {"kind": {"const": "build_artifact"}}},
+                             "then": {"properties": {"exposure": {"const": "unverified"}}},
+                             "else": {"properties": {"exposure": {"const": "detected"}}}},
                     "properties": {"type": {"type": "string", "pattern": "^[a-z_]+$"}, "file": {"$ref": "#/$defs/text"},
                                    "kind": {"enum": ["source", "config", "build_artifact"]}, "line": {"type": "integer", "minimum": 1},
                                    "fingerprint": {"type": "string", "pattern": "^[0-9a-f]{16}$"}, "rule_version": {"$ref": "#/$defs/text"},
-                                   "validity": {"const": "assumed_valid"}, "frontend": {"type": "boolean"}}}}
+                                   "validity": {"const": "assumed_valid"}, "frontend": {"type": "boolean"},
+                                   "exposure": {"enum": ["detected", "potentially_exposed", "unverified"]}}}}
                 },
                 "if": {"properties": {"scanned": {"const": true}}},
                 "then": {"required": ["rule_version", "ignored", "files", "not_scanned", "findings"], "properties": {"problem": {"type": "null"}}},
