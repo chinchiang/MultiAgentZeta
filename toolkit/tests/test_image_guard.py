@@ -44,6 +44,18 @@ class ImageGuard(unittest.TestCase):
                                            json.dumps({'Image': cli, 'Cmd': cmd}).encode(), images)
         self.assertEqual(request['Healthcheck'], {'Test': ['CMD', 'kong', 'health'], 'Interval': 5_000_000_000})
 
+    def test_derived_kong_uses_only_the_verified_launcher_for_template_changes(self):
+        tag = 'maz-e1-abc.invalid/supabase/kong:2.8.1'
+        images = {tag: 'sha256:' + '1' * 64}
+        payload = json.dumps({'Image': tag, 'Cmd': self.KONG_CMD, 'Env': ['KONG_REQUEST_DEBUG=on']}).encode()
+        created = json.loads(image_guard.pinned_request('POST', '/containers/create', payload, images))
+        self.assertEqual(created['Cmd'], self.KONG_CMD)
+        self.assertEqual(created['Env'], ['KONG_REQUEST_DEBUG=off'])
+        self.assertEqual(created['Image'], images[tag])
+        reload_cmd = json.dumps({'Cmd': ['kong', 'reload', '--nginx-conf', image_guard.CLI_TEMPLATE]}).encode()
+        self.assertEqual(image_guard.pinned_request('POST', '/containers/supabase_kong_sample/exec',
+                                                    reload_cmd, images), reload_cmd)
+
     def test_reset_reloads_the_same_template_without_changing_other_exec_requests(self):
         endpoint = '/v1.50/containers/supabase_kong_maz-patched/exec'
         body = json.dumps({'Cmd': ['kong', 'reload', '--nginx-conf', image_guard.CLI_TEMPLATE]}).encode()
@@ -68,7 +80,8 @@ class ImageGuard(unittest.TestCase):
             verified = e1._verified_images(matrix)
         self.assertEqual([c.args[0] for c in run.call_args_list[1::3]],
                          [['docker', 'pull', ref] for ref in expected.values()])
-        for service, tag in e1._CLI_TAGS.items():
+        for service in e1.CLI_CACHE:
+            tag = service
             request = image_guard.pinned_request('POST', '/containers/create',
                                                   json.dumps({'Image': tag, 'Cmd': self.KONG_CMD}).encode(), verified)
             self.assertEqual(json.loads(request)['Image'], matrix['services'][service]['digest'])
@@ -115,7 +128,7 @@ class ImageGuard(unittest.TestCase):
             e1._verified_images({})
 
     def test_only_the_project_service_with_its_own_image_can_start_by_id(self):
-        ids = {tag: 'image-' + service for service, tag in e1._CLI_TAGS.items()}
+        ids = {service: 'image-' + service for service in e1.CLI_CACHE}
         env = e1.Environment(None, 'owned', {}, 'cli', image_ids=ids)
         for output, expected in [('/supabase_auth_owned image-auth', True), ('/supabase_auth_other image-auth', False),
                                  ('/supabase_auth_owned image-db', False), ('image-auth', False)]:
@@ -123,7 +136,7 @@ class ImageGuard(unittest.TestCase):
                 self.assertEqual(e1._verified_start(env, 'container-id'), expected)
 
     def test_pin_requires_a_reviewed_tag_digest_pair(self):
-        for field, value in [('image', 'public.ecr.aws/supabase/postgres:other'), ('digest', 'sha256:' + 'a'*64)]:
+        for field, value in [('image', 'ghcr.io/supabase/postgres:other'), ('digest', 'sha256:' + 'a'*64)]:
             matrix = e1.load_matrix()
             matrix['services']['db'][field] = value
             with patch.object(e1, '_run') as run, self.assertRaisesRegex(e1._CommandFailed, 'unverified image tag'):
@@ -142,7 +155,7 @@ class ImageGuard(unittest.TestCase):
 
     def test_unnamed_auth_migration_is_scoped_to_the_exact_job_project_and_network(self):
         job = 'a' * 64
-        env = e1.Environment(None, 'owned', {}, 'cli', image_ids={e1._CLI_TAGS['auth']: 'auth-image'})
+        env = e1.Environment(None, 'owned', {}, 'cli', image_ids={'auth': 'auth-image'})
         fields = ['/generated', 'auth-image', job, 'owned', env.network]
         for index, replacement in enumerate(['/supabase_db_owned', 'db-image', 'b'*64, 'other', 'other_net', None]):
             actual = fields.copy()

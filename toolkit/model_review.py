@@ -323,6 +323,7 @@ def gate(candidate, task, files, inventory, requirements, checklist):
     known_items = {i['id'] for i in checklist['items']}
     if candidate['checklist_item'] != OUTSIDE and candidate['checklist_item'] not in known_items:
         return 'rejected', f'checklist item {candidate["checklist_item"]!r} is not in the checklist'
+    # TK-MOD-005: resolve against the files of this run, then validate the inventory and requirement.
     problem = _location_problem(candidate['location'], files)
     if problem:
         return 'rejected', problem

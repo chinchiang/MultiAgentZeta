@@ -30,7 +30,7 @@ git rev-parse HEAD > "$out/base-commit"
 # Syft recognizes requirements.txt. Keep all conditional dependencies in the inventory.
 sed -nE 's/^([a-zA-Z0-9_.-]+==[0-9.]+).*/\1/p' toolkit/requirements.lock > "$work/source/requirements.txt"
 root=$PWD
-.venv/bin/python -I toolkit/tools/supply_chain.py inventory "$out" > "$work/images"
+.venv/bin/python -I toolkit/tools/supply_chain_evidence.py inventory "$out" > "$work/images"
 export SYFT_CHECK_FOR_APP_UPDATE=false
 export TRIVY_CACHE_DIR="${TRIVY_CACHE_DIR:-$HOME/.cache/trivy}"
 cd "$work"
@@ -39,16 +39,28 @@ blocked=0
     code=$?
     [[ $code == 10 ]] || exit "$code"
 }
-"$root/.venv/bin/python" -I "$root/toolkit/tools/supply_chain.py" secrets "$out" source || blocked=1
+"$root/.venv/bin/python" -I "$root/toolkit/tools/supply_chain_evidence.py" secrets "$out" source || blocked=1
 ./syft scan dir:source -q -o "cyclonedx-json=$out/source.cdx.json"
 ./trivy sbom --quiet --disable-telemetry --format json --output "$out/source-advisories.json" "$out/source.cdx.json" || blocked=1
 cp "$TRIVY_CACHE_DIR/db/metadata.json" "$out/trivy-db.json"
 if [[ ${2:-} == --images ]]; then
-    while read -r name image; do
-        ./syft scan "registry:$image" -q -o "cyclonedx-json=$out/$name.cdx.json" || { blocked=1; continue; }
+    # The direct audit produces a Syft SBOM from each verified runtime even if findings block release.
+    # Use one local Docker engine for every rebuild and archive.
+    [[ -z ${DOCKER_CONTEXT:-} && ${DOCKER_HOST:-unix:///var/run/docker.sock} == unix:///var/run/docker.sock ]] || exit 2
+    export DOCKER_HOST=unix:///var/run/docker.sock
+    MAZ_VERIFIED_SYFT="$work/syft" "$root/.venv/bin/python" -I "$root/toolkit/tools/supply_chain.py" \
+        --out "$out/audit" --cache "$work/maz-cache" || blocked=1
+    while read -r name; do
+        [[ -s "$out/$name.cdx.json" ]] || { blocked=1; continue; }
         ./trivy sbom --quiet --disable-telemetry --format json --output "$out/$name-advisories.json" "$out/$name.cdx.json" || blocked=1
     done < images
 fi
-"$root/.venv/bin/python" -I "$root/toolkit/tools/supply_chain.py" check "$out" "${2:-}" || blocked=1
-(cd "$out" && sha256sum base-commit source.sha256 tools.sha256 *.json) > "$out/evidence.sha256"
+"$root/.venv/bin/python" -I "$root/toolkit/tools/supply_chain_evidence.py" check "$out" "${2:-}" || blocked=1
+(
+    cd "$out"
+    sha256sum base-commit source.sha256 tools.sha256 *.json
+    if [[ ${2:-} == --images ]]; then
+        sha256sum audit/bom.cdx.json audit/audit.json audit/provenance.json
+    fi
+) > "$out/evidence.sha256"
 exit "$blocked"

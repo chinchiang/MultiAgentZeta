@@ -1,10 +1,10 @@
 name: supply-chain
 on:
-  pull_request:
   push:
     branches: [main]
+  pull_request:
   schedule:
-    - cron: '30 19 * * *'
+    - cron: '17 20 * * *'
   workflow_dispatch:
   workflow_call:
 
@@ -12,26 +12,103 @@ permissions:
   contents: read
 
 jobs:
-  inventory:
+  audit:
+    # Policy limit includes locked rebuilds, direct and SBOM advisory scans.
+    timeout-minutes: 125
     runs-on: ubuntu-26.04
-    # Policy cap for five registry images, three verified downloads and the Trivy database.
-    timeout-minutes: 45
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: '3.14'
-      - run: bash toolkit/tools/install.sh
-      - name: Generate SBOMs, scan for secrets and check advisories
-        run: bash toolkit/tools/supply-chain.sh "$RUNNER_TEMP/evidence" --images
-      - name: Record evidence hashes
-        if: always()
+          python-version: '3.12'
+      - name: Install locked dependencies
+        run: |
+          bash toolkit/tools/install.sh
+      - name: Use config digest image IDs
+        run: |
+          # Docker 29 fresh installs may expose the index digest as Id. The
+          # Kong archive pins the config digest. Only configure this disposable runner.
+          config=/etc/docker/daemon.json
+          sudo mkdir -p /etc/docker
+          if ! sudo test -f "$config"; then echo '{}' | sudo tee "$config" >/dev/null; fi
+          sudo jq '.features["containerd-snapshotter"] = false | .["storage-driver"] = "overlay2"' "$config" > "$RUNNER_TEMP/daemon.json"
+          sudo dockerd --validate --config-file "$RUNNER_TEMP/daemon.json"
+          sudo install -m 600 "$RUNNER_TEMP/daemon.json" "$config"
+          sudo systemctl restart docker
+          test "$(docker info --format '{{.Driver}}')" = overlay2
+
+      - name: Rebuild and verify service binaries
+        run: .venv/bin/python -I toolkit/tools/rebuild_services.py
+
+      - name: Build and check dependencies and pinned images
+        id: build
+        run: |
+          bash toolkit/tools/supply-chain.sh "$RUNNER_TEMP/evidence" --images
+          echo "digest=sha256:$(sha256sum "$RUNNER_TEMP/evidence/audit/maz-secrets" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Verify evidence and report blocking components
+        if: ${{ !cancelled() }}
         run: |
           cd "$RUNNER_TEMP/evidence"
-          if test -f advisory-summary.json; then
-            jq -c . advisory-summary.json
-          fi
+          jq -c . advisory-summary.json
           sha256sum --check evidence.sha256
           cat evidence.sha256 >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain evidence even for blocked runs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: supply-chain-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/evidence/*.json
+            ${{ runner.temp }}/evidence/*.sha256
+            ${{ runner.temp }}/evidence/base-commit
+            ${{ runner.temp }}/evidence/audit/*.json
+            !${{ runner.temp }}/evidence/secrets.json
+          if-no-files-found: error
+      - name: Retain verified build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: maz-secrets-linux-amd64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence/audit/maz-secrets
+          if-no-files-found: error
+
+  provenance:
+    timeout-minutes: 10
+    needs: audit
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # Only the digest crosses the boundary. No checkout, build or repository scripts here.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: maz-secrets
+          subject-digest: ${{ needs.audit.outputs.digest }}
+          create-storage-record: false
+
+  verify-attestation:
+    needs: [audit, provenance]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      attestations: read
+    steps:
+      - name: Verify the exact binary, signing workflow and source revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ needs.audit.outputs.digest }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "maz-secrets-linux-amd64-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          test "sha256:$(sha256sum maz-secrets | cut -d' ' -f1)" = "$EXPECTED"
+          gh attestation verify maz-secrets --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/supply-chain.yml" \
+            --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners

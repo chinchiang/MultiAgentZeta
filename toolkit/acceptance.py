@@ -45,6 +45,12 @@ def _texts(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def _independent(source):
+    reviewer, author = source.get('reviewed_by'), source.get('labelled_by')
+    return (_texts(reviewer) and _texts(author)
+            and reviewer.strip().casefold() != author.strip().casefold())
+
+
 def ground_truth_problems(doc):
     """Why a ground truth cannot be used, as text; an empty list when it can. TK-VAL-013: its source names how
     and by whom the cases were labelled and holds no model output."""
@@ -63,8 +69,7 @@ def ground_truth_problems(doc):
             problems.append('source.reviewed_by and source.reviewed_at are given together or not at all')
         if source.get('reviewed_by') is not None and (not _texts(source.get('reviewed_by')) or not _texts(source.get('reviewed_at'))):
             problems.append('source.reviewed_by and source.reviewed_at must be non-empty texts')
-        if (_texts(source.get('reviewed_by')) and _texts(source.get('labelled_by'))
-                and source['reviewed_by'].strip().casefold() == source['labelled_by'].strip().casefold()):
+        if _texts(source.get('reviewed_by')) and not _independent(source):
             problems.append('source.reviewed_by must be someone other than source.labelled_by')
     problems += _protection_problems(doc)
     runs = doc.get('runs')
@@ -477,10 +482,54 @@ def _read_json(path):
         raise ValueError(f'{path} cannot be read: {transport.unreadable_reason(e)}') from e
 
 
+RELEASE_GROUPS = {f'AG-{i:02}' for i in range(1, 24)}
+
+
+def include_controls(record, controls):
+    # Only the repository's acceptance runner supplies results, never untrusted CLI input.
+    original = {g['group'] for g in record['groups']}
+    if set(controls['groups']) != RELEASE_GROUPS - original:
+        raise ValueError('missing or duplicate supplemental group')
+    for name, group in controls['groups'].items():
+        selected, passed = group['selected'], group['passed']
+        ok = (bool(selected) and len(selected) == len(set(selected)) and sorted(passed) == sorted(selected)
+              and not any(group[k] for k in ('skipped', 'errors', 'failures')) and group['result'] == 'passed')
+        record['groups'].append({'group': name, 'cases': len(selected), 'met': len(passed),
+                                 'result': 'passed' if ok else 'not_passed', 'control_cases': group})
+        if not ok:
+            record['result'] = 'not_passed'
+            if record['overall_status'] != 'blocked':
+                record['overall_status'] = 'not_passed'
+    record['groups'].sort(key=lambda g: g['group'])
+    record['controls_commit'] = controls['commit']
+    record['not_evaluated'] = [n for n in record['not_evaluated'] if n['scope'] != 'other_groups']
+    record['not_evaluated'].append({
+        'scope': 'other_groups', 'requirement': '〈定義：驗收群組〉',
+        'reason': '已執行所列案例。仍缺完整逐條驗收、E2 擁有權正向驗證、線上模型供應商驗證、'
+                  '完整基準線情境及事前登錄的信賴區間評估。'})
+    if record['overall_status'] == 'passed':
+        record['overall_status'] = 'partial'
+
+
+def release_ready(record):
+    """A finite regression set alone cannot certify the release (〈定義：v0.1 驗收〉)."""
+    source = record['ground_truth']
+    return (record['result'] == record['overall_status'] == 'passed'
+            and not record['open_items'] and not record['not_evaluated']
+            and _texts(source['reviewed_by']) and _texts(source['reviewed_at'])
+            and _independent(source)
+            and len(record['groups']) == len(RELEASE_GROUPS)
+            and {g.get('group') for g in record['groups']} == RELEASE_GROUPS
+            and all(g.get('result') == 'passed' and g.get('cases', 0) > 0 and g['cases'] == g.get('met')
+                    for g in record['groups']))
+
+
 def release_blockers(record):
     """TK-VAL-004. A finite regression set cannot certify the full scope of v0.1."""
     from toolkit.tools import rtm
     reasons = list(record['open_items'])
+    if not release_ready(record):
+        reasons.append('incomplete_release_controls')
     reasons.extend(n['scope'] for n in record['not_evaluated'])
     if record['overall_status'] != 'passed':
         reasons.append(record['overall_status'])
@@ -499,7 +548,7 @@ def release_blockers(record):
     return reasons
 
 
-def main(argv, out, err):
+def main(argv, out, err, *, supplemental=None):
     """Evaluate sealed reports against a ground truth and write acceptance.json and acceptance.md. Nothing is
     run here: the reports come from scan runs (toolkit/tools/scan_run.py). Returns 0 when the selected mode
     passed, 1 when it did not, 2 when an input was refused and nothing was written."""
@@ -542,6 +591,8 @@ def main(argv, out, err):
     try:
         found, changes, kinds = repository_components()
         record = evaluate(ground_truth, reports, found, changes, kinds=kinds)
+        if supplemental is not None:
+            include_controls(record, supplemental)
         if args.env_log and args.mode != 'release':
             raise ValueError('--env-log requires release mode')
         if args.mode == 'release':
@@ -557,6 +608,8 @@ def main(argv, out, err):
     record['mode'] = args.mode
     record['decision'] = 'passed' if record['result'] == 'passed' and not blockers else 'not_passed'
     record['blockers'] = blockers
+    record['gate'] = {'mode': args.mode, 'result': record['decision']}
+    print(f'gate: {args.mode} {record["decision"]} (overall: {record["overall_status"]})', file=out)
     with open(directory / ACCEPTANCE_JSON, 'x', encoding='utf-8', newline='\n') as f:
         f.write(json.dumps(record, ensure_ascii=False, indent=2) + '\n')
     with open(directory / ACCEPTANCE_MARKDOWN, 'x', encoding='utf-8', newline='\n') as f:

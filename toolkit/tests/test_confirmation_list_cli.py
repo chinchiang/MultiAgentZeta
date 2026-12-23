@@ -164,7 +164,7 @@ class PyprojectPackagingTests(unittest.TestCase):
         data = tomllib.loads((REPO / 'pyproject.toml').read_text(encoding='utf-8'))
         self.assertEqual(data['project']['version'], toolkit.__version__)
         scripts = data['project']['scripts']
-        self.assertEqual(set(scripts), {'maz-scan', 'maz-init', 'maz-confirmation', 'maz-acceptance', 'maz-review'})
+        self.assertEqual(set(scripts), {'maz-secrets-scan', 'maz-scan', 'maz-init', 'maz-confirmation', 'maz-acceptance', 'maz-review'})
         for name, target in scripts.items():
             with self.subTest(script=name):
                 mod_name, _, attr = target.partition(':')

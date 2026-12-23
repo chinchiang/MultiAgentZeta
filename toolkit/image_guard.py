@@ -26,7 +26,7 @@ class AbsentService(Exception):
     """The CLI asks to restart optional services even when they were never created."""
 
 
-def _configure_kong(request):
+def _configure_kong(request, *, derived=False):
     """Adapt only CLI 2.122.0's nginx template. Keep the image user and TLS paths."""
     cmd = request.get('Cmd')
     events = 'events {\n    multi_accept on;'
@@ -35,8 +35,10 @@ def _configure_kong(request):
         raise ValueError('unexpected Kong entrypoint or nginx template')
     # The Ubuntu image's non-root user owns its prefix, not /home/kong.
     # Kong 3 exhausts nginx's default 512 connections during worker initialization.
-    cmd[1] = cmd[1].replace(CLI_TEMPLATE, KONG_TEMPLATE).replace(
-        events, "include 'nginx-inject.conf';\n" + events + '\n    worker_connections 1024;')
+    # The verified compatibility layer already installs a writable home and patches the template.
+    if not derived:
+        cmd[1] = cmd[1].replace(CLI_TEMPLATE, KONG_TEMPLATE).replace(
+            events, "include 'nginx-inject.conf';\n" + events + '\n    worker_connections 1024;')
     # Kong 3's generated include configures LMDB for DB-less routing. Disable
     # the default request debugger, which otherwise logs its token at startup.
     env = request.setdefault('Env', [])
@@ -58,13 +60,14 @@ def digest_reference(image, digest):
 def pinned_request(method, path, body, images, verify_start=None):
     """TK-SUP-002. Replace a mutable tag with the local image ID verified before startup."""
     endpoint = re.sub(r'^/v[0-9.]+/', '/', unquote(urlsplit(path).path)).rstrip('/')
+    derived = any(tag.endswith('.invalid/supabase/kong:2.8.1') for tag in images)
     if method == 'POST':
         if endpoint.startswith('/images/') or endpoint in ('/build', '/commit'):
             raise ValueError('image pulls and mutations are disabled during service initialization')
         start = re.fullmatch(r'/containers/([a-zA-Z0-9_.-]+)/(?:start|restart|unpause)', endpoint)
         if start and (not verify_start or not verify_start(start[1])):
             raise ValueError('container start requested for an unverified image')
-        if re.fullmatch(r'/containers/supabase_kong_[a-zA-Z0-9_-]+/exec', endpoint):
+        if not derived and re.fullmatch(r'/containers/supabase_kong_[a-zA-Z0-9_-]+/exec', endpoint):
             # db reset calls reloadKong to refresh upstream addresses.
             request = transport.loads_bounded(body.decode())
             if isinstance(request, dict) and request.get('Cmd') == ['kong', 'reload', '--nginx-conf', CLI_TEMPLATE]:
@@ -75,8 +78,8 @@ def pinned_request(method, path, body, images, verify_start=None):
             image = request.get('Image') if isinstance(request, dict) else None
             if not isinstance(image, str) or image not in images:
                 raise ValueError('container image outside the support matrix')
-            if image == KONG_CLI_TAG:
-                _configure_kong(request)
+            if image == KONG_CLI_TAG or image.endswith('.invalid/supabase/kong:2.8.1'):
+                _configure_kong(request, derived=derived)
             request['Image'] = images[image]
             return json.dumps(request).encode()
     return body

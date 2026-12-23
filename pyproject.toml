@@ -18,6 +18,7 @@ dependencies = [
 ]
 
 [project.scripts]
+maz-secrets-scan = "toolkit.tools.scan_secrets:cli_main"
 maz-scan = "toolkit.scan_cli:cli_main"
 maz-init = "toolkit.tools.init_manifest:cli_main"
 maz-confirmation = "toolkit.tools.confirmation_list:cli_main"
@@ -32,9 +33,11 @@ exclude = ["toolkit.tests*"]
 toolkit = [
     "*.json",
     "requirements.lock",
+    "bedrock.lock",
     "schemas/*.json",
     "policy-templates/*.json",
     "review-bundle/*",
     "tools/*.sh",
     "tools/synthetic-fixtures.sha256",
+    "rebuild/*",
 ]

@@ -64,11 +64,40 @@ class EnvTestsTriggerOnRustChanges(unittest.TestCase):
         self.assertIn('supply-chain.sh "$RUNNER_TEMP/evidence" --images', supply)
         for name in ('docs-check.yml', 'env-tests.yml', 'supply-chain.yml'):
             self.assertIn('persist-credentials: false', (WORKFLOWS / name).read_text())
+        self.assertIn('  audit:', supply)
+        self.assertNotIn('continue-on-error:', supply)
+        self.assertIn('env_tests.py --ci-groups', env)
+
+    def test_rtm_check_fails_on_missing_or_stale_markdown(self):
+        import io
+        import tempfile
+        from contextlib import redirect_stderr
+        from unittest.mock import patch
+        from toolkit.tools import rtm
+        with tempfile.TemporaryDirectory() as d, patch.object(rtm, 'REPO', Path(d)), redirect_stderr(io.StringIO()):
+            target = Path(d) / 'docs/toolkit/v0.1-rtm.md'
+            target.parent.mkdir(parents=True)
+            with patch.object(rtm, 'collect', return_value=[]):
+                self.assertEqual(rtm.main(['--check']), 1)
+                target.write_text('stale')
+                self.assertEqual(rtm.main(['--check']), 1)
+                self.assertEqual(target.read_text(), 'stale')
+                self.assertEqual(rtm.main(['--out', str(target)]), 0)
+                self.assertEqual(rtm.main(['--check']), 0)
 
     def test_rtm_tool_covers_all_v01_must_do_requirements(self):
         from toolkit.tools import rtm
         rows = rtm.collect()
         self.assertEqual(len(rows), 141)
+        import json
+        overrides = json.loads((rtm.REPO / 'docs/toolkit/tools/groups.json').read_text())['overrides']
+        assigned = {r['id']: r['group'] for r in rows}
+        for group, requirements in overrides.items():
+            for req in assigned.keys() & set(requirements):
+                self.assertEqual(assigned[req], group, req)
+        implementations = {row['id']: row['impl'] for row in rows}
+        self.assertIn('toolkit/tools/scan_secrets.py', implementations['TK-SEC-010'])
+        self.assertIn('toolkit/tools/fetch-supabase-cli.sh', implementations['TK-SUP-002'])
         self.assertEqual(sum('v0.1a' in r['v01'] for r in rows), 81)
         self.assertEqual(sum('v0.1b' in r['v01'] for r in rows), 60)
         self.assertTrue(all(r['group'].startswith('AG-') for r in rows))

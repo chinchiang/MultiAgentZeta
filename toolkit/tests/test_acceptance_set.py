@@ -169,7 +169,11 @@ class TheCommand(unittest.TestCase):
                        'test_no_undeterminable_case_gets_a_verdict (toolkit.tests.test_acceptance.AcceptanceEnv.'
                        'test_no_undeterminable_case_gets_a_verdict) ... ok\nRan 1 test in 1s\n'
                        '# end exit=0 wall=1.0 ended=2026-12-23T00:00:01Z\n')
-        code, _, _ = self.main('run', '--mode', 'release', '--out', str(target), '--env-log', str(log))
+        from unittest.mock import patch
+        # Exercise the log parser and release decision without recursively running the E1 suites.
+        with patch('toolkit.tests.release_groups.collect', return_value=None) as controls:
+            code, _, _ = self.main('run', '--mode', 'release', '--out', str(target), '--env-log', str(log))
+        controls.assert_called_once_with()
         self.assertEqual(code, 1)
         record = json.loads((target / 'acceptance/acceptance.json').read_text())
         self.assertEqual(record['mode'], 'release')

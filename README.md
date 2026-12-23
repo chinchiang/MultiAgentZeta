@@ -21,7 +21,11 @@
 - **網路與預算**　E1 使用內部網路，宿主機透過回送入口存取。模型適配器在控制區另核對允許的供應商與主機。允許模型端點不會開放 E1 對外連線。執行受請求數、時間及模型費用限制。
 - **中止與續跑**　中止時停止派送、登出並清理環境。使用 `--resume` 時核對輸入，沿用已有明確結果的案例，剩餘案例在新環境執行。報告列出未驗證項目、證據缺口與清理結果。
 - **人工覆核**　覆核紀錄採用平台帳號。放寬預設的項目若尚無第二人決定，仍以單人核准生效並列入定期覆核。第二人退回後不再套用。
-- **供應鏈**　[支援矩陣](toolkit/support-matrix.json)記錄預期版本、來源、摘要及變更紀錄。E1 啟動後核對服務映像，差異記入 `EnvironmentProfile.unsupported`。AG-17 檢查固定內容與變更紀錄，無法據此判定映像沒有已知弱點或產物已有簽章。現有 CI 分別執行[文件與快速測試](.github/workflows/docs-check.yml)及[環境測試](.github/workflows/env-tests.yml)，純文件 PR 不會觸發後者。
+- **供應鏈**　[支援矩陣](toolkit/support-matrix.json)記錄預期版本、來源、摘要及變更紀錄。E1 啟動前核對來源與摘要，啟動後核對容器映像 ID。AG-17 檢查固定內容與變更紀錄，無法據此判定映像沒有已知弱點或產物已有簽章。[供應鏈稽核](.github/workflows/supply-chain.yml)以同一份執行映像封存檔核對兩套掃描結果。既有 CI 分別執行[文件與快速測試](.github/workflows/docs-check.yml)及[環境測試](.github/workflows/env-tests.yml)，純文件 PR 不會觸發後者。
+
+## 工具包供應鏈
+
+安裝鎖定依賴後，在 Linux x86_64 的專用 Docker 主機先執行 `.venv/bin/python -I toolkit/tools/rebuild_services.py`，再執行 `bash toolkit/tools/supply-chain.sh scratch/audit-001 --images`。輸出含 CycloneDX SBOM、公告比對和建置來源紀錄。每次使用新目錄。發布門檻、例外、更新與回復見 [SECURITY.md](SECURITY.md)。
 
 ## 目錄
 
@@ -67,7 +71,7 @@ cargo build --locked --manifest-path rust/Cargo.toml
 .venv/bin/python -I -m unittest discover -s toolkit/tests -t . -p test_scan.py
 ```
 
-環境測試會啟動真的 Supabase 堆疊，跑一輪約 45 到 55 分鐘。用專用腳本讓它脫離目前的工作階段執行；腳本自己使用 `.venv`，不必先啟用：
+第一次執行 E1 前，請先依上方供應鏈步驟重建 GoTrue 與 PostgREST。環境測試會啟動真的 Supabase 堆疊，過往一輪約 45 到 55 分鐘，不含重建。用專用腳本讓它脫離目前的工作階段執行；腳本自己使用 `.venv`，不必先啟用：
 
 ```sh
 export MAZ_SUPABASE_BIN="$(toolkit/tools/fetch-supabase-cli.sh)"   # 取得並驗證固定版本的 Supabase CLI
@@ -75,9 +79,17 @@ toolkit/tools/run-env-tests.sh NAME                                # 啟動；�
 toolkit/tools/run-env-tests.sh --status NAME                       # 查進度與失敗
 ```
 
+## 離線機密掃描
+
+```sh
+.venv/bin/python -I toolkit/tools/scan_secrets.py PROJECT_DIR
+```
+
+可單獨執行，不呼叫模型或 Docker。JSON 輸出到標準輸出，若要保留請寫到受測目錄之外。指紋每次重新加鹽，僅限當次比對。結束碼 0 表示掃描範圍內沒有命中，1 表示命中，2 表示掃描失敗、不完整或沒有可掃描檔案。`.git` 和 `node_modules` 不在範圍內。檔案路徑只能提示可能公開，請另以發布清單核實。
+
 ## 執行一次掃描
 
-需要能執行 Linux 容器、套用 CPU、記憶體及程序數限制的 Docker，以及支援矩陣固定的 Supabase CLI。執行前確認 `docker info` 顯示可用的 cgroup 控制器，並預留映像解壓與容器可寫層的磁碟空間。先在受測來源之外選一個新的控制區目錄。以內附樣本為例，從 repo 根目錄建立範本：
+需要支援 CPU、記憶體及程序數限制的專用 Docker 主機與支援矩陣固定的 Supabase CLI。重建與 E1 需要 Docker 傳統映像儲存模式（overlay2），確認以配置摘要識別映像。使用獨立主機，勿變更共用 Docker 設定。啟動與重置前會核對四個服務映像的儲存庫及摘要，啟動後再核對實際映像 ID。已驗證映像會保留在 `maz-e1-*.invalid` 本機標籤下，讓固定版本 CLI 只用此快取。不要覆寫此保留網域或讓其他作業同時變更本機映像。先在受測來源之外選一個新的控制區目錄。以內附樣本為例，從 repo 根目錄建立範本：
 
 ```sh
 .venv/bin/python -I toolkit/tools/init_manifest.py \
@@ -132,6 +144,8 @@ export MAZ_SUPABASE_BIN="$(toolkit/tools/fetch-supabase-cli.sh)"
 
 ## 內附樣本的驗收
 
+`toolkit/tools/acceptance_run.py` 與 `toolkit/tests/acceptance_set.py run` 預設採 `--mode regression`，只判斷已評估群組。發布時加 `--mode release`，要求整體通過、獨立覆核完成且沒有待處理或未評估項目。目前樣本無法涵蓋全部要求，發布驗收預期回傳 1。兩個模式都保留評估紀錄。發布驗收需在專用主機設定 `MAZ_ENV_TESTS=1` 並執行 `toolkit/tests/acceptance_set.py run --mode release --env-log scratch/logs/NAME.log`。該套件會額外執行 17 組控制測試，跳過或未執行的案例會阻擋驗收。涵蓋 23 組的部分案例仍不足以證明每條要求都通過。
+
 倉庫自己的樣本（`samples/object-authz`）有一組基準答案與七次執行。下面兩個指令是樣本維護者用的，放在 `toolkit/tests/` 而不是工具目錄：它會以樣本負責人的身分確認清單項目並簽發測試授權，這是工具包自己不做的事。
 
 - **一次跑完七次掃描並評估**（需要 Docker 與 Supabase CLI，要跑七個堆疊的時間）：
@@ -162,3 +176,20 @@ git config core.hooksPath .githooks   # 每個複本一次，啟用提交前檢�
 ## 工作流程
 
 議題與規格放在 GitHub Issues（`chinchiang/MultiAgentZeta`），票的格式與分流標籤見 [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md) 與 [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md)。給程式代理的指示在 [`AGENTS.md`](AGENTS.md)。
+
+## Bedrock 與合併前簽署
+
+[Bedrock 檢查](toolkit/tools/bedrock_check.py)只送出一個要求回覆 JSON 的合成提示，無須樣本或專案資料。須事先授權計費、在信任的控制環境設定以連字號加十二位帳號結尾的 AWS_PROFILE，並提供短效 IAM 身分。請勿將憑證或設定檔加入儲存庫。
+
+```sh
+python3.12 -m venv scratch/bedrock
+scratch/bedrock/bin/python -I -m pip install --require-hashes --only-binary=:all: -r toolkit/bedrock.lock
+scratch/bedrock/bin/python -I -m pip check
+AWS_REGION=ap-southeast-1 MAZ_LIVE_MODEL_TESTS=1 scratch/bedrock/bin/python -I toolkit/tools/bedrock_check.py --live
+```
+
+檢查依序呼叫 STS GetCallerIdentity、Bedrock ListFoundationModels 和 InvokeModel。只接受新加坡區域目錄中唯一啟用且支援隨需文字推論的 Anthropic Claude Opus 4.8，無法確認時停止。成功須取得結構化結果與用量。SDK 的連線和讀取逾時分別為 5 秒與 50 秒。這是獨立的整合測試，尚未核實定價、資料保留條件與掃描總時限，因此未加入一般掃描的 `--model` 清單。
+
+[候選簽署流程](.github/workflows/candidate.yml)須先經獨立審查部署在受保護的 main。確認基準答案覆核、發布證據與最新提交均已核准後，從 main 以 `gh workflow run candidate.yml --ref main -f pr=207 -f sha="$(gh pr view 207 --json headRefOid --jq .headRefOid)"` 啟動。流程核對來源、基底、核准、合併狀態、三版快速測試、E1、發布驗收和 audit，以及對應執行次數的唯一產物。簽署工作只接收摘要和候選資料。驗章會重新下載比對，並限制 GitHub 託管執行器、工作流程與 main 版本。只有 verify 實際成功且提交與基底仍相符時才可採用。跳過、缺件、重跑後證據過期或僅有本機雜湊均不算通過。
+
+候選證明記錄通過檢查的 PR 建置產物及工作編號。它不證明可重現建置，也不取代合併至 main 後的來源證明。人工覆核內容仍須另外查驗。

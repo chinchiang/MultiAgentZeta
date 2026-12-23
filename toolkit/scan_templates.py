@@ -151,6 +151,7 @@ def _response(ops, status, data):
     return {**seen, 'location': location} if location else seen
 
 
+# TK-DYN-009: exercise the actor data API and use a separate channel to observe changes.
 def _denial_case(ops, test, evidence):
     """Run one denial case. Appends evidence; returns (result, checks).
 

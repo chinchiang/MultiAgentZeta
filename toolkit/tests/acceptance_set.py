@@ -170,23 +170,24 @@ def run_set(truth, out_dir, out, err, prepare=None, mode='regression', env_logs=
     directory = Path(out_dir)
     control_dir = directory / 'control'
     control_dir.mkdir(parents=True, exist_ok=True)
-    test_scan.CONTROL = control_dir  # the records these runs rest on stay next to their reports
-    reports = []
-    for run in truth['runs']:
-        name = run['run']
-        manifest, self_validation = manifest_of(run)
-        path = control_dir / f'manifest-{name}.json'
-        path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-        argv = ['--manifest', str(path), '--out', str(directory / name)] + (['--self-validation'] if self_validation else [])
-        print(f'scan {name}: starting', file=out, flush=True)
-        said = io.StringIO()
-        code = scan_cli.main(argv, said, err, **({'prepare': prepare} if prepare else {}))
-        print(f'scan {name}: exit status {code}; {said.getvalue().strip().splitlines()[-1] if said.getvalue().strip() else "no output"}',
-              file=out, flush=True)
-        if code != scan_cli.EXIT_REPORT:  # refused or failed: whatever is in its directory is not this run's report
-            print(f'scan {name} wrote no report; the set was not evaluated', file=err)
-            return 3
-        reports.append((name, directory / name))
+    from unittest.mock import patch
+    with patch.object(test_scan, 'CONTROL', control_dir):
+        reports = []
+        for run in truth['runs']:
+            name = run['run']
+            manifest, self_validation = manifest_of(run)
+            path = control_dir / f'manifest-{name}.json'
+            path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+            argv = ['--manifest', str(path), '--out', str(directory / name)] + (['--self-validation'] if self_validation else [])
+            print(f'scan {name}: starting', file=out, flush=True)
+            said = io.StringIO()
+            code = scan_cli.main(argv, said, err, **({'prepare': prepare} if prepare else {}))
+            print(f'scan {name}: exit status {code}; {said.getvalue().strip().splitlines()[-1] if said.getvalue().strip() else "no output"}',
+                  file=out, flush=True)
+            if code != scan_cli.EXIT_REPORT:  # refused or failed: whatever is in its directory is not this run's report
+                print(f'scan {name} wrote no report; the set was not evaluated', file=err)
+                return 3
+            reports.append((name, directory / name))
     truth_path = control_dir / 'ground-truth.json'
     truth_path.write_text(json.dumps(truth, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     argv = ['--mode', mode, '--ground-truth', str(truth_path), '--out', str(directory / 'acceptance')]
@@ -194,7 +195,11 @@ def run_set(truth, out_dir, out, err, prepare=None, mode='regression', env_logs=
         argv += ['--env-log', log]
     for name, where in reports:
         argv += ['--report', f'{name}={where}']
-    return acceptance.main(argv, out, err)
+    supplemental = None
+    if mode == 'release':
+        from toolkit.tests import release_groups
+        supplemental = release_groups.collect()
+    return acceptance.main(argv, out, err, supplemental=supplemental)
 
 
 def main(argv=None, out=sys.stdout, err=sys.stderr, prepare=None):

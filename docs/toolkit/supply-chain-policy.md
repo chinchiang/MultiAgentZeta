@@ -8,11 +8,12 @@
 
 ```sh
 bash toolkit/tools/install.sh
+.venv/bin/python -I toolkit/tools/rebuild_services.py
 bash toolkit/tools/supply-chain.sh scratch/evidence --images
 (cd scratch/evidence && sha256sum --check evidence.sha256)
 ```
 
-第二步會連線下載已固定的 Trivy、Syft、Gitleaks、公告資料庫和支援矩陣指定的五個映像。只解讀映像。來源掃描包括 Git 追蹤的檔案與工具、Rust、文件和 CI 目錄中未被忽略的新檔。Gitleaks 檢查本次工作樹，不涵蓋歷史提交。測試樣本例外只接受相同檔案、規則和完整命中行段的摘要。新增例外需逐一確認內容為合成資料並經程式碼審查，不得排除整個測試目錄。
+重建與稽核使用 Docker 傳統儲存模式（overlay2）。第三步會連線下載已固定的 Trivy、Syft、Gitleaks、公告資料庫和支援矩陣指定的五個映像。重建使用已固定的工具與原始碼。稽核會在隔離容器內離線安裝已核對的安全套件。Trivy 直接掃描基底與修補後的映像，Syft 讀取同一份已核對的修補映像封存檔，再以 Trivy 比對其 SBOM。兩條路徑任一失敗均受阻。來源掃描包括 Git 追蹤的檔案與工具、Rust、文件和 CI 目錄中未被忽略的新檔。Gitleaks 檢查本次工作樹，不涵蓋歷史提交。測試樣本例外只接受相同檔案、規則和完整命中行段的摘要。新增例外需逐一確認內容為合成資料並經程式碼審查，不得排除整個測試目錄。
 
 | 證據 | 使用方式 |
 | --- | --- |
@@ -30,4 +31,4 @@ bash toolkit/tools/supply-chain.sh scratch/evidence --images
 
 更新時先在獨立工作目錄核對上游發行來源與摘要，連同鎖定檔、支援矩陣、CLI 相容性和變更紀錄一起審查。依序重跑乾淨安裝、快速測試、Rust、E1 和供應鏈檢查。若更新失敗，還原同一組變更，重建虛擬環境並重新核對映像；舊版本仍有阻擋公告時繼續暫停發布。
 
-[映像公告核對紀錄](image-advisories.md)列出 Kong 換版前後、auth、db 和缺少完整公告結果的映像。映像 SBOM 的儲存庫與摘要須符合清單。Trivy 標記作業系統結束支援時，無法以未命中公告證明已完整評估，仍阻擋發布。
+[映像公告核對紀錄](image-advisories.md)列出 Kong 換版前後、auth、db 和缺少完整公告結果的映像。映像 SBOM 的儲存庫與執行映像 ID 須符合清單。audit 子目錄包含直接稽核、建置來源與完整清單，詳見 [SECURITY.md](../../SECURITY.md)。Trivy 標記作業系統結束支援時，無法以未命中公告證明已完整評估，仍阻擋發布。

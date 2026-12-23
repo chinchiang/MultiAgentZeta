@@ -23,7 +23,12 @@ def parse_v01_requirements(repo=REPO):
     spec = (Path(repo) / 'docs' / 'toolkit' / 'spec.md').read_text(encoding='utf-8').splitlines()
     groups = json.loads((Path(repo) / 'docs' / 'toolkit' / 'tools' / 'groups.json').read_text(encoding='utf-8'))
     domain_group = groups.get('area_default', {})
-    override = {member: group for group, members in groups['overrides'].items() for member in members}
+    override = {}
+    for group, members in groups.get('overrides', {}).items():
+        for req_id in members:
+            if req_id in override:
+                raise ValueError(f'duplicate group assignment for {req_id}')
+            override[req_id] = group
     reqs, current = [], None
     for line in spec:
         m = REQ_HEAD_RE.match(line)
@@ -61,6 +66,8 @@ def collect(repo=REPO):
     repo = Path(repo)
     impl_files = (
         list((repo / 'toolkit').glob('*.py'))
+        + list((repo / 'toolkit' / 'tools').glob('*.py'))
+        + list((repo / 'toolkit' / 'tools').glob('*.sh'))
         + list((repo / 'toolkit' / 'schemas').glob('*.json'))
         + list((repo / 'toolkit' / 'policy-templates').glob('*.json'))
         + list((repo / 'rust' / 'maz-secrets' / 'src').glob('*.rs'))
@@ -135,13 +142,14 @@ def current(rows, path=REPO / 'docs/toolkit/v0.1-rtm.md'):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Generate v0.1 Requirements Traceability Matrix.')
-    parser.add_argument('--check', action='store_true', help='fail on a missing or stale RTM without writing')
-    parser.add_argument('--out', help='write Markdown RTM to this file')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--check', action='store_true', help='fail if the checked-in matrix is stale')
+    mode.add_argument('--out', help='write Markdown RTM to this file')
     parser.add_argument('--json', dest='json_out', help='write JSON RTM to this file')
     args = parser.parse_args(argv)
     rows = collect(REPO)
     if args.check:
-        if not current(rows):
+        if not current(rows, REPO / 'docs/toolkit/v0.1-rtm.md'):
             print('Regenerate with python3 -I toolkit/tools/rtm.py --out docs/toolkit/v0.1-rtm.md', file=sys.stderr)
             return 1
         return 0

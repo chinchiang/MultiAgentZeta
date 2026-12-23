@@ -424,6 +424,15 @@ def status(name):
 
 
 def main(argv):
+    if argv == ['--ci-groups']:
+        # TK-VAL-004. Run the catalog independently on the release runner and retain the same log format.
+        if str(REPO) not in sys.path:
+            sys.path.insert(0, str(REPO))
+        from toolkit.tools import group_evidence
+        cases = [case['test'] for row in group_evidence.definitions().values() for case in row['cases']]
+        if not cases:
+            return 2
+        return _run('release', [arg for case in cases for arg in ('-k', case)])
     if argv == ['--ci']:
         # Dedicated runner, synchronous to propagate the suite's exit status to Actions.
         return _run('ci', [])

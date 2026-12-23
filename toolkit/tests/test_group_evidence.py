@@ -8,6 +8,15 @@ from toolkit.tools import group_evidence
 
 
 class GroupEvidence(unittest.TestCase):
+    def test_catalog_entries_resolve_to_real_cases(self):
+        loader = unittest.TestLoader()
+        for group in group_evidence.definitions().values():
+            for case in group['cases']:
+                with self.subTest(case=case['test']):
+                    suite = loader.loadTestsFromName(case['test'])
+                    self.assertEqual([test.id() for test in suite], [case['test']])
+        self.assertEqual(loader.errors, [])
+
     def test_every_mandatory_group_and_component_has_a_case(self):
         groups = group_evidence.definitions()
         self.assertEqual([g for g, row in groups.items() if not row['cases']], ['AG-09', 'AG-22'])

@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import json
 import re
+import stat
 import sys
 import threading
 import time
@@ -453,12 +454,22 @@ def scan_project(scanner, project):
     if not root.is_dir():
         raise ScanFailed('the project directory is unavailable')
     files, not_scanned, findings = dict.fromkeys(KINDS, 0), [], []
-    for path in sorted(p for p in root.rglob('*') if p.is_file() and not p.is_symlink()):
+
+    def failed_directory(error):
+        raise ScanFailed('a project directory could not be read') from error
+
+    paths = []
+    for folder, dirs, names in root.walk(on_error=failed_directory):
+        dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS]
+        paths.extend(folder / name for name in names)
+    for path in sorted(paths):
         relative = path.relative_to(root).as_posix()
-        if any(part in SKIPPED_DIRS for part in path.relative_to(root).parts):
-            continue
         try:
-            if path.stat().st_size > FILE_LIMIT:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                not_scanned.append({'file': relative, 'reason': 'not a regular file'})
+                continue
+            if info.st_size > FILE_LIMIT:
                 not_scanned.append({'file': relative, 'reason': f'larger than {FILE_LIMIT} bytes'})
                 continue
             text = path.read_text(encoding='utf-8')

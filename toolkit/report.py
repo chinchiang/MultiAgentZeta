@@ -1248,6 +1248,7 @@ PACKAGE_ITEM_LABELS = {
     'reproduction_steps': '可重現步驟', 'fix_and_regression': '修復建議與回歸測試', 'limitations': '限制'}
 INCOMPLETE_NOTE = '證據包有缺件：本報告的結論只及於已具備的項目，不代表受測範圍內沒有其他問題。'
 GROUP_CASE_LABELS = {'passed': '通過', 'incomplete': '缺少結果或略過', 'not_evaluated': '未評估'}
+ACCEPTANCE_MODE_LABELS = {'regression': '回歸', 'release': '發布'}
 ACCEPTANCE_RESULT_LABELS = {'passed': '通過', 'not_passed': '未通過', 'not_evaluated': '未評估'}
 ACCEPTANCE_OVERALL_LABELS = {
     'passed': '完整通過',
@@ -1265,6 +1266,25 @@ ACCEPTANCE_KIND_LABELS = {'tool': '執行工具', 'service_image': '服務映像
 ACCEPTANCE_MISSING_LABELS = {'version': '版本', 'source': '來源', 'digest': '摘要', 'change_record': '變更紀錄（測試紀錄與回復方式）',
                              'tested_pin': '測試過現在固定內容的變更紀錄（所引用的執行測的是另一個固定內容）'}
 ACCEPTANCE_OPEN_LABELS = {'ground_truth_not_reviewed': '基準答案尚無第二人覆核（TK-VAL-013 要求由獨立證據與覆核確認）'}
+ACCEPTANCE_GROUP_LABELS.update({
+    'AG-03': '資料與權限隔離（補充案例）',
+    'AG-04': '預算限制（補充案例）',
+    'AG-05': '中斷與復原（補充案例）',
+    'AG-06': '證據完整性（補充案例）',
+    'AG-07': '覆蓋揭露（補充案例）',
+    'AG-09': 'E2 擁有權驗證（補充案例）',
+    'AG-10': '觀測者與行為者分離（補充案例）',
+    'AG-11': '模型審查任務（補充案例）',
+    'AG-12': '人工覆核（補充案例）',
+    'AG-13': '需求取得與確認（補充案例）',
+    'AG-14': '資料契約（補充案例）',
+    'AG-15': '模型適配（補充案例）',
+    'AG-18': '資料路由（補充案例）',
+    'AG-19': '環境建置（補充案例）',
+    'AG-20': '威脅建模與測試產生（補充案例）',
+    'AG-22': '量化評估（補充案例）',
+    'AG-23': '範圍與架構（補充案例）',
+})
 ACCEPTANCE_SCOPE_LABELS = {'other_groups': '其他驗收群組與其他條文'}
 ACCEPTANCE_RUN_LABELS = {'control': '對照樣本', 'undeterminable': '無法判定案例'}
 

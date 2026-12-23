@@ -85,6 +85,7 @@ def _without_password(text, obs):
     return text
 
 
+# TK-ARC-003, TK-IDN-007: the observer uses a separate read channel, never an actor request.
 def _query(env, sql, transport):
     obs = env.observer
     if not obs:

@@ -2,6 +2,12 @@
   "_說明": "支援矩陣（TK-SCP-001）。版本在原型啟動前固定；執行時偵測到矩陣外版本即標示不支援。",
   "matrix_version": "1",
   "tools": {
+    "trivy": {
+      "version": "0.77.0",
+      "source": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz",
+      "archive_sha256": "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6",
+      "binary_sha256": "ced1c210b96d6c27142c6d08b2abcd5a818cc3248c9d98deb23e8f93ed39ac37"
+    },
     "supabase-cli": {
       "version": "2.122.0",
       "source": "https://github.com/supabase/cli/releases/tag/v2.122.0",
@@ -41,21 +47,29 @@
       "binary_sha256_other_builds": {"amd64": "dc61317da24db892bd614ef8af0ec54f22b2b8235e0fcdcda51b3a82e4ee61c5"}
     }
   },
-  "_services": "supabase-cli 2.122.0 所使用的服務映像，2026-10-31 於 E1 實際啟動後記錄。2026-12-23 更新 db、auth 與 Kong。CLI 內建的請求名稱僅用於識別服務，實際映像依下列來源與摘要取得。",
+  "_services": "Sprint 3 待驗收映像。cli_cache 是固定 CLI 2.122.0 的本機查找鍵，實際版本由 image 和 digest 決定。",
   "services": {
-    "db": {"image": "public.ecr.aws/supabase/postgres:17.12.0.012",
+    "db": {"image": "ghcr.io/supabase/postgres:17.12.0.012", "cli_cache": "supabase/postgres:17.11.0.006",
+             "compatibility": {"base_id": "sha256:aedef931f4dd62d188b56947d39e015c3bea0bfe8448a733623d7a76278cc520", "update": "sha256:63dde7c7f68e5f8ce43e856ef3274c837d4c177759ebff7fb91db63007873372", "runtime_id": "sha256:f6c5abaac5b8573e7fbb3e8c465c61135b4049ce501efa9ba2ceabddb3eebfa1"},
            "digest": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626"},
-    "auth": {"image": "public.ecr.aws/supabase/gotrue:v2.200.0",
+    "auth": {"image": "ghcr.io/supabase/gotrue:v2.200.0", "cli_cache": "supabase/gotrue:v2.197.0",
+             "compatibility": {"base_id": "sha256:2a33d094cb4af09ddf618caec6ad45ada2588b4cb9bb058113004591639435b5", "update": "sha256:fa1331ebe5b98d908f82d6b0230d440170d57c931cd1d859eb400e11f15a729c", "layer": "sha256:60df83fd01220750ae09138205207171ead88ce70ef0fad7395f8a4616cec4f6", "runtime_id": "sha256:cc865b513f98b86f2484eb35fc7190024207710a7e6d6d580ae393ec0d30205b"},
              "digest": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e"},
-    "rest": {"image": "public.ecr.aws/supabase/postgrest:v16.5",
-             "digest": "sha256:1347d7552b88f17832912c06afbf7c43209af6eeeb60834b04aae12c9bd9d5cc"},
-    "kong": {"image": "public.ecr.aws/docker/library/kong:3.9.5-ubuntu",
+    "rest": {"image": "ghcr.io/supabase/postgrest:v16.8", "cli_cache": "supabase/postgrest:v16.5",
+             "compatibility": {"base_id": "sha256:471ab3e35906f71ebb52d4c36a68269a16e203571b9ea87d7f2261edf605aebe", "update": "sha256:d222e2d74370a5ff91e1e567b65eadec112aefab90e43ae54f666440f092f499", "runtime_id": "sha256:925728d60975ae1533649e3a2930781c1450eebef1d690ea1588892a3b1f7c06"},
+             "digest": "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe"},
+    "kong": {"image": "registry-1.docker.io/library/kong:3.9.5", "cli_cache": "supabase/kong:2.8.1",
+             "compatibility": {
+               "base_id": "sha256:4050f186b0a34bbdad63ea55f5efcca6f56974127eb291b8c75729de01cb589b",
+               "layer": "sha256:db7b85432d48303ae285902445cf7df3ef4c40719b006d4bb66faef4c1ae9c9c",
+               "update": "sha256:60b3ec85762c13d357da73816baa013399c06a6237497e03de04c94f618ea6b3",
+               "runtime_id": "sha256:af02ce443d993870123b3f9a8b733cbce7f81e572a2248d892e5cda0f6f31429"
+             },
              "digest": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683"}
   },
-  "_build_images": "建置沙盒可用的映像（〈定義：建置沙盒〉）；配方以名稱指定，執行時以內容摘要拉取。摘要為多架構索引的摘要，2026-11-29 自映像登錄庫查得。",
+  "_build_images": "建置沙盒可用的映像（〈定義：建置沙盒〉）；配方以名稱指定，執行時以內容摘要拉取。摘要為多架構索引的摘要，busybox 使用 Alpine 加上已鎖定的 APK 更新，核對衍生映像 ID 後執行。",
   "build_images": {
-    "busybox": {"image": "public.ecr.aws/docker/library/busybox:1.37.0",
-                "digest": "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"}
+    "busybox": {"image": "registry-1.docker.io/library/alpine:3.25.1", "digest": "sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e", "compatibility": {"base_id": "sha256:846446f1570e732233d3026bfa80b922f2b2dee4a2bc9f0bf57825171ef9bd49", "update": "sha256:ebf6ead0db16f138d6fe33232b2e640830a7c8c163f04c8082a7b377fbba963c", "runtime_id": "sha256:49474871720bef21445fb9a4f8865189380ee468fa18721e4280f77f00f4e230"}}
   },
   "_changes": "固定內容的變更紀錄（TK-SUP-002，〈定義：v0.1 驗收〉 供應鏈固定）。每次變更一筆：日期、涉及的元件（名稱，或 kind:<種類> 表示該種類全部，只用於 Python 套件與 CI 動作）、所引用的執行測試時各元件固定的內容（pinned：外部元件的摘要、工具包規則的版本；kind:python_package 是 requirements.lock 的摘要，kind:ci_action 是各動作與其提交雜湊清單的摘要）、測試紀錄（變更後通過的 CI 執行）與回復方式。驗收以 pinned 比對現在的固定內容，不比對日期。變更只經由 PR 進入，PR 上的 CI 即測試紀錄；回復是還原該次提交，前一版的固定內容在版本歷史中。",
   "changes": [
@@ -105,43 +119,37 @@
      "pinned": {"sql-rls-v4": "v4"},
      "test_record": "GitHub Actions env-tests run 48728952484 and docs-check run 48728952434 on pull request 176 (2026-12-11): the fast and environment tests extract the migrations of every sample with sql-rls-v4 and find them fully resolved; a create table whose name goes on past what the rule reads and a statement with a name longer than 63 bytes are listed as unresolved; the clauses of a policy are read as the earlier pattern read them; the acceptance of the repository's own set found no gap other than this record",
      "rollback": "revert the commit that changed the rule (toolkit/extract.py and toolkit/support-matrix.json together); the earlier rule is in the version history"},
-    {"date": "2026-12-23",
+    {"date": "2026-12-22",
      "components": ["kind:python_package"],
-     "pinned": {"kind:python_package": "sha256:693c69816b95ded8ed36e8a033d6ddcb94e3e4a191aeaf19ac6420bdaec1d660"},
-     "test_record": "2026-12-23 Linux x86_64 CPython 3.12.15, 3.13.16 and 3.14.4, clean bash toolkit/tools/install.sh, pip check passed with pip 26.3.1, setuptools 84.2.1 and rpds-py 2026.9.1.",
-     "rollback": "Restore toolkit/requirements.lock, toolkit/tools/install.sh, pyproject.toml and both CI install steps together from 8dc13a6 and recreate the virtual environment."},
-    {"date": "2026-12-23",
-     "components": ["kong"],
-     "pinned": {"kong": "sha256:d6c3948889ccd6966101922d9733330ae01d83b91101e26b34c53b7bf07c6092"},
-     "test_record": "Local E1 rc2-health 2026-12-23T07:57:18Z, Supabase CLI 2.122.0, test_e1.ResetEnv.test_reset_restores_the_seed_state passed on Kong 2.8.5-alpine with digest and running image ID checks before health verification.",
-     "rollback": "Stop E1 and revert the matrix, CLI tag mapping and health interval together for diagnosis only. Block release on 2.8.1 due to CVE-2022-23521 and CVE-2022-41903."},
-    {"date": "2026-12-23",
-     "components": ["db", "auth", "kong"],
-     "pinned": {"db": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626", "auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e", "kong": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683"},
-     "test_record": "Local Linux amd64 E1 s1-reload on 2026-12-23T09:06:03Z, CLI 2.122.0: startup, owner write, reset, gateway reload, seed and identity checks passed. Registry index digests independently matched docker image inspect. Pending remote CI.",
-     "rollback": "Restore all three earlier pins together with their CLI mapping from the pre-update snapshot. Re-run local E1 and advisory checks. The previous image set remains blocked for release."},
-    {
-      "date": "2026-12-23",
-      "components": [
-        "db",
-        "auth",
-        "rest",
-        "kong"
-      ],
-      "verified_tags": {
-        "db": "public.ecr.aws/supabase/postgres:17.12.0.012",
-        "auth": "public.ecr.aws/supabase/gotrue:v2.200.0",
-        "rest": "public.ecr.aws/supabase/postgrest:v16.5",
-        "kong": "public.ecr.aws/docker/library/kong:3.9.5-ubuntu"
-      },
-      "pinned": {
-        "db": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626",
-        "auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e",
-        "rest": "sha256:1347d7552b88f17832912c06afbf7c43209af6eeeb60834b04aae12c9bd9d5cc",
-        "kong": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683"
-      },
-      "test_record": "PR 208, public ECR GET manifests by tag. SHA-256 of each returned index matched the service digest on Linux amd64. E1 s1-full passed the reset and service checks with those digests.",
-      "rollback": "Restore the service pins, verified tag record and CLI mapping together. Recheck tag manifests and run E1 before use."
-    }
+     "pinned": {"kind:python_package": "sha256:c73fc0d96e881b03868f246fe5c7e7952ca8fa43273655805b4de479bcf298c0"},
+     "test_record": "Linux x86_64 CPython 3.12, 3.13 and 3.14 locked wheel installation and pip check passed. Added pip 26.3.1, setuptools 84.2.1 and the cp313 rpds-py wheel.",
+     "rollback": "restore the preceding requirements.lock and interpreter matrix together in a fresh virtual environment after security review"},
+    {"date": "2026-12-22",
+     "components": ["trivy", "kind:ci_action"],
+     "pinned": {"trivy": "sha256:ced1c210b96d6c27142c6d08b2abcd5a818cc3248c9d98deb23e8f93ed39ac37",
+                "kind:ci_action": "sha256:988f65f47976e8ae91dd465237343058cc5519efd6df6d7dc19bf5f3b55b778b"},
+     "test_record": "Linux amd64 Trivy 0.77.0 checksum and image reports checked. GitHub release commits verified via API and workflow pins checked locally. Hosted attestation pending.",
+     "rollback": "restore previous reviewed workflow, matrix, policy and checker together, recheck advisory coverage before release"},
+    {"date": "2026-12-22", "components": ["db", "auth", "rest", "kong", "busybox"], "pinned": {"db": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626", "auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e", "rest": "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe", "kong": "sha256:76c14b93e989f7f4418039f7f9789ca32564016211c86ac1a18022f4788e7b9c", "busybox": "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"}, "test_record": "Linux amd64 image pulls and Trivy comparison completed. Full environment test run failed on a rootless Docker host lacking cgroup controls. Compatibility and hosted CI unverified. Release blocked.", "rollback": "Restore the previous reviewed matrix and E1 cache mapping together. Re-scan before use. Do not release vulnerable predecessors."},
+    {"date": "2026-12-22",
+     "components": ["kong", "kind:ci_action"],
+     "pinned": {"kong": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683",
+                "kind:ci_action": "sha256:8d6641aa4adb110719617b4dde397de376ed5ab9e67bb985095ef81a8d3a2b18"},
+     "test_record": "PR 207 candidate. Verified official Node 24 action commits and scanned Kong 3.9.5 on Linux amd64. Reproduced missing home and LMDB failures and verified non-root startup with the pinned compatibility layer. E1 and security gates still required.",
+     "rollback": "Restore the previous workflow pins and matrix together and repeat E1 and advisory checks before release."},
+    {"date": "2026-12-22", "components": ["auth", "db", "kong"],
+     "pinned": {"auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e", "db": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626", "kong": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683"},
+     "test_record": "PR 207. Alpine package hashes from run 50963588996 and layers from 50964107731. Ubuntu noble-security signed index checked. Runtime IDs in services. Pending E1 and release gates.",
+     "rollback": "Revert packages, image builder, matrix, audit and E1 together. Do not release the vulnerable bases."},
+    {"date": "2026-12-22", "components": ["auth", "rest", "busybox"], "pinned": {"auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e", "rest": "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe", "busybox": "sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"}, "test_record": "PR #207. Compare the exact runtime IDs in audit, E1 and release acceptance. Pending independent review and release gates.", "rollback": "Revert the matrix, rebuild locks, runtime preparation and audit together. Recheck advisories before any use."},
+    {"date": "2026-12-22", "components": ["auth"], "pinned": {"auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e"}, "test_record": "PR #207. Verify purego binary and runtime across build hosts before acceptance.", "rollback": "Restore the preceding reviewed build recipe, layer and runtime locks together and verify reproducibility."},
+    {"date": "2026-12-22", "components": ["rest"], "pinned": {"rest": "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe"}, "test_record": "PR #207. Verify the glibc locale and image identity before and after CLI reset. Security review remains required.", "rollback": "Restore the previous runtime ID, configuration and startup checks together. Reassess CVE-2026-146838 before use."},
+    {"date": "2026-12-22", "components": ["rest"], "pinned": {"rest": "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe"}, "test_record": "PR #207. Check the libffi 3.8.3 static archive and PostgREST runtime ID in E1 and audit.", "rollback": "Restore the old build inputs, library and binary hashes, audit and matrix together. Reassess advisories."},
+    {"date": "2026-12-22", "components": ["rest"], "pinned": {"rest": "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe"}, "test_record": "PR #207. Verify the PostgREST heap budget and command after startup and reset in E1.", "rollback": "Restore the runtime ID and startup checks together. Reassess HSEC-2023-0007."},
+    {"date": "2026-12-23", "components": ["kind:python_package"], "pinned": {"kind:python_package": "sha256:693c69816b95ded8ed36e8a033d6ddcb94e3e4a191aeaf19ac6420bdaec1d660"}, "test_record": "2026-12-23 Linux x86_64 CPython 3.12.15, 3.13.16 and 3.14.4, clean bash toolkit/tools/install.sh, pip check passed with pip 26.3.1, setuptools 84.2.1 and rpds-py 2026.9.1.", "rollback": "Restore toolkit/requirements.lock, toolkit/tools/install.sh, pyproject.toml and both CI install steps together from 8dc13a6 and recreate the virtual environment."},
+    {"date": "2026-12-23", "components": ["kong"], "pinned": {"kong": "sha256:d6c3948889ccd6966101922d9733330ae01d83b91101e26b34c53b7bf07c6092"}, "test_record": "Local E1 rc2-health 2026-12-23T07:57:18Z, Supabase CLI 2.122.0, test_e1.ResetEnv.test_reset_restores_the_seed_state passed on Kong 2.8.5-alpine with digest and running image ID checks before health verification.", "rollback": "Stop E1 and revert the matrix, CLI tag mapping and health interval together for diagnosis only. Block release on 2.8.1 due to CVE-2022-23521 and CVE-2022-41903."},
+    {"date": "2026-12-23", "components": ["db", "auth", "kong"], "pinned": {"db": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626", "auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e", "kong": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683"}, "test_record": "Local Linux amd64 E1 s1-reload on 2026-12-23T09:06:03Z, CLI 2.122.0: startup, owner write, reset, gateway reload, seed and identity checks passed. Registry index digests independently matched docker image inspect. Pending remote CI.", "rollback": "Restore all three earlier pins together with their CLI mapping from the pre-update snapshot. Re-run local E1 and advisory checks. The previous image set remains blocked for release."},
+    {"date": "2026-12-23", "components": ["db", "auth", "rest", "kong"], "verified_tags": {"db": "public.ecr.aws/supabase/postgres:17.12.0.012", "auth": "public.ecr.aws/supabase/gotrue:v2.200.0", "rest": "public.ecr.aws/supabase/postgrest:v16.5", "kong": "public.ecr.aws/docker/library/kong:3.9.5-ubuntu"}, "pinned": {"db": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626", "auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e", "rest": "sha256:1347d7552b88f17832912c06afbf7c43209af6eeeb60834b04aae12c9bd9d5cc", "kong": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683"}, "test_record": "PR 208, public ECR GET manifests by tag. SHA-256 of each returned index matched the service digest on Linux amd64. E1 s1-full passed the reset and service checks with those digests.", "rollback": "Restore the service pins, verified tag record and CLI mapping together. Recheck tag manifests and run E1 before use."},
+    {"date": "2026-12-23", "components": ["db", "auth", "rest", "kong"], "verified_tags": {"db": "ghcr.io/supabase/postgres:17.12.0.012", "auth": "ghcr.io/supabase/gotrue:v2.200.0", "rest": "ghcr.io/supabase/postgrest:v16.8", "kong": "registry-1.docker.io/library/kong:3.9.5"}, "pinned": {"db": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626", "auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e", "rest": "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe", "kong": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683"}, "test_record": "PR #208 integration of #207 at 774524a. Registry manifest GET by tag and SHA-256 matched all four indices on 2026-12-23. Derived image acceptance requires E1 and audit on the same revision.", "rollback": "Restore the matching runtime inputs, image guard, audit and support matrix together and reverify all gates."}
   ]
 }
