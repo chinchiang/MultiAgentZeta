@@ -64,6 +64,12 @@ AG-20 threats test_threats.GeneratingTheThreatList.test_every_denying_item_in_sc
 AG-20 threats test_threats.TheThreatListOfARun.test_threats_without_a_test_are_untested_or_unsupported_and_the_run_is_still_completed
 AG-20 generator test_threats.ControlledConversion.test_a_template_outside_the_allow_list_gives_no_test
 AG-21 - test_acceptance.TheRepositorysOwnCases.test_every_case_of_the_repository_holds
+AG-21 - test_release_controls.Baseline.test_new_finding
+AG-21 - test_release_controls.Baseline.test_recurrence
+AG-21 - test_release_controls.Baseline.test_new_required_gap
+AG-21 - test_release_controls.Baseline.test_expiry
+AG-21 - test_release_controls.Baseline.test_coverage_loss
+AG-21 - test_release_controls.Baseline.test_no_regression_is_relative
 AG-23 extractor test_extract.UnresolvedContentIsListedNotDropped.test_a_policy_that_cannot_be_read_is_unresolved
 AG-23 - test_e1.PrepareVulnerableEnv.test_profile_records_each_running_service_with_an_image_digest
 AG-23 - test_e1.PrepareVulnerableEnv.test_running_versions_are_in_the_support_matrix

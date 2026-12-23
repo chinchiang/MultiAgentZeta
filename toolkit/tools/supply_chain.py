@@ -93,7 +93,7 @@ def statement(out, revision):
                  'toolkit/tools/rebuild_services.py', 'toolkit/tools/supply_chain_evidence.py',
                  'toolkit/tools/supply-chain.sh', 'toolkit/tools/install.sh', 'toolkit/tools/synthetic-fixtures.sha256']
     materials.extend('toolkit/rebuild/' + file for file in (
-        'binaries.json', 'builder.json', 'minimize.sh', 'go.mod', 'go.sum', 'hackage.json', 'rest.sh', 'units.json'))
+        'binaries.json', 'builder.json', 'native-fixes.json', 'minimize.sh', 'go.mod', 'go.sum', 'hackage.json', 'rest.sh', 'units.json'))
     return {'_type': 'https://in-toto.io/Statement/v1',
             'subject': [{'name': n, 'digest': {'sha256': sha(out / n)}}
                         for n in ('maz-secrets', 'bom.cdx.json', 'audit.json')],
@@ -339,6 +339,25 @@ def hackage_findings(evidence):
                 break
 
 
+def identify_fork(item, record):
+    source = record['local_module_source']
+    module = source['module']
+    gap = 'unversioned component: ' + module
+    if 'rebuilt_binary' not in record or gap not in record['gaps']:
+        return
+    require(record['rebuilt_binary'] == security_layer.binary_pin('auth') and record.get('verified_go_snapshot')
+            and record['gaps'].count(gap) == 1, 'unverified Auth build')
+    version = rebuild.fork_version(source)
+    entries = [c for c in item['components'] if c['name'] == module and c['version'] == 'unknown']
+    require(len(entries) == 1, 'ambiguous local module')
+    entries[0]['version'] = version
+    entries[0].pop('purl', None)
+    record['fork_identity'] = dict(version=version, revision=source['revision'], module=module,
+                                   executable=record['rebuilt_binary']['sha256'])
+    record['gaps'].remove(gap)
+    record['gaps'].append('fork-specific advisory review pending: ' + module)
+
+
 def supplement(c, item, record):
     # These are reviewed observations of the pinned amd64 filesystem, not advisory coverage.
     name = c['component']
@@ -516,6 +535,7 @@ def image_scan(binary, cache, c, item, syft=None):
             if c['component'] == 'auth':
                 snapshot = record['local_module_source']['advisory_snapshot']
                 record['verified_go_snapshot'] = verify_go_snapshot(cache, snapshot)
+                identify_fork(item, record)
         except ERRORS as error:
             record['gaps'].append('supplemental inventory: ' + reason(error))
         return record
@@ -604,6 +624,103 @@ def native_advisories(archives, findings):
     return result
 
 
+def source_fixes(postgres, ffi):
+    """Only accept vendor rows with a unique fixed 15.x or libffi release."""
+    pg, lib = {}, {}
+    rows = re.findall(r'<tr[^>]*>(.*?)</tr>', postgres, re.S)
+    for row in rows:
+        ids = set(re.findall(r'CVE-[0-9]{4}-[0-9]+', row))
+        if not ids:
+            continue
+        cells = re.findall(r'<td[^>]*>(.*?)</td>', row, re.S)
+        fixes = re.findall(r'\b15\.([0-9]+)\b', cells[2]) if len(cells) >= 3 else []
+        require(len(ids) == len(fixes) == 1 and not ids.intersection(pg), 'ambiguous PostgreSQL advisory')
+        pg[ids.pop()] = '15.' + fixes[0]
+    require(pg and set(pg) == set(re.findall(r'CVE-[0-9]{4}-[0-9]+', postgres)), 'missing PostgreSQL rows')
+    for entry in ffi:
+        ident = entry['ghsa_id']
+        require(re.fullmatch('GHSA-([a-z0-9]{4}-){2}[a-z0-9]{4}', ident) and ident not in lib
+                and entry['withdrawn_at'] is None and len(entry['vulnerabilities']) == 1, 'invalid libffi advisory')
+        issue = entry['vulnerabilities'][0]
+        fixed = issue['patched_versions']
+        require(issue['package']['name'] == 'libffi' and re.fullmatch(r'3\.\d+\.\d+', fixed)
+                and issue['vulnerable_version_range'].split(', ')[-1] == '< ' + fixed, 'unknown libffi range')
+        lib[ident] = fixed
+    require(lib, 'empty libffi advisory set')
+    return {'postgresql': pg, 'libffi': lib}
+
+
+def next_advisories(link):
+    matches = re.findall(r'<([^>]+)>; rel="next"', link)
+    require(len(matches) == 1 and re.fullmatch(
+        r'https://api[.]github[.]com/repositories/321154/security-advisories[?]per_page=100&after=[a-zA-Z0-9%_-]+',
+        matches[0]), 'unexpected libffi pagination')
+    return matches[0]
+
+
+def vendor_fixes():
+    with urllib.request.urlopen('https://www.postgresql.org/support/security/15/', timeout=45) as response:
+        pg = transport.read_bounded(response, 2 * 1024 * 1024).decode()
+    ffi = []
+    url = 'https://api.github.com/repos/libffi/libffi/security-advisories?per_page=100'
+    seen = set()
+    for _ in range(10):
+        require(url not in seen, 'repeated libffi cursor')
+        seen.add(url)
+        with urllib.request.urlopen(url, timeout=45) as response:
+            rows = transport.loads_bounded(transport.read_bounded(response, 8 * 1024 * 1024))
+            link = response.headers.get('Link', '')
+        require(isinstance(rows, list), 'invalid advisory page')
+        ffi.extend(rows)
+        if 'rel="next"' not in link:
+            break
+        url = next_advisories(link)
+    else:
+        raise ValueError('incomplete libffi pagination')
+    fixes = source_fixes(pg, ffi)
+    baseline = transport.read_json(rebuild.LOCK / 'native-fixes.json')
+    for name in fixes:
+        require(baseline[name] and baseline[name].items() <= fixes[name].items(), 'vendor advisory history changed')
+    return fixes
+
+
+def assess_archives(record, packages, fixes):
+    """Bind each comparison to the measured archive. Preserve every compiler finding."""
+    inventory = {}
+    for name, info in record['native_archives'].items():
+        package, version = info['package'], info['version']
+        if package in ('postgresql', 'libffi'):
+            advisories = fixes[package]
+            require(advisories, 'missing native advisories')
+            hits = []
+            for ident, fixed in advisories.items():
+                if tuple(map(int, version.split('.'))) < tuple(map(int, fixed.split('.'))):
+                    hits.append(ident)
+            source = 'vendor'
+        else:
+            require((package, version) in packages, 'unmatched archive package')
+            hits = [f['id'] for f in record['linked_debian_findings'] if name in f['archives']]
+            source = 'debian'
+        inventory[name] = dict(info, source=source, matches=sorted(hits))
+    return inventory
+
+
+def assess_compiler(record):
+    """Each row remains independently blocking, even when several packages share an advisory."""
+    for finding in record['findings']:
+        if finding['severity'] not in ('CRITICAL', 'HIGH', 'UNKNOWN'):
+            continue
+        linked = sorted(n for n, a in record['native_archives'].items()
+                        if (a['package'], a['version']) == (finding['package'], finding['version']))
+        finding['assessment'] = {
+            'archives': linked,
+            'scope': 'static_archive' if linked else 'compiler_package',
+            'action': 'upgrade_and_rebuild' if finding['fixed'] else 'review_upstream_and_rebuild',
+            'severity_review_required': finding['severity'] == 'UNKNOWN',
+            'reachability': 'unverified',
+        }
+
+
 def compiler_scan(binary, cache):
     """Check the actual disposable compiler stage, separately from the runtime filesystem."""
     lock = transport.read_json(rebuild.LOCK / 'builder.json')
@@ -642,11 +759,24 @@ def compiler_scan(binary, cache):
     record['native_archives'] = native_inventory(files, packages)
     record['numeric_link_map'] = files['numeric.map'].decode('ascii').splitlines()
     record['linked_debian_findings'] = native_advisories(record['native_archives'], record['findings'])
+    assess_compiler(record)
+    try:
+        fixes = vendor_fixes()
+        record['native_comparisons'] = assess_archives(record, packages, fixes)
+        record['vendor_fixes'] = fixes
+        for package, advisories in fixes.items():
+            matching = [a for a in record['native_comparisons'].values() if a['package'] == package]
+            require(matching, 'missing source archive')
+            for ident in matching[0]['matches']:
+                record['findings'].append(dict(id=ident, package=package, version=matching[0]['version'],
+                                               severity='UNKNOWN', fixed=advisories[ident]))
+    except ERRORS as error:
+        record['gaps'].append('native vendor coverage: ' + reason(error))
     record['observations'] = [
         'Linked Debian findings match binary package names and versions. Reachability is unconfirmed.',
         'libCffi.a rebuilt from upstream libffi 3.8.3. Neither libffi nor PostgreSQL source builds are dpkg packages.',
         'The linker discarded the named Numeric.readFloat sections and retained readHex. No readFloat symbol in the unstripped ELF. Inlining not excluded.',
-        'linux-libc-dev file list contains only include and share paths. Check the actual host kernel separately.',
+        'linux-libc-dev file list contains only UAPI headers and documentation paths. Check the actual host kernel separately.',
         'No zipOpenNewFileInZip symbol in the static or dynamic zlib libraries.',
         'No dpkg-source, systemd-homed, infocmp or Perl Archive::Tar in the build stage.',
         'libacl1 was rebuilt from the 2.4.0 upstream source.']
@@ -663,6 +793,17 @@ def compiler_scan(binary, cache):
     for key, (url, digest) in rebuild.REST.items():
         item['components'].append(component('file', key, 'sha256-' + digest, ref + '/' + key, digest, source=url))
     return record, item
+
+
+def attach_native(records, service, builder):
+    gap = 'static native library advisory coverage incomplete'
+    matched = [r for r in records if r.get('rebuilt_binary', {}).get('sha256') == builder['output_sha256']]
+    require(len(matched) == 1 and gap in matched[0]['gaps'] and builder['native_comparisons'].keys()
+            == builder['native_archives'].keys(), 'unbound native inventory')
+    record = matched[0]
+    record['native_comparisons'] = builder['native_comparisons']
+    record['gaps'].remove(gap)
+    service['properties'] = [p for p in service['properties'] if p != {'name': 'maz:inventory-gap', 'value': gap}]
 
 
 def audit(cache, found, crates, bom, syft=None):
@@ -710,6 +851,8 @@ def audit(cache, found, crates, bom, syft=None):
                     and any(child.get('bom-ref') == service['bom-ref'] + '/rebuilt'
                             and child.get('hashes') == [{'alg': 'SHA-256', 'content': builder['output_sha256']}]
                             for child in service.get('components', []))):
+                if builder.get('native_comparisons') and not builder['gaps']:
+                    attach_native(records, service, builder)
                 for name, info in builder['native_archives'].items():
                     service.setdefault('components', []).append(component(
                         'file', name, info['version'], service['bom-ref'] + '/native/' + name,

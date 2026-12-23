@@ -505,8 +505,8 @@ def include_controls(record, controls):
     record['not_evaluated'] = [n for n in record['not_evaluated'] if n['scope'] != 'other_groups']
     record['not_evaluated'].append({
         'scope': 'other_groups', 'requirement': '〈定義：驗收群組〉',
-        'reason': '已執行所列案例。仍缺完整逐條驗收、E2 擁有權正向驗證、線上模型供應商驗證、'
-                  '完整基準線情境及事前登錄的信賴區間評估。'})
+        'reason': '已執行所列案例。仍缺完整逐條驗收、E2 遠端專案擁有權實測、線上模型供應商驗證、'
+                  '基準線核准與移除流程及事前登錄的信賴區間評估。'})
     if record['overall_status'] == 'passed':
         record['overall_status'] = 'partial'
 

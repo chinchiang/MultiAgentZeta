@@ -37,5 +37,6 @@
       "parser.go no longer substitutes variables from the parsed map. TestSubstitutions and TestExpanding require literal references."
     ],
     "scope": "Production Go files and module metadata only. This is a local replacement, not the upstream release."
-  }
+  },
+  "fork_version": "sha256:a566fa17ac15b1171e83ca582a3fbde0d4ca4f3346b87225abaacf7c6239b8cb"
 }

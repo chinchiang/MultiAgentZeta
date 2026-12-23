@@ -144,3 +144,19 @@ GoTrue 的本機 godotenv 分支與上游 [v1.5.1](https://github.com/joho/godot
 儲存庫管理員可從 Settings → Rules → Rulesets → New ruleset → Import a ruleset 匯入 [main.json](.github/rulesets/main.json)。先檢查是否已有重疊規則，再核對對象為 main、狀態為 Active、無略過者。規則禁止刪除與強制推送，要求至少一位覆核者核准、最新推送由他人核准、舊核准失效、對話已解決、分支同步，以及 GitHub Actions 的 audit 和三個 Python 版本檢查通過。僅將檔案提交到倉庫不會啟用規則。
 
 環境與發布工作依變更路徑觸發。將它們設為每個 PR 都必須回報的狀態前，須先確保所有 PR 都有相應工作，避免純文件 PR 無限等待。發布候選仍須逐項檢查 env-tests、release-acceptance 與可信建置簽署證明。
+
+## 2026-12-24 編譯器與來源覆核
+
+PostgREST 16.8-maz.3 只在拋棄式編譯容器更新 zlib 與 Linux UAPI 標頭。下載時核對 SHA-256。選版時以已鎖定的編譯容器內 Debian 金鑰驗證 trixie 和 sid 的 InRelease 簽章、Packages.xz 摘要與套件摘要。sid 僅用於 linux-libc-dev 標頭，不安裝主機核心。回復時同步還原重建輸入、編譯證據、二進位摘要及支援矩陣，重跑 E1 和稽核。
+
+[逐筆核對表](docs/toolkit/compiler-review.tsv)以 [#208 原始稽核](https://github.com/chinchiang/MultiAgentZeta/actions/runs/51351937966) 的 3 筆 Critical、105 筆 High 與 322 筆 Unknown 為分母。使用 `python3 -I toolkit/tools/compiler_review.py audit.json compiler.json debian.json` 重算，第二個輸入為本機 `compiler_scan` 的原始紀錄，第三個為 [Debian 公告快照](https://security-tracker.debian.org/tracker/data/json)。表首列出三份輸入摘要。每列保留原始嚴重度、重新掃描結果、來源套件與實際連結檔案。比較欄用 dpkg 版本規則對照 Debian sid 的來源修補版本，跨發行版比較不能證明修補適用性。未命中也不能據以核准例外。
+
+- [CVE-2026-143060](https://security-tracker.debian.org/tracker/CVE-2026-143060) 涉及核心 ksmbd。標頭包清單僅容許 UAPI、include 與共用資料目錄，仍需另查執行主機核心。
+- [CVE-2023-45853](https://security-tracker.debian.org/tracker/CVE-2023-45853) 涉及 MiniZip。兩個 zlib 套件均來自 trixie，並保留動態與靜態符號檢查。Bookworm 掃描器仍列出上述三筆時，維持阻擋。
+- 逐一核對 13 個靜態庫的來源版本與摘要。9 個以 Debian 套件比對，另 4 個比對 [PostgreSQL 15](https://www.postgresql.org/support/security/15/) 和 [libffi](https://github.com/libffi/libffi/security/advisories) 的修補版本。基準公告 ID 與修補版本見 `toolkit/rebuild/native-fixes.json`。線上資料缺頁、舊紀錄消失、格式改變或新增未修補公告均須覆核。靜態執行檔的 Syft 清單與 Trivy 公告結果仍需分開檢查。
+- [HSEC-2023-0007](https://haskell.github.io/security-advisories/advisory/HSEC-2023-0007.html) 追加檢查 PostgREST 與鎖定的 Hackage 套件中 .hs、.lhs、.hsc 檔案。出現 readFloat 識別字即停止重建。這不涵蓋 GHC 預編譯套件內聯與生成程式碼，保留版本命中。
+- Auth 的 godotenv 本機版本取自排序後、無空白的三份生產檔案摘要 JSON 的 SHA-256。另核對 Go 執行檔內的替換路徑、來源提交和執行檔摘要。上游 v1.5.1 僅用來比對差異。保留分支特有公告的覆核缺口。
+
+此次表內的 430 筆由同一套規則逐筆分類。Critical 3 筆均達到或高於參考修補版。High 有 88 筆達到或高於、11 筆低於、6 筆無法比對。Unknown 依序為 315、3、4 筆。使用 2026-12-23 19:14 UTC 的 Trivy 資料庫重掃新編譯環境，仍列 3 筆 Critical、117 筆 High、296 筆 Unknown。公告與嚴重度會變動，重掃總數與原始清單的比較分母不同。
+
+CI 的 `audit.json` 包含多個檢查。以 `jq '.checks[] | select(.target | startswith("postgrest-compiler@")) | del(.target)' audit.json > compiler.json` 取出待比對的編譯器紀錄。重算時以同一次提交的鎖定檔與證據為準，使用新下載的 Debian 公告時另存結果與摘要，保留歷史表。

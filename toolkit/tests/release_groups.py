@@ -13,14 +13,14 @@ if __name__ == '__main__':
 from toolkit import transport
 
 # Each selection runs under the same Python as the acceptance set on a clean E1 host.
-# E2 is outside v0.1. Its negative boundary case cannot certify E2 ownership checks.
+# E2 is outside v0.1. Synthetic readback cannot certify an actual project.
 SUITES = {
     'AG-03': ('sandbox.SandboxEnv', 'e1.IsolationProblems', 'e1.BuildInTheSandboxEnv'),
     'AG-04': ('budget.CostLedgerTests', 'model_review_path.AModelCannotRaiseTheRunsLimits'),
     'AG-05': ('resume', 'e1.StoppingTheStackIsNotBrokenInto', 'scan.AbortedRunEnv', 'report.AbortAndCleanup'),
     'AG-06': ('report.TheMinimumEvidencePackage', 'report.EvidenceReferences', 'scan.CommitBindingEnv'),
     'AG-07': ('coverage', 'report.UnsupportedItems'),
-    'AG-09': ('authorization.RunProblem.test_the_sample_and_the_environment_must_be_targets',),
+    'AG-09': ('release_controls.Ownership', 'authorization.RunProblem.test_the_sample_and_the_environment_must_be_targets',),
     'AG-10': ('observation_isolation', 'e1.ObserverRoleEnv', 'scan.EvidenceChannelsEnv'),
     'AG-11': ('model_review', 'budget.InputBudgetTests', 'model_review_path.WhatATaskComesTo'),
     'AG-12': ('confirmation_list_cli', 'review.ApplyToReport', 'review.SyncIgnoresWhatIsNotADecision', 'second_approval.ProposingAndApproving'),
@@ -81,7 +81,7 @@ def collect():
     passed = all(r['result'] == 'passed' for r in groups.values())
     doc = {'commit': revision, 'groups': groups, 'selected_checks_passed': passed,
            'scope': 'supplemental v0.1 controls only, not release approval',
-           'limitations': ['AG-09 rejects mismatched E2 authorization only', 'AG-15 uses offline adapter fixtures',
+           'limitations': ['AG-09 replays synthetic ownership evidence only', 'AG-15 uses offline adapter fixtures',
                            'AG-22 checks finite controls only, not population inference']}
     return doc
 

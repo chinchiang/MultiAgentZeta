@@ -5,6 +5,8 @@ import gzip
 import hashlib
 from http.client import IncompleteRead
 import io
+import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -29,6 +31,12 @@ GO = ('https://dl.google.com/go/go1.27.5.linux-amd64.tar.gz',
 AUTH = ('https://codeload.github.com/supabase/auth/tar.gz/2732acc2ae3ded09b71f5964decc631b8a2fe6bb',
         'ab833d2e584e6ffd3477cd620308c978b71167780bf49aa233517f04ba3f1630')
 REST = {
+    'headers.deb': ('https://snapshot.debian.org/archive/debian/20261223T210000Z/pool/main/l/linux/linux-libc-dev_7.3.11-1_all.deb',
+                    '6a674c8381c174c280cc5e8779d67113c485246568cf5ddf2e0c2acac183f697'),
+    'zlib1g.deb': ('https://deb.debian.org/debian/pool/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb',
+                    '8c27c342230503b73dfde629642c3b352e87b554e06d60cf58772f236a305ceb'),
+    'zlib1g-dev.deb': ('https://deb.debian.org/debian/pool/main/z/zlib/zlib1g-dev_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb',
+                    '88ebb839a7a54c97dceb647e2a2bfa2451d6f440801ceef3d56f654022637eb9'),
     'ffi.tgz': ('https://github.com/libffi/libffi/releases/download/v3.8.3/libffi-3.8.3.tar.gz',
                 'ec4eced49619165c5a18a66b00a0a501250e74eb1b0e7b6547c8beabf95a98e2'),
     'seccomp.deb': ('https://deb.debian.org/debian/pool/main/libs/libseccomp/libseccomp2_2.6.2-2_amd64.deb',
@@ -86,6 +94,28 @@ def check_fork(fork, files):
         checked((fork / filename).read_bytes(), digest)
 
 
+def fork_version(evidence):
+    files = evidence['files']
+    if (evidence['module'] != './internal/forks/godotenv'
+            or not AUTH[0].endswith('/' + evidence['revision']) or len(evidence['revision']) != 40
+            or set(files) != {'godotenv.go', 'parser.go', 'go.mod'}
+            or not all(re.fullmatch('[0-9a-f]{64}', value) for value in files.values())):
+        raise ValueError('unexpected local module identity')
+    encoded = json.dumps(files, sort_keys=True, separators=(',', ':')).encode()
+    version = 'sha256:' + hashlib.sha256(encoded).hexdigest()
+    if version != evidence['fork_version']:
+        raise ValueError('local module version mismatch')
+    return version
+
+
+def check_embedded_fork(metadata):
+    lines = [line.split() for line in metadata.splitlines()]
+    pins = [i for i, line in enumerate(lines) if line[:2] == ['dep', 'github.com/joho/godotenv']]
+    if (len(pins) != 1 or lines[pins[0]][2:] != ['v1.5.1']
+            or lines[pins[0] + 1:pins[0] + 2] != [['=>', './internal/forks/godotenv', '(devel)']]):
+        raise ValueError('missing embedded godotenv replacement')
+
+
 def auth(cache, work):
     for dep in (GO, AUTH):
         with tarfile.open(fileobj=io.BytesIO(fetch(cache, *dep))) as source:
@@ -93,8 +123,7 @@ def auth(cache, work):
     source, = work.glob('auth-*')
     fork = source / 'internal/forks/godotenv'
     evidence = transport.read_json(ROOT / 'toolkit/auth-source.json')
-    if not AUTH[0].endswith('/' + evidence['revision']):
-        raise ValueError('unexpected GoTrue source')
+    fork_version(evidence)
     check_fork(fork, evidence['files'])
     for path in ('internal/utilities/postgres.go', 'internal/hooks/hookspgfunc/hookspgfunc_test.go'):
         file = source / path
@@ -114,6 +143,9 @@ def auth(cache, work):
     subprocess.run(['go', 'test', '-tags=purego', '-mod=readonly', './...'], cwd=fork, env=env, check=True, timeout=300)
     go('build', '-tags=purego', '-mod=readonly', '-buildvcs=false', '-trimpath', '-ldflags',
        '-X github.com/supabase/auth/internal/utilities.Version=v2.200.0-maz.1', '-o', str(work / 'auth'), '.')
+    metadata = subprocess.check_output(['go', 'version', '-m', str(work / 'auth')], env=env, cwd=source,
+                                       text=True, timeout=30)
+    check_embedded_fork(metadata)
     go('mod', 'verify')
     if any((source / file).read_bytes() != (LOCK / file).read_bytes() for file in ('go.mod', 'go.sum')):
         raise ValueError('Go lock changed')
@@ -140,6 +172,18 @@ def package(cache, key, pin):
     return pkg, data, key + '/' + name + '.cabal', revision
 
 
+def check_numeric_sources(data):
+    """Reject direct references even if the linker would inline or discard them."""
+    count = 0
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        for entry in archive:
+            if entry.isfile() and entry.name.endswith(('.hs', '.lhs', '.hsc')):
+                count += 1
+                if re.search(rb'\breadFloat\b', transport.read_bounded(archive.extractfile(entry), 16 * 1024 * 1024)):
+                    raise ValueError('review readFloat reference before rebuilding')
+    return count
+
+
 def sources(cache, path):
     pins = transport.read_json(LOCK / 'hackage.json')
     with tarfile.open(path, 'w') as arc:
@@ -147,6 +191,8 @@ def sources(cache, path):
         add(arc, 'minimize.sh', (LOCK / 'minimize.sh').read_bytes())
         for name, pin in REST.items():
             data = fetch(cache, *pin)
+            if name == 'rest.tgz' and not check_numeric_sources(data):
+                raise ValueError('missing PostgREST sources')
             if name.endswith('.tgz'):
                 add(arc, name[:-4] + '.tar', gzip.decompress(data))
             else:
@@ -154,6 +200,7 @@ def sources(cache, path):
         stream = io.BytesIO()
         with tarfile.open(fileobj=stream, mode='w:gz') as index, concurrent.futures.ThreadPoolExecutor(6) as pool:
             for pkg, data, filename, revision in pool.map(lambda key: package(cache, key, pins[key]), sorted(pins)):
+                check_numeric_sources(data)
                 add(arc, f'package/{pkg}.tar.gz', data)
                 add(index, filename, revision)
         add(arc, '00-index.tar.gz', stream.getvalue())
@@ -196,8 +243,8 @@ def validate_evidence(files, binary, lock):
         raise ValueError('no positive control for readFloat')
     if b'zipOpenNewFileInZip' in files['zlib.symbols'] or b' deflate' not in files['zlib.symbols']:
         raise ValueError('unexpected zlib symbol table')
-    if not all(path in (b'/.', b'/usr') or path.startswith((b'/usr/include/', b'/usr/share/'))
-               or path in (b'/usr/include', b'/usr/share') for path in files['headers.list'].splitlines()):
+    if not all(path in (b'/.', b'/usr') or path.startswith((b'/usr/include/', b'/usr/share/', b'/usr/lib/linux/uapi/'))
+               or path in (b'/usr/include', b'/usr/share', b'/usr/lib', b'/usr/lib/linux', b'/usr/lib/linux/uapi') for path in files['headers.list'].splitlines()):
         raise ValueError('unexpected kernel header package content')
 
 

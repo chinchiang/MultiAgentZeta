@@ -138,6 +138,7 @@ class Resuming(unittest.TestCase):
     # --- resuming after an abort that left a report ------------------------------------------------------
 
     def test_a_judged_case_is_carried_over_and_not_sent_again(self):
+        """TK-RUN-003. Completed requests are never replayed."""
         m = three_reads()
         per_case = self.requests_of_one_case(m)
         code, _, _, _ = self.main(m, 'first', signals_at=(per_case + 1, 1))  # aborted at the start of R2

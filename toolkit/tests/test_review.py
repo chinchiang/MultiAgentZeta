@@ -307,6 +307,7 @@ class RecordFiles(ControlZone):
     sync that fails half-way keeps what it wrote."""
 
     def test_sync_writes_the_decisions_and_gives_the_new_digest(self):
+        """TK-HRV-003. The control record persists accepted decisions under a new digest."""
         control.write(self.path, record(issue=7), self.source)
         events, comments = self.reasoned_reject(7, 9001)
         digest = review.sync_file(self.path, self.roles_path, self.roles_digest, FakePlatform(events, comments),

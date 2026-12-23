@@ -8,7 +8,7 @@ test "$(ls /sys/class/net)" = lo
 echo 'f179abe4440cd9a70e40485095c7c47f030eddae86623d2fdd7dc5159b2b298a  /var/lib/dpkg/status' | sha256sum -c -
 cp /var/lib/dpkg/status initial.status
 export DEBIAN_FRONTEND=noninteractive
-dpkg -i seccomp.deb
+dpkg -i headers.deb zlib1g.deb zlib1g-dev.deb seccomp.deb
 apt-get -y --no-download purge curl git git-man libcurl3-gnutls libcurl4 libexpat1 \
     libldap-2.5-0 libsqlite3-0 libncurses-dev libncurses6 libncursesw6 dpkg-dev \
     libdpkg-perl libperl5.36 perl-modules-5.36 perl
@@ -84,7 +84,7 @@ test ! -e /usr/lib/systemd/systemd-homed
 test ! -e /usr/lib/x86_64-linux-gnu/libacl.so.1.1.2301
 if perl -MArchive::Tar -e 1 2>/dev/null; then exit 1; fi
 dpkg -L linux-libc-dev > headers.list
-if grep -Ev '^(/\.|/usr|/usr/(include|share)(/.*)?)$' headers.list; then exit 1; fi
+if grep -Ev '^(/\.|/usr|/usr/(include|share|lib/linux/uapi)(/.*)?|/usr/lib(/linux)?)$' headers.list; then exit 1; fi
 nm -g --defined-only /usr/lib/x86_64-linux-gnu/libz.a > zlib.symbols
 nm -D --defined-only /usr/lib/x86_64-linux-gnu/libz.so.1 >> zlib.symbols
 grep -q ' deflate$' zlib.symbols

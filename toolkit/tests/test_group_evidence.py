@@ -40,6 +40,8 @@ class GroupEvidence(unittest.TestCase):
                 record = group_evidence.collect([path])
                 self.assertEqual(record['groups']['AG-02']['case_result'], status)
                 self.assertFalse(group_evidence.complete(record))
+            with self.assertRaisesRegex(ValueError, 'unfiltered CI'):
+                group_evidence.collect([path], full=True)
             with patch.object(group_evidence.env_tests, '_head', return_value='other'):
                 with self.assertRaisesRegex(ValueError, 'another revision'):
                     group_evidence.for_release([path])
@@ -49,3 +51,17 @@ class GroupEvidence(unittest.TestCase):
                 path.write_text(content)
                 with self.assertRaises(ValueError):
                     group_evidence.collect([path])
+
+    def test_referenced_case_is_not_independent_acceptance(self):
+        name = 'toolkit.tests.test_scan.VulnerableRunEnv.test_read_create_update_delete_are_judged_separately'
+        index = group_evidence.requirement_index({name: {'run': 'ok'}})
+        self.assertEqual(len(index), 141)
+        linked = [key for key, evidence in index.items() if name in evidence['tests']]
+        self.assertEqual(len(linked), 1)
+        row = index[linked[0]]
+        self.assertEqual(row['case_result'], 'passed')
+        self.assertEqual(row['tests'][name]['reference'], 'method')
+        self.assertEqual(index['TK-VAL-004']['case_result'], 'not_evaluated')
+        self.assertTrue(all(r['acceptance'] == 'not_evaluated' for r in index.values()))
+        skipped = group_evidence.requirement_index({name: {'run': 'skipped'}})
+        self.assertEqual(skipped[linked[0]]['case_result'], 'incomplete')

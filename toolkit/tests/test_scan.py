@@ -296,6 +296,7 @@ class VulnerableRunEnv(unittest.TestCase):
         self.assertEqual(self.report['status'], 'completed', why_not_judged(self.report))
 
     def test_read_create_update_delete_are_judged_separately(self):
+        """TK-DYN-007. Check each operation against its own expected outcome."""
         self.assertEqual(judgement_results(self.report), EXPECTED['vulnerable'], why_not_judged(self.report))
 
     def test_one_confirmed_finding_per_failed_test(self):

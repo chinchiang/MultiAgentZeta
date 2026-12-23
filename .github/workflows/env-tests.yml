@@ -169,6 +169,18 @@ jobs:
           set -eo pipefail
           .venv/bin/python -I toolkit/tools/env_tests.py --ci 2>&1 | tee "$RUNNER_TEMP/env-tests.log"
 
+      - name: Index executed cases by requirement
+        if: matrix.check == 'env-tests'
+        run: .venv/bin/python -I toolkit/tools/group_evidence.py --full "$RUNNER_TEMP/env-tests.log" > "$RUNNER_TEMP/requirements.json"
+
+      - name: Retain requirement evidence without raw logs
+        if: matrix.check == 'env-tests'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: requirements-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/requirements.json
+          if-no-files-found: error
+
       - name: Annotate failed test names
         if: failure()
         run: |

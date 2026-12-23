@@ -372,3 +372,95 @@ class Policy(unittest.TestCase):
             sc.check_installed('db', {(p, '1.37.0-r34'): None for p in ('busybox', 'busybox-binsh', 'ssl_client')})
         with self.assertRaises(ValueError):
             sc.check_installed('kong', {('login', '1:4.13+dfsg1-4ubuntu3.2'): None})
+
+
+class RebuildChecks(unittest.TestCase):
+    def test_vendor_input_and_pagination(self):
+        pg = '<tr><td>CVE-2026-12345</td><td>15</td><td>16.2, 15.20</td></tr>'
+        issue = dict(package={'name': 'libffi'}, patched_versions='3.8.3', vulnerable_version_range='< 3.8.3')
+        row = dict(ghsa_id='GHSA-1234-5678-9012', withdrawn_at=None, vulnerabilities=[issue])
+        fixes = sc.source_fixes(pg, [row])
+        self.assertEqual(fixes['postgresql'], {'CVE-2026-12345': '15.20'})
+        for html, rows in [(pg, []), (pg, [row, row]), ('', [row]), (pg + pg, [row]),
+                           (pg.replace('15.20', 'unknown'), [row]), (pg, [dict(row, withdrawn_at='today')])]:
+            with self.assertRaises(ValueError):
+                sc.source_fixes(html, rows)
+        url = 'https://api.github.com/repositories/321154/security-advisories?per_page=100&after=abc%3D'
+        link = f'<{url}>; rel="next"'
+        self.assertEqual(sc.next_advisories(link), url)
+        for bad in [link + link, link.replace('321154', '99'), link.replace('github.com', 'example.invalid')]:
+            with self.assertRaises(ValueError):
+                sc.next_advisories(bad)
+
+    def test_static_comparisons_do_not_suppress_scanner_results(self):
+        files = {'libpq.a': dict(package='postgresql', version='15.20'),
+                 'libz.a': dict(package='zlib1g-dev', version='1:1.3')}
+        hit = dict(package='zlib1g-dev', version='1:1.3', severity='CRITICAL', id='issue', fixed='')
+        record = dict(native_archives=files, findings=[hit], target='builder',
+                      linked_debian_findings=sc.native_advisories(files, [hit]))
+        sc.assess_compiler(record)
+        self.assertEqual(hit['assessment']['archives'], ['libz.a'])
+        self.assertEqual(sc.decide([record], {}), 'blocked')
+        fixes = {'postgresql': {'old': '15.20', 'new': '15.21'}}
+        result = sc.assess_archives(record, {('zlib1g-dev', '1:1.3')}, fixes)
+        self.assertEqual(result['libpq.a']['matches'], ['new'])
+        self.assertEqual(result['libz.a']['matches'], ['issue'])
+        with self.assertRaises(ValueError):
+            sc.assess_archives(record, {}, fixes)
+        gap = 'static native library advisory coverage incomplete'
+        service = dict(properties=[{'name': 'maz:inventory-gap', 'value': gap}])
+        rest = dict(rebuilt_binary={'sha256': 'digest'}, gaps=[gap, 'unscanned'])
+        builder = dict(output_sha256='wrong', native_archives=files, native_comparisons=result)
+        with self.assertRaises(ValueError):
+            sc.attach_native([rest], service, builder)
+        sc.attach_native([rest], service, dict(builder, output_sha256='digest'))
+        self.assertEqual(rest['gaps'], ['unscanned'])
+        self.assertEqual(service['properties'], [])
+
+    def test_fork_version_is_bound_to_reviewed_files_and_locked_build(self):
+        source = sc.transport.read_json(sc.ROOT / 'toolkit/auth-source.json')
+        module = source['module']
+        fork = dict(name=module, version='unknown')
+        item = dict(components=[fork])
+        record = dict(local_module_source=source, rebuilt_binary=sc.security_layer.binary_pin('auth'),
+                      gaps=['unversioned component: ' + module])
+        with self.assertRaises(ValueError):
+            sc.identify_fork(item, record)
+        with self.assertRaises(ValueError):
+            sc.rebuild.fork_version(dict(source, files={**source['files'], 'parser.go': '0' * 64}))
+        record['verified_go_snapshot'] = source['advisory_snapshot']
+        sc.identify_fork(item, record)
+        self.assertEqual(fork['version'], source['fork_version'])
+        self.assertIn('review pending', record['gaps'][0])
+
+    def test_direct_numeric_reference_blocks_even_before_linking(self):
+        for text in (b'Numeric.readHex', b'import Numeric (readFloat)'):
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode='w') as tar:
+                sc.rebuild.add(tar, 'Numeric.hs', text)
+            if text.endswith(b'Hex'):
+                self.assertEqual(sc.rebuild.check_numeric_sources(data.getvalue()), 1)
+            else:
+                with self.assertRaisesRegex(ValueError, 'readFloat'):
+                    sc.rebuild.check_numeric_sources(data.getvalue())
+
+    def test_compiler_cross_check_preserves_unassessed_rows(self):
+        from toolkit.tools import compiler_review
+        before = {'findings': [dict(id='CVE-1', package='zlib1g-dev', severity='CRITICAL', version='1:1.0'),
+                               dict(id='unknown', package='other', severity='UNKNOWN', version='1')]}
+        after = {'findings': [], 'native_archives': {'libz.a': dict(package='zlib1g-dev', version='1:1.3')}}
+        tracker = {'zlib': {'CVE-1': {'releases': {'sid': dict(status='resolved', fixed_version='1:1.2')}}}}
+        rows = list(compiler_review.review(before, after, tracker, {'zlib1g-dev': '1:1.3'}))
+        self.assertEqual(rows[0][9:11], ['at_or_above', 'libz.a'])
+        self.assertEqual(rows[1][9], 'unverified')
+        self.assertEqual(compiler_review.compare('1.0~rc1', '1.0'), 'below')
+        with self.assertRaises(ValueError):
+            compiler_review.compare('bad', '1.0')
+
+    def test_go_metadata_requires_exact_replacement_of_the_pinned_dependency(self):
+        dep = '\tdep\tgithub.com/joho/godotenv\tv1.5.1\n'
+        lines = dep + '\t=>\t./internal/forks/godotenv\t(devel)\t\n'
+        sc.rebuild.check_embedded_fork(lines)
+        for wrong in ('', dep, lines * 2, lines.replace('1.5.1', '1.5.2'), lines.replace('forks', 'old')):
+            with self.assertRaises(ValueError):
+                sc.rebuild.check_embedded_fork(wrong)

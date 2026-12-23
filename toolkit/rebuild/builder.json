@@ -1,17 +1,17 @@
 {
   "compiler": "registry-1.docker.io/library/haskell@sha256:163f0f5d06a062fcaa73ead99181d76405c6a8a0de93e3c8a3057621c7f4bc5c",
-  "rest": "d4faf08db0549f4ed3ad9ef322576f04b69f07456d67f0f829052a3e5f6a3790",
+  "rest": "44204ddf9556b0d0ee96138b27c2cfb5d39c218a321c5ebc47be107535789a45",
   "files": {
     "initial.status": "f179abe4440cd9a70e40485095c7c47f030eddae86623d2fdd7dc5159b2b298a",
-    "builder.status": "2554ad458ede905d773e8b23a975c6ee341dad44b748286d93be45301c5ae603",
+    "builder.status": "56aa4f7145b3d653e848c965daa2fd3f677f982fee8a1f9fde3c986205d8d2c4",
     "os-release": "59a77b5f2666d9c85c489bd1911a6eebbd91ef22fe48b90a3b75f1b21f3844d4",
     "debian_version": "0e6ef511d8279cbe816b3596bdda9302016f5e29f6d16814b84ea7cbc12b3ffe",
-    "headers.list": "5a9f01db70be966905bd9a4c9edd33af8b094723dbe83f0ec440dc793733f3b3",
-    "zlib.symbols": "824a15f04e483713f56f9e92c0eab11f3d651cda8dfa94006a95600243d0ce41",
+    "headers.list": "ad04fa7695cbff6b21a6963311edac341c2328d41cefa7de55ee1087ce88cc26",
+    "zlib.symbols": "e2ce12e0c5056d3f1f0b8710fc0fb29142c67d2663de2cc7bda4f2beb9283c10",
     "numeric.symbols": "8f85acfdcc8738f0a33178e6403857698ad8e6cb516f35d0dd4ca187d9835ef9",
     "linked.txt": "6a673c29f096eafc8c148074e1b341d39abfd4f72bc9f2b7d63e4a222802b3f7",
-    "native.sha256": "9d8be29cb2e42cb1447fb0a3831b5e6106c5524284e473876dda2dec75ae6bd7",
-    "numeric.map": "33ec20add84a5c993030b1f58877d2b8a4717a9383db0f303a54764a3137dafc"
+    "native.sha256": "47c36e6b4961523a43917f8031ee4d98afc4d55365260f580a3fa4919ae4fdb4",
+    "numeric.map": "c296fcd467875ba1a9fcf2bea5347ca05f3d5632bec080eba3fd02d08ab11486"
   },
   "packages": {
     "builder.status": [
@@ -537,7 +537,7 @@
       ],
       [
         "linux-libc-dev",
-        "6.1.195-1"
+        "7.3.11-1"
       ],
       [
         "login",
@@ -621,11 +621,11 @@
       ],
       [
         "zlib1g",
-        "1:1.2.13.dfsg-1+deb12u1"
+        "1:1.3.dfsg+really1.3.1-1+deb13u1"
       ],
       [
         "zlib1g-dev",
-        "1:1.2.13.dfsg-1+deb12u1"
+        "1:1.3.dfsg+really1.3.1-1+deb13u1"
       ]
     ],
     "initial.status": [
