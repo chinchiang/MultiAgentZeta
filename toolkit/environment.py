@@ -139,6 +139,7 @@ class Operations:
             raise LimitReached(f'{what} not made: the run has used its {self.request_limit} requests')
         self.requests += 1
 
+    # TK-DYN-009: the actor channel uses the data API and the actor token only.
     def request(self, identity, method, path, body=None, api_key='anon-jwt', prefer='return=representation',
                 timeout=15):
         """An actor request through the data API, as the given identity. Returns (status, parsed body)."""
@@ -166,6 +167,7 @@ class Operations:
         except (json.JSONDecodeError, ValueError):
             return status, UnparsedBody(text)
 
+    # TK-IDN-007: the result goes to the judge, outside the actor request path.
     def observe(self, marker):
         """Template document-row-state-v1 as the observer (observer.ObservationFailed when it cannot read)."""
         self._count('observer read')

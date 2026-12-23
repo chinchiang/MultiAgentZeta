@@ -1235,7 +1235,9 @@ class DisclosureInNonTargetRowsAndNonArrayBodies(unittest.TestCase):
                 self.assertFalse(rec['checks']['no_disclosure_or_change'])
                 self.assertEqual(len(rep['findings']), 1)
                 self.assertEqual(rep['findings'][0]['status'], 'confirmed')
-                self.assertNotIn('secret', str(rep))
+                # The local scan adds project_secrets metadata. No raw response value may be retained.
+                for value in attempt[1][0].values():
+                    self.assertNotIn(value, str(rep))
 
     def test_marker_in_json_object_array_or_plain_text_under_any_status_fails_and_creates_finding(self):
         marker = 'MARK-A-ALICE-PRIVATE'

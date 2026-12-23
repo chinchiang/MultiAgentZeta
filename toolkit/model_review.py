@@ -150,6 +150,7 @@ def _parsed(answer, items):
 SCAN_FAILED = 'secret_scan_failed'  # TK-SEC-002: the content was not sent, or the answer was not used
 
 
+# TK-ARC-002, TK-ARC-003, TK-IDN-007: construct model input without execution evidence or credentials.
 def request_for(task, slice_, review_bundle, entry=None, requirements=None):
     """The request of one task (or one part of it): everything the model is sent, before masking."""
     items = applicable(review_bundle['checklist'], task)
@@ -264,6 +265,7 @@ def _candidate_errors(candidate):
             for e in sorted(_CANDIDATE_VALIDATOR.iter_errors(candidate), key=lambda e: list(e.absolute_path))]
 
 
+# TK-MOD-005: bind a named symbol to the cited span of this submission.
 def _location_problem(location, files):
     """Why a location is not in this commit, or None: the file is one of the project's, the lines are in it and
     the symbol, when given, is written in it."""
@@ -273,8 +275,8 @@ def _location_problem(location, files):
     first, last = location['lines']
     if first > last or last > len(text.splitlines()):
         return f'lines {first}-{last} are not in {location["file"]}'
-    if location.get('symbol') and location['symbol'] not in text:
-        return f'symbol {location["symbol"]!r} is not in {location["file"]}'
+    if location.get('symbol') and location['symbol'] not in '\n'.join(text.splitlines()[first - 1:last]):
+        return f'symbol {location["symbol"]!r} is not in {location["file"]} at lines {first}-{last}'
     return None
 
 
@@ -400,7 +402,7 @@ def refuse_write_access(adapter):
                          'no write or merge permission (TK-EVD-011)')
 
 
-def _project_secrets(scanner, project):
+def project_secrets(scanner, project):
     """What the project's files hold (TK-SEC-010, TK-SEC-011), or why that is not known."""
     if project is None:
         return {'scanned': False, 'problem': 'no project directory was given to the review'}
@@ -665,7 +667,7 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                'input_masked': sum(t['secrets']['input_masked'] for t in tasks),
                'output_masked': sum(t['secrets']['output_masked'] for t in tasks),
                'not_sent': [t['task_id'] for t in tasks if not t['secrets']['sent']],
-               'project': _project_secrets(scanner, project), 'limitations': list(SCAN_LIMITS)}
+               'project': project_secrets(scanner, project), 'limitations': list(SCAN_LIMITS)}
     record = _reviewed(review_bundle, adapter, tasks, candidates, found, rejected, secrets)
     record['injection'] = guard
     if reg_check is not None or route_dec is not None or ledger is not None:

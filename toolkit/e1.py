@@ -31,7 +31,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from toolkit import declaration_map, forward, sandbox, transport
+from toolkit import declaration_map, forward, image_guard, sandbox, transport
 
 RECIPE_FILE = 'build-recipe.json'
 SUPPORT_MATRIX = Path(__file__).with_name('support-matrix.json')
@@ -110,6 +110,7 @@ class Environment:
     measure: dict = field(default_factory=lambda: new_measure())  # 〈定義：環境建置的量測〉, over prepare and resets
     isolation: dict = field(default_factory=dict)  # 〈定義：E1 隔離〉: what was checked after the last start
     build: dict | None = None  # 〈定義：建置沙盒〉: the record of the build commands; None when the recipe has none
+    image_ids: dict = field(default_factory=dict)
     holds_host: bool = False  # this environment holds the host's E1 lock until it is destroyed
 
     @property
@@ -431,6 +432,7 @@ def _source_build(project_dir, recipe, matrix):
 
 # --- processes and HTTP ---------------------------------------------------------
 
+# TK-SBX-009: serialize E1 environments so cases cannot share a reset or seed.
 def _take_host():
     """Take the host's E1 lock (#117). Returns None, or why it cannot be had; nothing else is touched."""
     if _host['holders']:
@@ -517,12 +519,13 @@ COMMAND_SECONDS = 900  # how long one stack or docker command may take before th
 RESET_SECONDS = COMMAND_SECONDS
 
 
-def _run(cmd, timeout=COMMAND_SECONDS, stdin=None):
+def _run(cmd, timeout=COMMAND_SECONDS, stdin=None, docker_host=None):
     """A command in a session of its own (#118): a Ctrl-C at the terminal reaches the toolkit, which decides
     what to do, and not the command, which would stop halfway."""
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=stdin,
-                              env=transport.child_env(), start_new_session=True)
+                              env=transport.child_env() | ({"DOCKER_HOST": docker_host} if docker_host else {}),
+                              start_new_session=True)
     except (subprocess.TimeoutExpired, OSError, UnicodeDecodeError) as e:
         raise _CommandFailed(f'{Path(cmd[0]).name} {cmd[1] if len(cmd) > 1 else ""}: {type(e).__name__}') from e
 
@@ -548,7 +551,7 @@ def _psql(env, sql):
     """Run SQL as the provisioning identity (postgres, inside the db container)."""
     try:
         r = transport.docker_exec(f'supabase_db_{env.project_id}',
-                                  ['psql', '-U', 'postgres', '-d', 'postgres', '-At', '-v', 'ON_ERROR_STOP=1'],
+                                  ['psql', '-X', '-U', 'postgres', '-d', 'postgres', '-At', '-v', 'ON_ERROR_STOP=1'],
                                   stdin=sql, timeout=60)
     except (subprocess.TimeoutExpired, OSError, UnicodeDecodeError) as e:
         raise _CommandFailed(f'psql: {type(e).__name__}') from e
@@ -586,14 +589,108 @@ def _check_migrations(project_dir, recipe):
                                             'migrations are never skipped or added silently'))
 
 
-def _start(env):
+# Supabase CLI 2.122.0 uses these built-in request names. Only the verified
+# replacement from the support matrix may be inspected or created by these names.
+_CLI_TAGS = {
+    'db': 'public.ecr.aws/supabase/postgres:17.11.0.006',
+    'auth': 'public.ecr.aws/supabase/gotrue:v2.197.0',
+    'rest': 'public.ecr.aws/supabase/postgrest:v16.5',
+    'kong': image_guard.KONG_CLI_TAG,
+}
+
+
+def _verified_images(matrix):
+    """TK-SUP-002. Bind each CLI tag to the local ID carrying its exact repository digest."""
+    services = matrix.get('services')
+    if not isinstance(services, dict) or services.keys() != _CLI_TAGS.keys():
+        raise _CommandFailed('incomplete or unknown E1 service set')
+    images = {}
+    for service, pin in services.items():
+        image = pin.get('image') if isinstance(pin, dict) else None
+        digest = pin.get('digest') if isinstance(pin, dict) else None
+        cli_tag = _CLI_TAGS[service]
+        allowed = {cli_tag.rsplit(':', 1)[0]}
+        if service == 'kong':
+            allowed.add('public.ecr.aws/docker/library/kong')
+        if not (isinstance(image, str) and image.rpartition(':')[0] in allowed
+                and re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_.-]*', image.rpartition(':')[2])
+                and isinstance(digest, str) and re.fullmatch(r'sha256:[a-f0-9]{64}', digest)):
+            raise _CommandFailed(f'invalid image pin for {service}')
+        reference = image.rsplit(':', 1)[0] + '@' + digest
+        inspect = ['docker', 'image', 'inspect', '--format', '{{json .}}', reference]
+        result = _run(inspect)
+        if result.returncode:
+            if _run(['docker', 'pull', reference]).returncode:
+                raise _CommandFailed(f'cannot fetch the image for {service}')
+            result = _run(inspect)
+        try:
+            data = transport.loads_bounded(result.stdout)
+        except ValueError:
+            data = None
+        if (result.returncode or not isinstance(data, dict) or not isinstance(data.get('RepoDigests'), list)
+                or reference not in data['RepoDigests'] or not isinstance(data.get('Id'), str)
+                or not re.fullmatch(r'sha256:[a-f0-9]{64}', data['Id']) or data['Id'] in images.values()):
+            raise _CommandFailed(f'unverified source, digest or image ID for {service}')
+        images[cli_tag] = data['Id']
+    return images
+
+
+def _verified_start(env, container):
+    try:
+        actual = _run(['docker', 'inspect', '--type=container', '--format', '{{.Image}}', '--', container], timeout=60)
+    except _CommandFailed:
+        return False
+    if actual.returncode:
+        # Supabase CLI 2.122.0, internal/db/reset.restartServices, tolerates 404 for disabled services.
+        optional = {f'supabase_{name}_{env.project_id}' for name in ('storage', 'realtime', 'pooler')}
+        if container in optional and ('No such container' in actual.stderr or 'No such object' in actual.stderr):
+            raise image_guard.AbsentService
+        return False
+    return actual.stdout.strip() in env.image_ids.values()
+
+
+def _guarded_cli(env, matrix, command):
+    """TK-SUP-002. Only local Docker, with a private socket for the duration of this CLI command."""
+    child = transport.child_env()
+    if child.get('DOCKER_HOST', 'unix:///var/run/docker.sock') != 'unix:///var/run/docker.sock' or child.get('DOCKER_CONTEXT'):
+        raise _CommandFailed('E1 image verification requires the default local Docker socket')
+    env.image_ids = _verified_images(matrix)
+
+    try:
+        with image_guard.guard(env.image_ids, lambda container: _verified_start(env, container)) as guard:
+            result = _run(command, docker_host='unix://' + guard.server_address)
+            if guard.denied:
+                raise _CommandFailed(f'CLI image guard: {guard.denied}')
+            return result
+    except OSError as e:
+        raise _CommandFailed('could not initialize the local Docker image guard') from e
+
+
+def _verified_services(env, matrix):
+    """TK-SCP-001. Compare running container image IDs with the IDs verified before creation."""
+    containers = _containers(env)
+    if set(containers) != set(matrix['services']):
+        raise _CommandFailed('running services do not match the support matrix')
+    services = {}
+    for svc, c in containers.items():
+        pin = matrix['services'][svc]
+        actual = _run(['docker', 'inspect', '--type=container', '--format', '{{.Image}}',
+                       f'supabase_{svc}_{env.project_id}'], timeout=60)
+        if actual.returncode or actual.stdout.strip() != env.image_ids[_CLI_TAGS[svc]]:
+            raise _CommandFailed(f'running container image differs from the verified image for {svc}')
+        services[svc] = {'image': pin['image'], 'image_digest': pin['digest'], 'ports': c['ports']}
+    return services
+
+
+def _start(env, matrix):
     si = env.recipe['service_init']
     _create_network(env)
     _open_relays(env)
-    r = _run([env.cli, 'start', '--workdir', str(env.project_dir), '--network-id', env.network])
+    r = _guarded_cli(env, matrix, [env.cli, 'start', '--workdir', str(env.project_dir), '--network-id', env.network])
     if r.returncode:
         raise _Stop(Blocked('service_init', 'the stack failed to start (migrations and seed are applied at start)',
                             _tail(r.stdout + r.stderr)))
+    _verified_services(env, matrix)
     _read_status(env)
     _limit_stack(env)
     env.isolation = _check_isolation(env)
@@ -680,6 +777,7 @@ def _inside(path, directory):
     return path == directory or directory in path.parents
 
 
+# TK-ARC-002: the untrusted stack must have no path to control files or external networks.
 def isolation_problems(network, containers, env_network, project_dir, toolkit_dir, limits=None):
     """〈定義：E1 隔離〉 啟動後檢查: what makes a started stack unfit to be tested, from `docker network inspect`
     and `docker inspect` output. An empty list means every check held.
@@ -799,6 +897,8 @@ def _create_observer(env):
     tables = (env.recipe.get('observer') or {}).get('select_on') or []
     if not tables:
         return
+    # TK-IDN-005. psql's password prompt reads stdin and sends only a verifier.
+    # The database logs role DDL, so never interpolate the password into SQL.
     password = secrets.token_urlsafe(24)
     grants = ''.join(f'grant select on {t} to {OBSERVER_ROLE};\n' for t in tables)
     schemas = sorted({t.split('.')[0] for t in tables})
@@ -811,10 +911,14 @@ do $$ begin
     execute 'drop role {OBSERVER_ROLE}';
   end if;
 end $$;
-create role {OBSERVER_ROLE} login password '{password}' bypassrls nosuperuser nocreatedb nocreaterole noinherit;
-{usage}{grants}""")
-    except _CommandFailed as e:
-        raise _Stop(Blocked('auth', f'cannot create the observer role {OBSERVER_ROLE}', str(e))) from e
+create role {OBSERVER_ROLE} login bypassrls nosuperuser nocreatedb nocreaterole noinherit;
+{usage}{grants}
+\\password {OBSERVER_ROLE}
+{password}
+{password}
+""")
+    except _CommandFailed:
+        raise _Stop(Blocked('auth', f'cannot create the observer role {OBSERVER_ROLE}')) from None
     env.observer = {'role': OBSERVER_ROLE, 'password': password, 'select_on': list(tables),
                     'host': _db_address(env)}
 
@@ -836,8 +940,7 @@ def _login(env, name, email, password):
     status, body = _http('POST', f'{env.api_url}/auth/v1/token?grant_type=password',
                          {'apikey': env.anon_key}, {'email': email, 'password': password})
     if status != 200 or not isinstance(body, dict) or 'access_token' not in body:
-        raise _Stop(Blocked('auth', f'{name}: login failed (HTTP {status}); no other identity is substituted',
-                            json.dumps(body, ensure_ascii=False)[:2000]))
+        raise _Stop(Blocked('auth', f'{name}: login failed (HTTP {status}); no other identity is substituted'))
     return body
 
 
@@ -853,11 +956,18 @@ def _check_auth(env):
 
 def _open_session(env, name, email):
     """Give the identity a new password, log it in and keep its refreshed session."""
-    password = secrets.token_urlsafe(24)  # per-environment, held in memory only
-    updated = _psql(env, f"update auth.users set encrypted_password = extensions.crypt('{password}', "
-                         f"extensions.gen_salt('bf')) where email = '{email}' returning id;")
-    if not updated.strip():
-        raise _Stop(Blocked('auth', f'{name}: account {email} not found in the seeded data'))
+    # Generate the ephemeral credential in the same statement, keeping it out of logged SQL.
+    sql = ("with fresh as materialized (select encode(extensions.gen_random_bytes(24), 'hex') as pw) "
+           "update auth.users set encrypted_password = extensions.crypt(fresh.pw, extensions.gen_salt('bf')) "
+           f"from fresh where email = '{email}' returning fresh.pw;")
+    try:
+        updated = _psql(env, sql)
+    except _CommandFailed:
+        raise _Stop(Blocked('auth', f'{name}: test account provisioning failed')) from None
+    lines = updated.splitlines()
+    if len(lines) != 2 or lines[1] != 'UPDATE 1' or not re.fullmatch('[0-9a-f]{48}', lines[0]):
+        raise _Stop(Blocked('auth', f'{name}: could not provision one seeded account for {email}'))
+    password = lines[0]
     tokens = _login(env, name, email, password)
     status, refreshed = _http('POST', f'{env.api_url}/auth/v1/token?grant_type=refresh_token',
                               {'apikey': env.anon_key}, {'refresh_token': tokens['refresh_token']})
@@ -926,36 +1036,13 @@ def _containers(env):
     return out
 
 
-def _image_digest(image):
-    r = _run(['docker', 'image', 'inspect', '--format', '{{json .RepoDigests}}', image], timeout=60)
-    try:
-        digests = json.loads(r.stdout)
-    except json.JSONDecodeError:
-        return ''
-    return digests[0].split('@', 1)[1] if digests else ''
-
-
-def _without_registry(image):
-    """An image reference without its registry host: 'ghcr.io/supabase/kong:2.8.1' -> 'supabase/kong:2.8.1'.
-    The first component is a host when it has a dot or a port, or is localhost."""
-    first, _, rest = image.partition('/')
-    return rest if rest and ('.' in first or ':' in first or first == 'localhost') else image
-
-
 def service_in_matrix(pinned, image, digest):
-    """Whether a running service image is the one the support matrix pins (TK-SCP-001, 〈定義：建置配方最低內容〉
-    服務初始化與版本核對): the same repository, tag and content digest. The registry host is not compared: the
-    CLI pulls from a mirror registry when its first one fails, and a digest names the same content wherever it
-    was pulled from. Without a digest on both sides nothing is known to be the same."""
-    pinned = pinned or {}
-    return bool(digest) and digest == pinned.get('digest') and isinstance(pinned.get('image'), str) and (
-        _without_registry(pinned['image']) == _without_registry(image))
+    """TK-SCP-001. Match the full registry, repository, tag and content digest."""
+    return bool(image and digest and pinned and image == pinned.get('image') and digest == pinned.get('digest'))
 
 
 def _profile(env, tools, matrix, health):
-    services = {}
-    for svc, c in _containers(env).items():
-        services[svc] = {'image': c['image'], 'image_digest': _image_digest(c['image']), 'ports': c['ports']}
+    services = _verified_services(env, matrix)
     cli_entry = matrix['tools']['supabase-cli']
     version = _run([tools['supabase-cli'], '--version'], timeout=60).stdout.strip()
     engine = _run(['docker', 'version', '--format', '{{.Server.Version}}'], timeout=60).stdout.strip()
@@ -1038,7 +1125,7 @@ def prepare(project_dir, matrix=None):
         _check_migrations(project_dir, recipe)
         env = Environment(project_dir, _project_id(project_dir), recipe, tools['supabase-cli'],
                           measure=measure, build=build, holds_host=True)
-        _step('service_init', _start, env)
+        _step('service_init', _start, env, matrix)
         measure['initialization']['successes'] += 1
         _measured(measure['test_data'], _step, 'test_data', _check_test_data, env)
         _step('auth', _create_observer, env)
@@ -1086,11 +1173,13 @@ def reset(env, matrix=None):
         raise
 
 
+# TK-SBX-009: restore the E1 database and check its seed before reusing the environment.
 def _reset(env, matrix):
-    r = _run([env.cli, 'db', 'reset', '--workdir', str(env.project_dir), '--network-id', env.network])
+    r = _guarded_cli(env, matrix, [env.cli, 'db', 'reset', '--workdir', str(env.project_dir), '--network-id', env.network])
     if r.returncode:
         raise _Stop(Blocked('snapshot_reset', 'reset failed; environment isolated, later cases stop',
                             _tail(r.stdout + r.stderr)))
+    _verified_services(env, matrix)
     expected = sorted(env.recipe['test_data']['markers'])
     found = _seeded_markers(env)
     if found != expected:

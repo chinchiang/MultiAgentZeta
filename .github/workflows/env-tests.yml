@@ -15,6 +15,11 @@ on:
     # same name (digest no longer matches the support matrix) with no code change.
     - cron: '0 19 * * *'
   workflow_dispatch:
+    inputs:
+      release:
+        description: Check sealed sample reports in release mode and require the supply-chain policy
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,6 +47,8 @@ jobs:
     steps:
       # Actions are pinned by commit, as the toolkit's own tools are pinned by digest (TK-SUP-002).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
       # The Python the lock file's hashes were recorded for (toolkit/requirements.lock).
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
@@ -77,8 +84,7 @@ jobs:
 
       - name: Install toolkit dependencies (hash-pinned)
         run: |
-          python3 -m venv .venv
-          .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r toolkit/requirements.lock
+          bash toolkit/tools/install.sh
 
       - name: Pull the build images pinned by the support matrix
         # The sandbox runs a build image by its digest, so pulling it here changes nothing about what runs. Left
@@ -99,12 +105,19 @@ jobs:
         run: cargo build --locked --manifest-path rust/Cargo.toml
 
       - name: Run toolkit tests, environment tests included
-        # Service images are not pre-pulled or cached: supabase start pulls by tag, as on a
-        # user's machine, so a moved tag fails the digest check here too. The build images above are
-        # another matter: they are only ever pulled by digest.
+        # E1 verifies all service images before the CLI can create containers.
         env:
           MAZ_ENV_TESTS: '1'
-        run: .venv/bin/python -I -m unittest discover -s toolkit/tests -t . -v
+        run: |
+          set -eo pipefail
+          .venv/bin/python -I toolkit/tools/env_tests.py --ci 2>&1 | tee "$RUNNER_TEMP/env-tests.log"
+
+      - name: Verify release acceptance on fresh sealed reports
+        if: github.event_name == 'workflow_dispatch' && inputs.release
+        run: |
+          python3 -I docs/toolkit/tools/build.py --check
+          python3 -I toolkit/tools/rtm.py --check
+          .venv/bin/python -I toolkit/tests/acceptance_set.py run --mode release --env-log "$RUNNER_TEMP/env-tests.log" --out "$RUNNER_TEMP/acceptance-set"
 
       - name: Show containers on failure
         if: failure()
@@ -133,3 +146,8 @@ jobs:
           else
             gh api -X POST "repos/${GITHUB_REPOSITORY}/issues" -f title="$title" -f body="$body" > /dev/null
           fi
+
+
+  release-supply-chain:
+    if: github.event_name == 'workflow_dispatch' && inputs.release
+    uses: ./.github/workflows/supply-chain.yml

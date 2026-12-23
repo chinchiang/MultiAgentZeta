@@ -90,7 +90,11 @@ VERSIONED_PATHS = ('docs/toolkit/', 'GLOSSARY.md', 'docs/adr/', 'CODING_STANDARD
                    # and the tools the workflows run as a check: a tool that always passes weakens CI as much as a
                    # step removed from it (validate_workflow_tools holds the list to what the workflows run)
                    'toolkit/tools/check_docker_engine.py', 'toolkit/tools/check_rust_toolchain.py',
-                   'toolkit/tools/fetch-supabase-cli.sh', 'toolkit/tools/pull_build_images.py')
+                   'toolkit/tools/fetch-supabase-cli.sh', 'toolkit/tools/pull_build_images.py',
+                   'toolkit/tools/install.sh', 'toolkit/tools/rtm.py', 'toolkit/tools/supply-chain.sh',
+                   'toolkit/tools/supply_chain.py', 'toolkit/tools/synthetic-fixtures.sha256',
+                   'toolkit/tools/env_tests.py', 'toolkit/tools/group_evidence.py', 'toolkit/tests/group-cases.txt',
+                   'toolkit/tests/acceptance_set.py')
 
 LEVELS = ('須', '不得', '宜', '可')
 # 必做 names the stage of prototype v0.1 that accepts the requirement (spec.md §0.3).

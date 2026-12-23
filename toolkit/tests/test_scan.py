@@ -418,6 +418,7 @@ class EvidenceChannelsEnv(unittest.TestCase):
                 self.assertEqual(len(obs), 2, obs)  # before and after the actor request
                 self.assertEqual({ev['identity_ref'] for ev in obs}, {'maz_observer'})
 
+    # TK-IDN-004: privileged identities never stand in for an actor.
     def test_no_evidence_uses_a_privileged_identity(self):
         for e in self.report['execution_records']:
             for ev in e['evidence']:

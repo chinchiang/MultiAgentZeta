@@ -27,6 +27,7 @@ class Generate(unittest.TestCase):
         self.template = policy.load_template()
         self.doc = confirmation.generate(self.template, plain('documents', 'announcements'), [S1_PUBLIC])
 
+    # TK-REQ-001: both sources are present once for each applicable resource.
     def test_items_are_each_s2_clause_on_each_resource_and_each_s1_entry(self):
         self.assertEqual(sorted(i['item_id'] for i in self.doc['items']), [
             'S1-ANNOUNCEMENTS-PUBLIC-READ',
@@ -73,6 +74,7 @@ class Generate(unittest.TestCase):
         s1 = next(i for i in doc['items'] if i['source'] == 'S1')
         self.assertEqual((s1['out_of_scope'], s1['status']), (True, 'pending'))
 
+    # TK-REQ-015: initial review has no preselected decision.
     def test_every_item_is_pending_with_empty_review_fields(self):
         for item in self.doc['items']:
             with self.subTest(item=item['item_id']):

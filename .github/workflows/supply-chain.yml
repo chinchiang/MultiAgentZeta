@@ -1,0 +1,37 @@
+name: supply-chain
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '30 19 * * *'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    runs-on: ubuntu-26.04
+    # Policy cap for five registry images, three verified downloads and the Trivy database.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: '3.14'
+      - run: bash toolkit/tools/install.sh
+      - name: Generate SBOMs, scan for secrets and check advisories
+        run: bash toolkit/tools/supply-chain.sh "$RUNNER_TEMP/evidence" --images
+      - name: Record evidence hashes
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/evidence"
+          if test -f advisory-summary.json; then
+            jq -c . advisory-summary.json
+          fi
+          sha256sum --check evidence.sha256
+          cat evidence.sha256 >> "$GITHUB_STEP_SUMMARY"

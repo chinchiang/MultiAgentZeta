@@ -72,6 +72,7 @@ class Status:
     wall: float | None = None
     ran: int | None = None
     ended: datetime | None = None
+    results: dict = field(default_factory=dict)
     problem: str | None = None  # why the run ended before its tests started
 
     @property
@@ -118,7 +119,7 @@ def parse_log(text):
             results.setdefault(test, 'skipped' if found['s'] else found['r'])
     end, ran, not_started = _END.search(text), _RAN.search(text), _NOT_STARTED.search(text)
     s = Status(name=head['name'], head=head['head'], args=json.loads(head['args']), total=int(head['total']),
-               started=_utc(head['started']), done=len(results),
+               started=_utc(head['started']), done=len(results), results=results,
                skipped=sum(r == 'skipped' for r in results.values()), failures=failures, finished=bool(end),
                ran=int(ran[1]) if ran else None, problem=not_started[1] if not_started else None)
     if end:
@@ -423,6 +424,9 @@ def status(name):
 
 
 def main(argv):
+    if argv == ['--ci']:
+        # Dedicated runner, synchronous to propagate the suite's exit status to Actions.
+        return _run('ci', [])
     if len(argv) >= 2 and argv[0] == '_run':
         return _run(argv[1], argv[2:])
     if len(argv) == 2 and argv[0] == '--status':

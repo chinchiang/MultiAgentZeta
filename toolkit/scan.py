@@ -16,7 +16,7 @@ from pathlib import Path
 
 import toolkit
 from toolkit import (budget, candidate_declarations, capability_record, coverage, e1, environment, extract, feedback,
-                     feedback_state, inventory, item_rule, model_review, observer, report, review, threats)
+                     feedback_state, inventory, item_rule, model_review, observer, report, review, secrets_scan, threats)
 from toolkit.scan_common import (
     ABORT_LIMITS,
     ABORT_NOT_COVERED,
@@ -238,6 +238,7 @@ def _threat_templates():
     return found
 
 
+# TK-DAT-011: only confirmed declarations enter conversion, with candidate provenance and fresh checks.
 def _threat_planning(state, inv):
     """The threat list of the run and the conversion of each declaration (TK-THR-003, TK-THR-004, TK-DAT-010).
     Returns (threats, conversions); both empty when the confirmation list was not read."""
@@ -888,6 +889,14 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
     proposed = None
     # 〈定義：模型審查的最小路徑〉 有沒有模型 (#186): a blocked run sends no review task and no capability probe
     doc['model_review'] = None if status == 'blocked' else _model_review(state, inv)
+    # TK-SEC-010. Local file scanning is independent of sending review tasks.
+    if state.model is None and status in ('completed', 'partial') and read:
+        scanner = state.scanner or secrets_scan.Scanner(state.salt or secrets.token_bytes(32))
+        project_scan = model_review.project_secrets(scanner, target['project'])
+        doc['project_secrets'] = project_scan
+        if not project_scan['scanned'] and status == 'completed':
+            doc['status'] = 'partial'
+            doc['status_reason'] = 'project secret scan did not complete'
     if not doc['model_review'] and state.model is not None:  # a model was given and nothing went to it: say why
         for stage in doc['stages']:
             if stage['stage'] == 'model_review':

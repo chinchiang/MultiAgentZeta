@@ -283,7 +283,11 @@ def _secrets_lines(found):
              + (f'沒有送出的任務：{_codes(found["not_sent"])}（受阻，未改送原文，TK-SEC-002）。' if found['not_sent'] else '')
              + '找到的機密一律視為仍然有效，工具不以任何方式拿它去登入或驗證（TK-SEC-006）。',
              *[f'  - {_inline(x)}' for x in found['limitations']]]
-    project = found['project']
+    return lines + _project_secret_lines(found['project'])
+
+
+def _project_secret_lines(project):
+    lines = []
     if not project['scanned']:
         return lines + [f'  - 專案檔案的機密掃描沒有完成：{_inline(project["problem"])}。沒有掃描不代表沒有機密。']
     files = '、'.join(f'{SECRET_KIND_LABELS[k]} {project["files"][k]} 個' for k in ('source', 'config', 'build_artifact'))
@@ -293,7 +297,8 @@ def _secrets_lines(found):
     lines.append('  - 忽略規則清單：' + '；'.join(f'{_code(i["pattern"])}（{_inline(i["reason"])}）' for i in project['ignored']))
     lines.append(f'  - 專案檔案中的機密：{len(project["findings"])} 處' + ('。' if project['findings'] else '（規則沒有命中不代表沒有機密）。'))
     for f in project['findings']:
-        front = '；**出現在前端產物：瀏覽器可下載，視同資料庫可被任意存取（TK-SEC-011）**' if f['frontend'] else ''
+        front = ('；**可能出現在前端產物，尚未驗證是否可下載（TK-SEC-011）**'
+                 if f.get('exposure') == 'potentially_exposed' else '；公開性未驗證')
         lines.append(f'    - {_code(f["type"])}：{_code(f["file"])} 第 {f["line"]} 行（{SECRET_KIND_LABELS[f["kind"]]}），'
                      f'指紋 {_code(f["fingerprint"])}，視為有效{front}')
     return lines
@@ -863,6 +868,8 @@ def render_markdown(doc):
         lines += _authorization_section(doc)
 
     lines += _observations_section(doc)
+    if 'project_secrets' in doc:
+        lines += ['', '## 專案機密掃描（本機，未呼叫模型）', ''] + _project_secret_lines(doc['project_secrets'])
     lines += _model_review_section(doc)
     lines += _threats_section(doc)
     lines += _relaxations_section(doc)
@@ -914,7 +921,13 @@ def render_markdown(doc):
 def render_acceptance_markdown(record):
     """The acceptance record as Markdown (TK-VAL-003, TK-VAL-004): what the set is, how many cases each group
     has, which case was not met, and what a pass does not mean. No ratio is shown: the groups are finite sets."""
-    lines = ['# 工具包驗收紀錄', '',
+    decision = []
+    if 'mode' in record:
+        mode = '發布' if record['mode'] == 'release' else '回歸'
+        decision.append(f'- **{mode}判定**：{ACCEPTANCE_RESULT_LABELS[record["decision"]]}')
+        if record['blockers']:
+            decision.append(f'- **發布受阻項目**：{_codes(record["blockers"])}')
+    lines = ['# 工具包驗收紀錄', '', *decision,
              f'- **整體結果**：{ACCEPTANCE_RESULT_LABELS[record["result"]]}',
              *([f'- **階段驗收狀態**：{ACCEPTANCE_OVERALL_LABELS[record["overall_status"]]}'] if 'overall_status' in record else []),
              f'- **工具包版本**：{_code(record["toolkit_version"])}，產生時間 {_code(record["created_at"])}',
@@ -962,6 +975,16 @@ def render_acceptance_markdown(record):
     for c in record['components']:
         cells = [_code(c[f]) if c[f] else '（未固定）' for f in ('component', 'version', 'source', 'digest')]
         lines.append(f'| {ACCEPTANCE_KIND_LABELS[c["kind"]]} | ' + ' | '.join(cells) + ' |')
+    if 'group_evidence' in record:
+        lines += ['', '## 本機、回放與 E1 補充案例', '',
+                  '下表只核對指定案例。條文須另行逐項驗收，仍待獨立覆核。', '',
+                  '| 群組 | 名稱 | 必做條文數 | 指定案例數 | 案例結果 |',
+                  '| --- | --- | ---: | ---: | --- |']
+        labels = {'passed': '通過', 'incomplete': '缺少結果或略過', 'not_evaluated': '未評估'}
+        for name, item in record['group_evidence']['groups'].items():
+            result = labels[item.get('case_result', 'not_evaluated')]
+            lines.append(f'| {_code(name)} | {_inline(item["name"])} | {len(item["requirements"])} | '
+                         f'{len(item["cases"])} | {result} |')
     lines += ['', '## 待處理事項', '']
     lines += [f'- {ACCEPTANCE_OPEN_LABELS[item]}' for item in record['open_items']] or ['- （無）']
     lines += ['', '## 本紀錄未評估的範圍', '']

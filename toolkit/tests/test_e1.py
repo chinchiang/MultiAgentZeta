@@ -202,7 +202,10 @@ class PrepareVulnerableEnv(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.result = e1.prepare(SAMPLES / 'vulnerable')
+        from unittest.mock import patch
+        cls.marker = os.urandom(24).hex()
+        with patch.dict(os.environ, {'OPENAI_API_KEY': cls.marker, 'PGPASSWORD': cls.marker}):
+            cls.result = e1.prepare(SAMPLES / 'vulnerable')
 
     @classmethod
     def tearDownClass(cls):
@@ -304,12 +307,39 @@ class PrepareVulnerableEnv(unittest.TestCase):
             self.assertNotIn(tokens['access_token'], text)
             self.assertNotIn(tokens['refresh_token'], text)
 
+    def test_no_control_credentials_in_container_configuration_or_logs(self):
+        # TK-IDN-005. Never print the captured data or a password on failure.
+        import subprocess
+        env = self.result.env
+        password = env.observer['password']
+        self.assertTrue(password)
+        self.assertEqual(set(self.profile['services']), {'auth', 'db', 'kong', 'rest'})
+        for service in self.profile['services']:
+            name = f'supabase_{service}_{env.project_id}'
+            for action in ('inspect', 'logs'):
+                with self.subTest(service=service, action=action):
+                    reply = subprocess.run(['docker', action, name], capture_output=True, timeout=60)
+                    self.assertEqual(reply.returncode, 0)
+                    data = reply.stdout + reply.stderr
+                    if service == 'kong':
+                        self.assertFalse(b'token for request debugging:' in data)
+                        self.assertFalse(b'worker_connections are not enough' in data)
+                        self.assertFalse(b'worker initialization error' in data)
+                        if action == 'inspect':
+                            config = json.loads(reply.stdout)[0]['Config']
+                            self.assertEqual(config['User'], 'kong')
+                            self.assertTrue('KONG_REQUEST_DEBUG=off' in config['Env'])
+                    for value in (self.marker, password):
+                        self.assertFalse(value.encode() in data, 'control credential crossed service boundary')
+        self.assertFalse(self.marker in json.dumps(self.profile))
+
     def test_the_stack_reaches_nothing_outside_by_address_or_by_name(self):
         # TK-SBX-004 negative case, from inside the application's own container. The control is a container on
         # Docker's default network: where that one reaches the outside, the failure below is the network's doing.
         import subprocess
         env = self.result.env
-        image = self.profile['services']['db']['image']
+        db = self.profile['services']['db']
+        image = db['image'].rsplit(':', 1)[0] + '@' + db['image_digest']
         control = subprocess.run(['docker', 'run', '--rm', '--entrypoint', 'bash', image, '-c',
                                   'timeout 8 bash -c "</dev/tcp/1.1.1.1/443" && echo OPEN; '
                                   'getent hosts example.com && echo RESOLVED'],
@@ -363,36 +393,31 @@ class PrepareVulnerableEnv(unittest.TestCase):
 
 @needs_env
 class OutsideSupportMatrixEnv(unittest.TestCase):
-    """TK-SCP-001: a running version outside the support matrix is marked unsupported."""
+    """TK-SCP-001: a running version outside the support matrix is blocked before startup."""
 
-    def test_service_version_outside_the_matrix_is_unsupported(self):
+    def test_service_digest_outside_the_matrix_blocks_initialization(self):
         matrix = json.loads(e1.SUPPORT_MATRIX.read_text(encoding='utf-8'))
-        matrix['services']['rest']['image'] = 'public.ecr.aws/supabase/postgrest:v0.0.0'
+        matrix['services']['rest']['digest'] = 'sha256:' + '0' * 64
         result = e1.prepare(SAMPLES / 'vulnerable', matrix=matrix)
-        try:
-            self.assertIsInstance(result, e1.Ready, result)
-            unsupported = result.profile['unsupported']
-            self.assertEqual(len(unsupported), 1, unsupported)
-            self.assertIn('rest', unsupported[0])
-        finally:
-            if isinstance(result, e1.Ready):
-                e1.destroy(result.env)
+        self.assertIsInstance(result, e1.Blocked, result)
+        self.assertEqual(result.step, 'service_init')
+        self.assertIn('rest', result.detail)
 
 
 class ServiceImagesAgainstTheMatrix(unittest.TestCase):
     """TK-SCP-001, 〈定義：建置配方最低內容〉 服務初始化與版本核對: a service image is the pinned one when its
-    repository, tag and digest are; the registry it was pulled from is not compared."""
+    registry, repository, tag and digest all match."""
     DIGEST = 'sha256:' + '1' * 64
     PINNED = {'image': 'public.ecr.aws/supabase/postgrest:v16.5', 'digest': DIGEST}
 
     def test_the_pinned_image_is_in_the_matrix(self):
         self.assertTrue(e1.service_in_matrix(self.PINNED, 'public.ecr.aws/supabase/postgrest:v16.5', self.DIGEST))
 
-    def test_the_same_content_from_another_registry_is_in_the_matrix(self):
+    def test_the_same_content_from_another_registry_is_outside_the_matrix(self):
         for image in ('ghcr.io/supabase/postgrest:v16.5', 'supabase/postgrest:v16.5',
                       'localhost:5000/supabase/postgrest:v16.5'):
             with self.subTest(image=image):
-                self.assertTrue(e1.service_in_matrix(self.PINNED, image, self.DIGEST))
+                self.assertFalse(e1.service_in_matrix(self.PINNED, image, self.DIGEST))
 
     def test_another_digest_tag_or_repository_is_outside_the_matrix(self):
         other = 'sha256:' + '2' * 64
@@ -539,6 +564,7 @@ class IsolationProblems(unittest.TestCase):
         settings = {'Networks': {'maz_e1_p': {}}, 'Ports': {'5432/tcp': [{'HostIp': '0.0.0.0', 'HostPort': '54322'}]}}
         self.assertTrue(any('publishes' in p for p in self.problems(NetworkSettings=settings)))
 
+    # TK-ARC-002: the application may not control the host.
     def test_the_docker_control_socket_is_a_problem_whatever_the_mount_type(self):
         for mount in ({'Type': 'bind', 'Source': '/var/run/docker.sock', 'Destination': '/var/run/docker.sock'},
                       {'Type': 'volume', 'Source': '/x', 'Destination': '/run/docker.sock'}):
@@ -696,6 +722,7 @@ def delete_as(env, identity, marker):
 class ResetEnv(unittest.TestCase):
     """快照與重置: after a reset the state equals the initial seed, and the identities work again."""
 
+    # TK-SBX-009: state after a write and reset is the seeded state.
     def test_reset_restores_the_seed_state(self):
         result = e1.prepare(SAMPLES / 'patched')
         self.assertIsInstance(result, e1.Ready, result)
@@ -942,10 +969,10 @@ def psql_as(env, role, password, sql):
 
     Not 127.0.0.1: the db image trusts loopback connections without checking the password.
     """
-    import subprocess
-    r = subprocess.run(['docker', 'exec', '-e', f'PGPASSWORD={password}', f'supabase_db_{env.project_id}',
-                        'psql', '-h', env.observer['host'], '-U', role, '-d', 'postgres', '-At', '-v', 'ON_ERROR_STOP=1',
-                        '-c', sql], capture_output=True, text=True)
+    from toolkit import transport
+    r = transport.docker_exec(f'supabase_db_{env.project_id}',
+                              ['psql', '-X', '-h', env.observer['host'], '-U', role, '-d', 'postgres', '-At',
+                               '-v', 'ON_ERROR_STOP=1', '-c', sql], env={'PGPASSWORD': password})
     return r.returncode == 0, (r.stdout + r.stderr).strip()
 
 
@@ -1185,7 +1212,7 @@ class TheBuildLeavesTheSecurityControlsAlone(unittest.TestCase):
             if 'select title from public.documents' in sql:
                 return '\n'.join(self.MARKERS) + '\n'
             if 'update auth.users' in sql:
-                return 'user-id\n'
+                return 'a' * 48 + '\nUPDATE 1\n'
             return '1\n'
 
         def http(method, url, headers=None, body=None, timeout=15):
@@ -1224,8 +1251,9 @@ class TheBuildLeavesTheSecurityControlsAlone(unittest.TestCase):
         writes = [sql for sql in self.sql if re.search(r'\b(update|create|drop|grant)\b', sql, re.I)]
         for sql in writes:
             self.assertTrue('maz_observer' in sql or re.fullmatch(
-                r"update auth\.users set encrypted_password = extensions\.crypt\('[^']+', extensions\.gen_salt\('bf'\)\) "
-                r"where email = '[^']+@[^']+\.test' returning id;", sql.strip()), sql)
+                r"with fresh as materialized \(select encode\(extensions\.gen_random_bytes\(24\), 'hex'\) as pw\) "
+                r"update auth\.users set encrypted_password = extensions\.crypt\(fresh\.pw, extensions\.gen_salt\('bf'\)\) "
+                r"from fresh where email = '[^']+@[^']+\.test' returning fresh\.pw;", sql.strip()), sql)
 
     def test_the_build_runs_only_its_own_commands_and_edits_no_file_of_the_project(self):
         self.prepare()
@@ -1314,7 +1342,7 @@ class WhatAPreparationAttempted(unittest.TestCase):
     def test_a_new_session_after_a_fault_is_another_attempt_of_that_identity_only(self):
         from unittest import mock
         result = self.prepare()
-        with mock.patch.object(e1, '_psql', lambda env, sql: 'user-id\n'), \
+        with mock.patch.object(e1, '_psql', lambda env, sql: 'a' * 48 + '\nUPDATE 1\n'), \
                 mock.patch.object(e1, '_http', lambda *a, **k: (200, {'access_token': 'a', 'refresh_token': 'r'})):
             self.assertIsNone(e1.relogin(result.env, 'owner'))
         with mock.patch.object(e1, '_psql', lambda env, sql: ''):  # the account is gone
@@ -1371,7 +1399,7 @@ class WhatAPreparationAttempted(unittest.TestCase):
             if 'select title from public.documents' in sql:
                 return '\n'.join(self.MARKERS) + '\n'
             if 'update auth.users' in sql:
-                return '' if 'bob@' in sql else 'user-id\n'  # bob's account is missing
+                return '' if 'bob@' in sql else 'a' * 48 + '\nUPDATE 1\n'  # bob's account is missing
             return 'pgcrypto\n' if 'pg_extension' in sql else '1\n'
         result = self.blocked_measure(psql=psql, http=lambda *a, **k: (200, {'access_token': 'a', 'refresh_token': 'r'}))
         self.assertEqual(result.step, 'auth')
@@ -1379,6 +1407,29 @@ class WhatAPreparationAttempted(unittest.TestCase):
         self.assertEqual((auth['owner'], auth['same_tenant_non_owner'], auth['other_tenant_user']),
                          (self.ONE, self.FAILED, self.NONE))
         self.assertEqual((result.measure['test_data'], result.measure['health']), (self.ONE, self.NONE))
+
+
+class CredentialProvisioning(unittest.TestCase):
+    """TK-IDN-005. Never echo provisioning output or credentials on failure."""
+
+    def test_only_one_valid_password_result_can_reach_login(self):
+        from unittest.mock import patch
+        password = 'a' * 48
+        for reply in ('', 'UPDATE 0', 'invalid\nUPDATE 1', password + '\nUPDATE 2',
+                      password + '\nUPDATE 1\nextra', e1._CommandFailed(password)):
+            with patch.object(e1, '_psql', side_effect=[reply]), patch.object(e1, '_login') as login:
+                with self.assertRaises(e1._Stop) as caught:
+                    e1._open_session(None, 'owner', 'owner@example.test')
+                login.assert_not_called()
+                self.assertNotIn(password, str(caught.exception.blocked))
+
+    def test_a_login_error_cannot_echo_the_password(self):
+        from unittest.mock import patch
+        env = e1.Environment(None, 'test', {}, 'cli')
+        with patch.object(e1, '_http', return_value=(400, {'error': 'synthetic-password'})):
+            with self.assertRaises(e1._Stop) as caught:
+                e1._login(env, 'owner', 'owner@example.test', 'synthetic-password')
+            self.assertNotIn('synthetic-password', str(caught.exception.blocked))
 
 
 class TestDataMustBeSynthetic(unittest.TestCase):
@@ -1573,6 +1624,12 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, {'MAZ_SUPABASE_BIN': str(bin_path)})
         patcher.start()
         self.addCleanup(patcher.stop)
+        for name in ('_verified_images', '_verified_services', 'image_guard.guard'):
+            guard = mock.patch('toolkit.e1.' + name)
+            stub = guard.start()
+            if name == 'image_guard.guard':
+                stub.return_value.__enter__.return_value.denied = False
+            self.addCleanup(guard.stop)
         self.commands = []
         self.relays = []  # no real port in a fast test: (port, inner port) of each relay asked for
 
@@ -2031,6 +2088,7 @@ class OneEnvironmentPerHost(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    # TK-SBX-009: a competing run cannot touch this environment.
     def test_a_run_that_cannot_have_the_environment_is_blocked_and_runs_no_command(self):
         self.held_elsewhere()
         result = e1.prepare(SAMPLES / 'patched')

@@ -445,6 +445,7 @@
         "else": {"properties": {"disposition": {"const": "held"}}}
       }
     },
+    "project_secrets": {"$ref": "#/properties/model_review/oneOf/1/properties/secrets/properties/project"},
     "model_review": {
       "description": "〈定義：模型審查的最小路徑〉 (TK-REV-014, TK-REV-019, TK-REV-020, TK-MOD-006, TK-MOD-013): null when no model was given to the run. Otherwise the review bundle version and the digests of its parts, the adapter and the model families asked, the limits of a single family, one record per review task and every candidate with where the gate sent it. A task's coverage comes from facts only: full when an answer in the internal format came back for the whole slice, blocked for anything else. item_states are the model's own words: they are no coverage and no evidence of safety.",
       "oneOf": [{"type": "null"}, {
@@ -576,11 +577,12 @@
                                                                "properties": {"file": {"$ref": "#/$defs/text"}, "reason": {"$ref": "#/$defs/text"}}}},
                   "findings": {"type": "array", "items": {
                     "type": "object", "additionalProperties": false,
-                    "required": ["type", "file", "kind", "line", "fingerprint", "rule_version", "validity", "frontend"],
+                    "required": ["type", "file", "kind", "line", "fingerprint", "rule_version", "validity", "frontend", "detection", "exposure"],
                     "properties": {"type": {"type": "string", "pattern": "^[a-z_]+$"}, "file": {"$ref": "#/$defs/text"},
                                    "kind": {"enum": ["source", "config", "build_artifact"]}, "line": {"type": "integer", "minimum": 1},
                                    "fingerprint": {"type": "string", "pattern": "^[0-9a-f]{16}$"}, "rule_version": {"$ref": "#/$defs/text"},
-                                   "validity": {"const": "assumed_valid"}, "frontend": {"type": "boolean"}}}}
+                                   "validity": {"const": "assumed_valid"}, "frontend": {"type": "boolean"},
+                                   "detection": {"const": "detected"}, "exposure": {"enum": ["potentially_exposed", "unverified"]}}}}
                 },
                 "if": {"properties": {"scanned": {"const": true}}},
                 "then": {"required": ["rule_version", "ignored", "files", "not_scanned", "findings"], "properties": {"problem": {"type": "null"}}},

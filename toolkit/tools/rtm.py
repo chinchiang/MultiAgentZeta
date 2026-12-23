@@ -23,7 +23,7 @@ def parse_v01_requirements(repo=REPO):
     spec = (Path(repo) / 'docs' / 'toolkit' / 'spec.md').read_text(encoding='utf-8').splitlines()
     groups = json.loads((Path(repo) / 'docs' / 'toolkit' / 'tools' / 'groups.json').read_text(encoding='utf-8'))
     domain_group = groups.get('area_default', {})
-    override = groups.get('overrides', {})
+    override = {member: group for group, members in groups['overrides'].items() for member in members}
     reqs, current = [], None
     for line in spec:
         m = REQ_HEAD_RE.match(line)
@@ -126,12 +126,25 @@ def render_markdown(rows):
     return '\n'.join(lines) + '\n'
 
 
+def current(rows, path=REPO / 'docs/toolkit/v0.1-rtm.md'):
+    try:
+        return path.read_bytes() == render_markdown(rows).encode('utf-8')
+    except OSError:
+        return False
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Generate v0.1 Requirements Traceability Matrix.')
+    parser.add_argument('--check', action='store_true', help='fail on a missing or stale RTM without writing')
     parser.add_argument('--out', help='write Markdown RTM to this file')
     parser.add_argument('--json', dest='json_out', help='write JSON RTM to this file')
     args = parser.parse_args(argv)
     rows = collect(REPO)
+    if args.check:
+        if not current(rows):
+            print('Regenerate with python3 -I toolkit/tools/rtm.py --out docs/toolkit/v0.1-rtm.md', file=sys.stderr)
+            return 1
+        return 0
     md = render_markdown(rows)
     if args.out:
         Path(args.out).write_text(md, encoding='utf-8', newline='\n')

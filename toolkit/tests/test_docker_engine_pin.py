@@ -191,7 +191,7 @@ class TheRepositoryAsItIs(unittest.TestCase):
         install = workflow.index('apt-get install -y --no-install-recommends docker.io')
         checked = workflow.index('toolkit/tools/check_docker_engine.py')
         self.assertLess(install, checked)
-        self.assertLess(checked, workflow.index('unittest discover'))
+        self.assertLess(checked, workflow.index('toolkit/tools/env_tests.py --ci'))
         self.assertIn('test "$got" = "$want"', workflow)
 
     def test_no_change_record_names_the_engine_with_a_run_from_before_its_digest_was_pinned(self):

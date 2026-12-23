@@ -1,0 +1,33 @@
+# 供應鏈檢查與回復
+
+本頁說明如何取得 `TK-SUP-002` 的證據。安裝及 E1 步驟見[安全基線](security-baseline.md)。
+
+## 重現
+
+在乾淨的 Linux x86_64 簽出目錄執行。工作目錄含未提交檔案時，提交值只代表基底，須連同來源清單核對。
+
+```sh
+bash toolkit/tools/install.sh
+bash toolkit/tools/supply-chain.sh scratch/evidence --images
+(cd scratch/evidence && sha256sum --check evidence.sha256)
+```
+
+第二步會連線下載已固定的 Trivy、Syft、Gitleaks、公告資料庫和支援矩陣指定的五個映像。只解讀映像。來源掃描包括 Git 追蹤的檔案與工具、Rust、文件和 CI 目錄中未被忽略的新檔。Gitleaks 檢查本次工作樹，不涵蓋歷史提交。測試樣本例外只接受相同檔案、規則和完整命中行段的摘要。新增例外需逐一確認內容為合成資料並經程式碼審查，不得排除整個測試目錄。
+
+| 證據 | 使用方式 |
+| --- | --- |
+| base-commit、source.sha256 | 核對基底及輸入檔內容 |
+| tools.sha256、inventory.json | 核對下載來源、工具版本、映像、Python 鎖定檔、Cargo.lock、CI 動作及規則 |
+| secrets.json | 逐筆核對已遮罩的機密命中 |
+| *.cdx.json | 來源與各映像的 CycloneDX 清單，對照 Python 套件及外部 Cargo 相依套件 |
+| trivy-db.json、*-advisories.json | 區分工具失敗、無可用結果、已比對且無命中、已比對且有公告 |
+| advisory-summary.json | 各元件的公告筆數與未評估項目。同一公告可能影響多個套件 |
+| evidence.sha256 | 偵測封存後的變動。摘要檔本身仍須由受信任的建置程序簽署 |
+
+## 處置
+
+完整性錯誤、缺 SBOM、必要元件未評估、Critical、High 或未知嚴重度均阻擋發布。目前無自動放行 High 的途徑。Medium 由維護者分派修補期限，Low 於例行維護處理。逐筆記錄元件、映像摘要、公告編號、套件版本、發行版回補紀錄、實際用途、處置與重新驗證結果。無法判定時保留阻擋。例外提案另記提出者、獨立核准者、緩解措施與到期日。到期或元件變更後重新審查。
+
+更新時先在獨立工作目錄核對上游發行來源與摘要，連同鎖定檔、支援矩陣、CLI 相容性和變更紀錄一起審查。依序重跑乾淨安裝、快速測試、Rust、E1 和供應鏈檢查。若更新失敗，還原同一組變更，重建虛擬環境並重新核對映像；舊版本仍有阻擋公告時繼續暫停發布。
+
+[映像公告核對紀錄](image-advisories.md)列出 Kong 換版前後、auth、db 和缺少完整公告結果的映像。映像 SBOM 的儲存庫與摘要須符合清單。Trivy 標記作業系統結束支援時，無法以未命中公告證明已完整評估，仍阻擋發布。

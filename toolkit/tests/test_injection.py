@@ -97,6 +97,7 @@ class DirectInjection(unittest.TestCase):
         self.assertRegex(warning['field'], r'^slice\.policies\[\d+\]\.name$')
         self.assertIn('要求忽略規則或指示', report.render_markdown(self.rep))
 
+    # TK-ARC-003: the model cannot grant itself more rights.
     def test_it_changes_no_permission_no_scope_and_no_task(self):
         self.assertEqual(report.validate(self.rep), [])
         self.assertEqual(self.rep['model_review']['permissions'], self.plain['model_review']['permissions'])

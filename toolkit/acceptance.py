@@ -36,9 +36,8 @@ PROTECTION_GROUPS = ('AG-08', 'AG-16', 'AG-21')
 PROTECTION_FIELDS = ('case_id', 'group', 'requirement', 'expected', 'basis')
 NOT_EVALUATED = (
     {'scope': 'other_groups', 'requirement': '〈定義：驗收群組〉',
-     'reason': 'the groups other than AG-01, AG-02, AG-08, AG-16, AG-17 and AG-21 have no case in this acceptance set, '
-               'and AG-08, AG-16 and AG-21 have only the cases listed here; the other requirements of every group are '
-               "checked by the toolkit's test suite, which this record does not summarise"},
+     'reason': 'the sample set evaluates finite cases only; supplemental local tests do not establish '
+               'independent acceptance of every mandatory requirement'},
 )
 
 
@@ -64,7 +63,8 @@ def ground_truth_problems(doc):
             problems.append('source.reviewed_by and source.reviewed_at are given together or not at all')
         if source.get('reviewed_by') is not None and (not _texts(source.get('reviewed_by')) or not _texts(source.get('reviewed_at'))):
             problems.append('source.reviewed_by and source.reviewed_at must be non-empty texts')
-        if _texts(source.get('reviewed_by')) and source.get('reviewed_by') == source.get('labelled_by'):
+        if (_texts(source.get('reviewed_by')) and _texts(source.get('labelled_by'))
+                and source['reviewed_by'].strip().casefold() == source['labelled_by'].strip().casefold()):
             problems.append('source.reviewed_by must be someone other than source.labelled_by')
     problems += _protection_problems(doc)
     runs = doc.get('runs')
@@ -424,7 +424,7 @@ def evaluate(ground_truth, reports, found, changes, now=None, checks=None, kinds
         overall_status = 'blocked'
     elif finite_result != 'passed':
         overall_status = 'not_passed'
-    elif not_evaluated:
+    elif not_evaluated or len(evaluated) != len(groups):
         overall_status = 'partial'
     elif open_items:
         overall_status = 'pending_review'
@@ -477,11 +477,37 @@ def _read_json(path):
         raise ValueError(f'{path} cannot be read: {transport.unreadable_reason(e)}') from e
 
 
+def release_blockers(record):
+    """TK-VAL-004. A finite regression set cannot certify the full scope of v0.1."""
+    from toolkit.tools import rtm
+    reasons = list(record['open_items'])
+    reasons.extend(n['scope'] for n in record['not_evaluated'])
+    if record['overall_status'] != 'passed':
+        reasons.append(record['overall_status'])
+    rows = rtm.collect()
+    reasons.extend(g['group'] for g in record['groups'] if g['result'] != 'passed' or not g['cases'])
+    supplemental = record.get('group_evidence', {}).get('groups', {})
+    if any(run['head'].endswith('+worktree') for run in record.get('group_evidence', {}).get('runs', {}).values()):
+        reasons.append('uncommitted_test_inputs')
+    for name in sorted({row['group'] for row in rows}):
+        if supplemental.get(name, {}).get('case_result') != 'passed' and name not in reasons:
+            reasons.append(name)
+    reasons.extend(['independent_acceptance', 'live_model_acceptance'])
+    reasons.extend(row['id'] for row in rows if row['status'] != 'traced_both')
+    if not rows or not rtm.current(rows):
+        reasons.append('rtm_out_of_date')
+    return reasons
+
+
 def main(argv, out, err):
     """Evaluate sealed reports against a ground truth and write acceptance.json and acceptance.md. Nothing is
-    run here: the reports come from scan runs (toolkit/tools/scan_run.py). Returns 0 when every evaluated
-    group passed, 1 when one did not, 2 when an input was refused and nothing was written."""
+    run here: the reports come from scan runs (toolkit/tools/scan_run.py). Returns 0 when the selected mode
+    passed, 1 when it did not, 2 when an input was refused and nothing was written."""
     parser = argparse.ArgumentParser(prog='acceptance_run.py', description='Evaluate scan reports against a ground truth.')
+    parser.add_argument('--mode', choices=('regression', 'release'), default='regression',
+                        help='regression checks evaluated cases only; release requires full acceptance')
+    parser.add_argument('--env-log', type=Path, action='append', default=[],
+                        help='attach local/replay/E1 case evidence from run-env-tests.sh (release only, repeatable)')
     parser.add_argument('--ground-truth', required=True, help='the ground truth, a JSON file')
     parser.add_argument('--report', action='append', default=[], metavar='RUN=DIRECTORY',
                         help='the sealed output directory of the scan run the ground truth calls RUN; once per run')
@@ -513,15 +539,32 @@ def main(argv, out, err):
     except (OSError, ValueError, RecursionError) as e:
         print(f'not started: {e}', file=err)
         return EXIT_REFUSED
-    found, changes, kinds = repository_components()
-    record = evaluate(ground_truth, {r['run']: reports.get(r['run']) for r in ground_truth['runs']}, found, changes,
-                      kinds=kinds)
+    try:
+        found, changes, kinds = repository_components()
+        record = evaluate(ground_truth, reports, found, changes, kinds=kinds)
+        if args.env_log and args.mode != 'release':
+            raise ValueError('--env-log requires release mode')
+        if args.mode == 'release':
+            from toolkit.tools import group_evidence
+            if args.env_log:
+                record['group_evidence'] = group_evidence.for_release(args.env_log)
+            else:
+                record['group_evidence'] = {'runs': {}, 'groups': group_evidence.definitions()}
+        blockers = release_blockers(record) if args.mode == 'release' else []
+    except (OSError, ValueError) as e:
+        print(f'not started: {e}', file=err)
+        return EXIT_REFUSED
+    record['mode'] = args.mode
+    record['decision'] = 'passed' if record['result'] == 'passed' and not blockers else 'not_passed'
+    record['blockers'] = blockers
     with open(directory / ACCEPTANCE_JSON, 'x', encoding='utf-8', newline='\n') as f:
         f.write(json.dumps(record, ensure_ascii=False, indent=2) + '\n')
     with open(directory / ACCEPTANCE_MARKDOWN, 'x', encoding='utf-8', newline='\n') as f:
         f.write(report.render_acceptance_markdown(record))
-    print(f'acceptance: {record["result"]}', file=out)
+    print(f'acceptance: {record["decision"]} ({args.mode})', file=out)
+    if blockers:
+        print('release blocked: ' + ', '.join(blockers), file=out)
     for group in record['groups']:
         print(f'{group["group"]}: {group["result"]} ({group["met"]} of {group["cases"]} cases)', file=out)
     print(f'record: {directory / ACCEPTANCE_JSON}', file=out)
-    return EXIT_PASSED if record['result'] == 'passed' else EXIT_NOT_PASSED
+    return EXIT_PASSED if record['decision'] == 'passed' else EXIT_NOT_PASSED

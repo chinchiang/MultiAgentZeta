@@ -41,16 +41,16 @@
       "binary_sha256_other_builds": {"amd64": "dc61317da24db892bd614ef8af0ec54f22b2b8235e0fcdcda51b3a82e4ee61c5"}
     }
   },
-  "_services": "supabase-cli 2.122.0 所使用的服務映像，2026-10-31 於 E1 實際啟動後記錄。",
+  "_services": "supabase-cli 2.122.0 所使用的服務映像，2026-10-31 於 E1 實際啟動後記錄。2026-12-23 更新 db、auth 與 Kong。CLI 內建的請求名稱僅用於識別服務，實際映像依下列來源與摘要取得。",
   "services": {
-    "db": {"image": "public.ecr.aws/supabase/postgres:17.11.0.006",
-           "digest": "sha256:c141fd17ac6a76c4323e90b3aee8ff1a23d2e89e547c2b963cfadc309c079cc2"},
-    "auth": {"image": "public.ecr.aws/supabase/gotrue:v2.197.0",
-             "digest": "sha256:1736a63078f5922b198c4cbe50f80ab9a2d3b54fe8b7b6cfb2e9dc5dbbc12c6b"},
+    "db": {"image": "public.ecr.aws/supabase/postgres:17.12.0.012",
+           "digest": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626"},
+    "auth": {"image": "public.ecr.aws/supabase/gotrue:v2.200.0",
+             "digest": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e"},
     "rest": {"image": "public.ecr.aws/supabase/postgrest:v16.5",
              "digest": "sha256:1347d7552b88f17832912c06afbf7c43209af6eeeb60834b04aae12c9bd9d5cc"},
-    "kong": {"image": "public.ecr.aws/supabase/kong:2.8.1",
-             "digest": "sha256:1b53405d8680a09d6f44494b7990bf7da2ea43f84a258c59717d4539abf09f6d"}
+    "kong": {"image": "public.ecr.aws/docker/library/kong:3.9.5-ubuntu",
+             "digest": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683"}
   },
   "_build_images": "建置沙盒可用的映像（〈定義：建置沙盒〉）；配方以名稱指定，執行時以內容摘要拉取。摘要為多架構索引的摘要，2026-11-29 自映像登錄庫查得。",
   "build_images": {
@@ -104,6 +104,21 @@
      "components": ["sql-rls-v4"],
      "pinned": {"sql-rls-v4": "v4"},
      "test_record": "GitHub Actions env-tests run 48728952484 and docs-check run 48728952434 on pull request 176 (2026-12-11): the fast and environment tests extract the migrations of every sample with sql-rls-v4 and find them fully resolved; a create table whose name goes on past what the rule reads and a statement with a name longer than 63 bytes are listed as unresolved; the clauses of a policy are read as the earlier pattern read them; the acceptance of the repository's own set found no gap other than this record",
-     "rollback": "revert the commit that changed the rule (toolkit/extract.py and toolkit/support-matrix.json together); the earlier rule is in the version history"}
+     "rollback": "revert the commit that changed the rule (toolkit/extract.py and toolkit/support-matrix.json together); the earlier rule is in the version history"},
+    {"date": "2026-12-23",
+     "components": ["kind:python_package"],
+     "pinned": {"kind:python_package": "sha256:693c69816b95ded8ed36e8a033d6ddcb94e3e4a191aeaf19ac6420bdaec1d660"},
+     "test_record": "2026-12-23 Linux x86_64 CPython 3.12.15, 3.13.16 and 3.14.4, clean bash toolkit/tools/install.sh, pip check passed with pip 26.3.1, setuptools 84.2.1 and rpds-py 2026.9.1.",
+     "rollback": "Restore toolkit/requirements.lock, toolkit/tools/install.sh, pyproject.toml and both CI install steps together from 8dc13a6 and recreate the virtual environment."},
+    {"date": "2026-12-23",
+     "components": ["kong"],
+     "pinned": {"kong": "sha256:d6c3948889ccd6966101922d9733330ae01d83b91101e26b34c53b7bf07c6092"},
+     "test_record": "Local E1 rc2-health 2026-12-23T07:57:18Z, Supabase CLI 2.122.0, test_e1.ResetEnv.test_reset_restores_the_seed_state passed on Kong 2.8.5-alpine with digest and running image ID checks before health verification.",
+     "rollback": "Stop E1 and revert the matrix, CLI tag mapping and health interval together for diagnosis only. Block release on 2.8.1 due to CVE-2022-23521 and CVE-2022-41903."},
+    {"date": "2026-12-23",
+     "components": ["db", "auth", "kong"],
+     "pinned": {"db": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626", "auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e", "kong": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683"},
+     "test_record": "Local Linux amd64 E1 s1-reload on 2026-12-23T09:06:03Z, CLI 2.122.0: startup, owner write, reset, gateway reload, seed and identity checks passed. Registry index digests independently matched docker image inspect. Pending remote CI.",
+     "rollback": "Restore all three earlier pins together with their CLI mapping from the pre-update snapshot. Re-run local E1 and advisory checks. The previous image set remains blocked for release."}
   ]
 }

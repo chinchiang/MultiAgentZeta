@@ -762,5 +762,38 @@ class TheScanTakesTimeInProportionToTheText(unittest.TestCase):
                 self.assertLess(time.monotonic() - began, self.BOUND_SECONDS)
 
 
+class LocalSecretScan(unittest.TestCase):
+    def test_no_model_scan_failure_is_partial_and_cannot_leak_scanner_input(self):
+        result = scan.run(manifest('vulnerable'), prepare=ready_stack(), scanner=Failing('scan'))
+        self.assertFalse(result.report['project_secrets']['scanned'])
+        self.assertEqual(result.report['status'], 'partial')
+        self.assertEqual(report.validate(result.report), [])
+        self.assertNotIn('scanner crashed on', everything(result.report))
+        self.assertIn('沒有掃描不代表沒有機密', result.markdown)
+
+    def test_no_model_or_project_salt_is_needed_and_paths_cannot_confirm_exposure(self):
+        project = planted_project(self)
+        for name in ('.next/server/main.js', 'dist/server.map', 'public/app.js'):
+            path = project / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(IN_ARTIFACT)
+        m = manifest('vulnerable')
+        m.pop('secret_salt')
+        m['target'] = {'project': str(project), 'source_digest': e1.source_digest(project)}
+        result = scan.run(m, prepare=ready_stack())
+        self.assertIsNone(result.report['model_review'])
+        self.assertEqual(report.validate(result.report), [])
+        found = result.report['project_secrets']['findings']
+        by_path = {hit['file']: hit for hit in found}
+        for name in ('.next/server/main.js', 'dist/server.map'):
+            self.assertEqual(by_path[name]['exposure'], 'unverified')
+            self.assertFalse(by_path[name]['frontend'])
+        self.assertEqual(by_path['public/app.js']['exposure'], 'potentially_exposed')
+        self.assertNotIn('瀏覽器可下載', result.markdown)
+        self.assertNotIn(IN_ARTIFACT, result.markdown + everything(result.report))
+        by_path['dist/server.map']['frontend'] = True
+        self.assertTrue(report.validate(result.report))
+
+
 if __name__ == '__main__':
     unittest.main()

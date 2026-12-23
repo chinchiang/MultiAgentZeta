@@ -200,11 +200,13 @@ class TheGateIntoTheThreatList(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertEqual(self.gate(**change)[0]['decision'], 'rejected')
 
+    # TK-MOD-005: a symbol elsewhere in the file does not support this span.
     def test_a_location_that_is_not_in_the_commit_is_rejected(self):
         for location, expect in (({'file': 'supabase/migrations/no_such_file.sql', 'lines': [1, 2]}, 'is not in this commit'),
                                  ({'file': '../../etc/passwd', 'lines': [1, 1]}, 'is not in this commit'),
                                  ({'file': POLICIES, 'lines': [4, 9000]}, 'lines 4-9000 are not in'),
                                  ({'file': POLICIES, 'lines': [6, 4]}, 'are not in'),
+                                 ({'file': POLICIES, 'symbol': 'tenant members read documents', 'lines': [1, 2]}, 'symbol'),
                                  ({'file': POLICIES, 'symbol': 'no such policy name', 'lines': [4, 6]}, 'symbol')):
             with self.subTest(location=location):
                 c, _ = self.gate(location=location)

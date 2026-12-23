@@ -12,12 +12,13 @@ from pathlib import Path
 
 import jsonschema
 
-from toolkit import authorization, control, feedback_state, item_rule, policy, threats
+from toolkit import authorization, control, feedback_state, item_rule, policy, secrets_scan, threats
 
 SCHEMA = json.loads((Path(__file__).parent / 'schemas' / 'report-v1.json').read_text(encoding='utf-8'))
 _VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
 
 
+# TK-DAT-003: report-v1 types and enums, complemented by _cross_record_problems.
 def _schema_problems(doc):
     return [f'{"/".join(map(str, e.absolute_path)) or "(report)"}: {e.message}' for e in _VALIDATOR.iter_errors(doc)]
 
@@ -103,7 +104,7 @@ def _cross_record_problems(doc):
     return (problems + _limit_problems(doc) + _requirement_problems(doc) + _approval_problems(doc)
             + _review_problems(doc) + _environment_problems(doc) + _coverage_problems(doc) + _abort_problems(doc)
             + _resume_problems(doc) + _relaxation_problems(doc) + _threat_problems(doc) + _candidate_source_problems(doc)
-            + _model_review_problems(doc)
+            + _model_review_problems(doc) + _exposure_problems(doc)
             + _observation_problems(doc)
             + _package_problems(doc))
 
@@ -383,6 +384,18 @@ def _scanner_problems(reviewed):
         return ['model_review: secrets.scanner maz-secrets needs the digest of its executable and a maz-secrets rule version']
     if name == 'built-in' and (digest is not None or not rule.startswith('secret-rules-')):
         return ['model_review: secrets.scanner built-in runs no executable and has a secret-rules version']
+    return []
+
+
+def _exposure_problems(doc):
+    # TK-SEC-011. The same evidence rule applies to model and local scans.
+    nested = ((doc.get('model_review') or {}).get('secrets') or {}).get('project')
+    if doc.get('model_review') and 'project_secrets' in doc:
+        return ['project_secrets: model runs record the scan inside model_review']
+    for hit in (nested or doc.get('project_secrets') or {}).get('findings', []):
+        expected = secrets_scan.exposure(hit['file'])
+        if hit['exposure'] != expected or hit['frontend'] != (expected == 'potentially_exposed'):
+            return ['project secret exposure disagrees with the recorded path']
     return []
 
 

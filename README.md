@@ -48,14 +48,13 @@ SQL 盤點與 E1 回送連線統一由 Python（`toolkit/extract.py`、`toolkit/
 
 ## 開始使用
 
-快速測試需要 Python 3.12 以上、鎖定的相依套件，以及建置好的 Rust 元件：有模型審查的執行以 `maz-secrets` 遮罩，沒有它的執行檔就受阻。Rust 工具鏈由 `rust-toolchain.toml` 指定。E1 掃描與環境測試另需 Docker 和支援矩陣指定的 Supabase CLI。
+快速測試需要 Linux x86_64 的 CPython 3.12、3.13 或 3.14，另需鎖定的相依套件，以及建置好的 Rust 元件：有模型審查的執行以 `maz-secrets` 遮罩，沒有它的執行檔就受阻。Rust 工具鏈由 `rust-toolchain.toml` 指定。E1 掃描與環境測試另需 Docker 和支援矩陣指定的 Supabase CLI。
 
 ```sh
 # 安裝相依套件（雜湊鎖定）；工具列腳本可直接用 .venv/bin/python -I 執行，不一定要做可編輯安裝
-python3 -m venv .venv
-.venv/bin/python -m pip install --require-hashes --only-binary=:all: -r toolkit/requirements.lock
-# 若要安裝 maz-scan、maz-init 等命令列入口（-e），Python 3.12+ 虛擬環境預設不含 setuptools，需先有 setuptools>=68：
-#   .venv/bin/python -m pip install --no-deps -e .
+bash toolkit/tools/install.sh
+# 選用的命令列入口
+# .venv/bin/python -I -m pip install --no-build-isolation --no-deps -e .
 # 只支援從簽出的倉庫做可編輯安裝（-e）：工具包還會讀取套件以外的內容（CI 設定、樣本、rust/target 下的 maz-secrets）
 
 # 建置 Rust 元件（Cargo.lock 照原樣使用）
@@ -124,6 +123,13 @@ export MAZ_SUPABASE_BIN="$(toolkit/tools/fetch-supabase-cli.sh)"
   --project PROJECT_DIR --sample-id SAMPLE_ID --control-dir scratch/control-example
 ```
 
+## 安全檢查
+
+- E1 使用本機預設 Docker 通訊端。啟動與重置會核對支援矩陣中的四個服務，來源或摘要不符時受阻。先檢查支援矩陣與本機映像，勿跳過驗證。
+- 無模型執行在專案可讀、執行完整或部分完成時進行本機機密掃描。報告的 `project_secrets` 列出結果。可能公開的路徑仍需另行查證是否可下載。
+- 在簽出的倉庫執行 `bash toolkit/tools/supply-chain.sh scratch/evidence --images`，輸出目錄須尚未存在。這會下載已固定的工具、公告資料庫與映像，產生元件清單、機密掃描結果、CycloneDX SBOM 和公告比對結果。省略 `--images` 只做來源檢查。詳見[供應鏈政策](docs/toolkit/supply-chain-policy.md)。
+- 發布前按[發布檢查表](docs/toolkit/release-checklist.md)核對每項證據。回歸通過仍可能缺少獨立驗收。
+
 ## 內附樣本的驗收
 
 倉庫自己的樣本（`samples/object-authz`）有一組基準答案與七次執行。下面兩個指令是樣本維護者用的，放在 `toolkit/tests/` 而不是工具目錄：它會以樣本負責人的身分確認清單項目並簽發測試授權，這是工具包自己不做的事。
@@ -135,7 +141,7 @@ export MAZ_SUPABASE_BIN="$(toolkit/tools/fetch-supabase-cli.sh)"
   .venv/bin/python -I toolkit/tests/acceptance_set.py run --out scratch/acceptance-set
   ```
 
-  每次執行的封存報告在 `scratch/acceptance-set/<執行名稱>/`，各次執行的控制區紀錄在 `control/`，驗收紀錄在 `acceptance/`。結束碼與 `acceptance_run.py` 相同；任何一次掃描沒有寫出報告時為 3，不做評估。
+  每次執行的封存報告在 `scratch/acceptance-set/<執行名稱>/`，各次執行的控制區紀錄在 `control/`，驗收紀錄在 `acceptance/`。預設為回歸模式，加入 `--mode release` 會套用發布判定。結束碼與 `acceptance_run.py` 相同；任何一次掃描沒有寫出報告時為 3，不做評估。
 - **產生基準答案的覆核表**（不執行任何測試，不需要 Docker）：
 
   ```sh

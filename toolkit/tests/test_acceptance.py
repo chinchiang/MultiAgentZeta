@@ -94,7 +94,8 @@ class TheGroundTruth(unittest.TestCase):
         doc = truth(a=('control', {'R1': 'passed'}))
         doc['source'].update(reviewed_by='second-reader', reviewed_at='2026-11-30')
         self.assertEqual(acceptance.ground_truth_problems(doc), [])
-        for change in ({'reviewed_by': 'sample-maintainer'}, {'reviewed_at': None}, {'reviewed_by': ' '}):
+        for change in ({'reviewed_by': 'sample-maintainer'}, {'reviewed_by': ' Sample-Maintainer '},
+                       {'reviewed_at': None}, {'reviewed_by': ' '}):
             with self.subTest(change=change):
                 bad = copy.deepcopy(doc)
                 bad['source'].update(change)
@@ -550,10 +551,10 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(code, 0)
         return self.work / name
 
-    def main(self, doc, reports, out='acceptance'):
+    def main(self, doc, reports, out='acceptance', mode='regression'):
         path = self.work / 'truth.json'
         path.write_text(doc if isinstance(doc, str) else json.dumps(doc), encoding='utf-8')
-        argv = ['--ground-truth', str(path), '--out', str(self.work / out)]
+        argv = ['--mode', mode, '--ground-truth', str(path), '--out', str(self.work / out)]
         for name, directory in reports:
             argv += ['--report', f'{name}={directory}']
         stdout, stderr = io.StringIO(), io.StringIO()
@@ -573,6 +574,18 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(groups(record)['AG-17']['gaps'], KNOWN_GAPS)
         self.assertEqual((code, record['result'], groups(record)['AG-17']['result']), (EXIT, SUPPLY_CHAIN, SUPPLY_CHAIN))
         self.assertIn(f'acceptance: {SUPPLY_CHAIN}', out)
+
+    def test_partial_regression_cannot_authorize_release(self):
+        doc = truth(fixed=('control', {'R1': 'passed'}))
+        reports = [('fixed', self.scanned('fixed', scripted.World(attempt=DENIED), 'R1'))]
+        self.assertEqual(self.main(doc, reports)[0], 0)
+        code, out, _ = self.main(doc, reports, 'release', mode='release')
+        self.assertEqual(code, 1)
+        self.assertIn('ground_truth_not_reviewed', out)
+        self.assertIn('other_groups', out)
+        record = json.loads((self.work / 'release/acceptance.json').read_text())
+        self.assertEqual((record['result'], record['decision']), ('passed', 'not_passed'))
+        self.assertIn('發布受阻項目', (self.work / 'release/acceptance.md').read_text())
 
     def test_a_run_without_a_report_is_written_up_as_unmet_not_refused(self):
         code, out, _ = self.main(truth(fixed=('control', {'R1': 'passed'})), [])

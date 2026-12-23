@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# TK-SUP-002. Run from the checkout root on Linux x86_64. Reports stay outside the scanned tree.
+set -euo pipefail
+umask 077
+out=${1:?usage: bash toolkit/tools/supply-chain.sh NEW_OUTPUT_DIRECTORY [--images]}
+[[ $# == 1 || ( $# == 2 && $2 == --images ) ]] || exit 2
+mkdir "$out"
+out=$(realpath "$out")
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+fetch_tool() {
+    local tool=$1 url=$2 digest=$3
+    curl --fail --silent --show-error --location --proto '=https' --max-time 300 "$url" -o "$work/$tool.tgz"
+    printf '%s  %s\n' "$digest" "$work/$tool.tgz" | sha256sum --check -
+    tar -xOzf "$work/$tool.tgz" "$tool" > "$work/$tool"
+    chmod 700 "$work/$tool"
+    printf '%s  %s\n' "$digest" "$url" >> "$out/tools.sha256"
+}
+fetch_tool trivy https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+fetch_tool syft https://github.com/anchore/syft/releases/download/v1.58.0/syft_1.58.0_linux_amd64.tar.gz 8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8
+fetch_tool gitleaks https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+mkdir "$work/source"
+git ls-files -z > "$work/tracked"
+# Include new project sources in local pre-commit checks, never ignored environments or scratch outputs.
+git ls-files --others --exclude-standard -z -- toolkit rust docs .github SECURITY.md >> "$work/tracked"
+tar -cf - --null -T "$work/tracked" | tar -xf - -C "$work/source"
+git rev-parse HEAD > "$out/base-commit"
+(cd "$work/source" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$out/source.sha256"
+# Syft recognizes requirements.txt. Keep all conditional dependencies in the inventory.
+sed -nE 's/^([a-zA-Z0-9_.-]+==[0-9.]+).*/\1/p' toolkit/requirements.lock > "$work/source/requirements.txt"
+root=$PWD
+.venv/bin/python -I toolkit/tools/supply_chain.py inventory "$out" > "$work/images"
+export SYFT_CHECK_FOR_APP_UPDATE=false
+export TRIVY_CACHE_DIR="${TRIVY_CACHE_DIR:-$HOME/.cache/trivy}"
+cd "$work"
+blocked=0
+./gitleaks dir source --redact=100 --no-banner --exit-code 10 --report-format json --report-path "$out/secrets.json" || {
+    code=$?
+    [[ $code == 10 ]] || exit "$code"
+}
+"$root/.venv/bin/python" -I "$root/toolkit/tools/supply_chain.py" secrets "$out" source || blocked=1
+./syft scan dir:source -q -o "cyclonedx-json=$out/source.cdx.json"
+./trivy sbom --quiet --disable-telemetry --format json --output "$out/source-advisories.json" "$out/source.cdx.json" || blocked=1
+cp "$TRIVY_CACHE_DIR/db/metadata.json" "$out/trivy-db.json"
+if [[ ${2:-} == --images ]]; then
+    while read -r name image; do
+        ./syft scan "registry:$image" -q -o "cyclonedx-json=$out/$name.cdx.json" || { blocked=1; continue; }
+        ./trivy sbom --quiet --disable-telemetry --format json --output "$out/$name-advisories.json" "$out/$name.cdx.json" || blocked=1
+    done < images
+fi
+"$root/.venv/bin/python" -I "$root/toolkit/tools/supply_chain.py" check "$out" "${2:-}" || blocked=1
+(cd "$out" && sha256sum base-commit source.sha256 tools.sha256 *.json) > "$out/evidence.sha256"
+exit "$blocked"

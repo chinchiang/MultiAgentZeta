@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,13 +7,9 @@ name = "multiagentzeta-toolkit"
 version = "0.1.0a0"
 description = "Security testing toolkit for AI-assisted (vibe-coded) applications"
 readme = "README.md"
-requires-python = ">=3.12"
-# For hash-pinned installation (TK-SUP-002), install dependencies first with:
-#   pip install --require-hashes --only-binary=:all: -r toolkit/requirements.lock
-# Tool scripts under toolkit/tools/ run directly via `python -I` without installing this package.
-# To also install the maz-* console scripts (Python 3.12+ venv does not pre-install setuptools; omit
-# --no-build-isolation or pre-install setuptools>=68 first):
-#   pip install --no-deps -e .
+requires-python = ">=3.12,<3.15"
+# bash toolkit/tools/install.sh
+# .venv/bin/python -I -m pip install --no-build-isolation --no-deps -e .
 # Only an editable install from a checkout of the repository is supported: the toolkit also reads what is not part
 # of the package (the CI workflows and samples for the acceptance, the maz-secrets executable under rust/target for
 # a run with a model review). The package data below covers every file toolkit/ itself loads at run time.

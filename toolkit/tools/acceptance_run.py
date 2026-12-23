@@ -6,7 +6,7 @@
 Each DIR is the sealed output directory of the scan run (toolkit/tools/scan_run.py) that the ground truth
 names. Nothing is run here: no Docker is needed. Writes ACCEPTANCE_DIR/acceptance.json and acceptance.md.
 
-Exit status: 0 every evaluated group passed; 1 a group did not pass (the record says which case); 2 an input
+Exit status: 0 the selected mode passed; 1 the selected mode did not pass (the record says which case); 2 an input
 was refused and nothing was written. The work is toolkit.acceptance.main(); this file only puts the repository
 on the path (-I leaves the working directory off it).
 """

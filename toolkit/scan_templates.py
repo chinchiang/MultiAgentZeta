@@ -257,6 +257,7 @@ def _proven(ex):
     return not ex['checks']['no_disclosure_or_change'] or _side_effect(ex)
 
 
+# TK-DYN-015, TK-DYN-016: derive a separate finding from local E1 evidence alone.
 def _record_finding(state, findings, test, ex, proven):
     """The FindingRecord of a failed denial case. A run has one finding per fingerprint, fingerprint version and
     requirement version (〈定義：覆核紀錄〉 項目): a case that fails on a finding the run already has, such as the

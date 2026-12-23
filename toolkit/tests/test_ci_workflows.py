@@ -42,12 +42,28 @@ class EnvTestsTriggerOnRustChanges(unittest.TestCase):
             self.assertIn("'rust/**'", line)
             self.assertIn("'rust-toolchain.toml'", line)
 
-    def test_docs_check_tests_both_locked_python_versions_has_timeout_and_tests_rust_release(self):
+    def test_docs_check_tests_all_locked_python_versions_has_timeout_and_tests_rust_release(self):
         text = (WORKFLOWS / 'docs-check.yml').read_text(encoding='utf-8')
         self.assertIn('timeout-minutes:', text)
         self.assertIn("'3.12'", text)
+        self.assertIn("'3.13'", text)
         self.assertIn("'3.14'", text)
+        self.assertIn('rtm.py --check', text)
+        for workflow in ('docs-check.yml', 'env-tests.yml'):
+            self.assertIn('bash toolkit/tools/install.sh', (WORKFLOWS / workflow).read_text())
         self.assertIn('cargo test --locked --release', text)
+
+    def test_release_requires_the_full_mode_and_image_checks(self):
+        env = (WORKFLOWS / 'env-tests.yml').read_text()
+        self.assertIn('env_tests.py --ci 2>&1 | tee "$RUNNER_TEMP/env-tests.log"', env)
+        self.assertIn('set -eo pipefail', env)
+        self.assertIn('acceptance_set.py run --mode release --env-log "$RUNNER_TEMP/env-tests.log"', env)
+        self.assertIn('uses: ./.github/workflows/supply-chain.yml', env)
+        supply = (WORKFLOWS / 'supply-chain.yml').read_text()
+        self.assertIn('workflow_call:', supply)
+        self.assertIn('supply-chain.sh "$RUNNER_TEMP/evidence" --images', supply)
+        for name in ('docs-check.yml', 'env-tests.yml', 'supply-chain.yml'):
+            self.assertIn('persist-credentials: false', (WORKFLOWS / name).read_text())
 
     def test_rtm_tool_covers_all_v01_must_do_requirements(self):
         from toolkit.tools import rtm

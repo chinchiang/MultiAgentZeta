@@ -60,7 +60,7 @@ def _template_ref(template):
 
 
 def generate(template, resources, s1_entries):
-    """A new confirmation list: every item pending, review fields empty, version 1 (TK-REQ-001).
+    """A new confirmation list: every item pending, review fields empty, version 1 (TK-REQ-001, TK-REQ-015).
 
     resources are the resources under test as scope.resources gives them, {name, impact}.
     """

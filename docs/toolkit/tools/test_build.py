@@ -911,11 +911,15 @@ class RevisionMustBumpVersion(unittest.TestCase):
     def test_a_change_to_a_tool_ci_runs_as_a_check_needs_a_bump(self):
         # a check tool that always passes weakens CI as much as a step removed (CODING_STANDARDS rule 19)
         for path in ('toolkit/tools/check_docker_engine.py', 'toolkit/tools/check_rust_toolchain.py',
-                     'toolkit/tools/fetch-supabase-cli.sh', 'toolkit/tools/pull_build_images.py'):
+                     'toolkit/tools/fetch-supabase-cli.sh', 'toolkit/tools/pull_build_images.py',
+                     'toolkit/tools/install.sh', 'toolkit/tools/rtm.py', 'toolkit/tools/supply-chain.sh',
+                     'toolkit/tools/supply_chain.py', 'toolkit/tools/synthetic-fixtures.sha256',
+                     'toolkit/tools/env_tests.py', 'toolkit/tools/group_evidence.py', 'toolkit/tests/group-cases.txt',
+                     'toolkit/tests/acceptance_set.py'):
             with self.subTest(path=path):
                 self.assertEqual([p.rule for p in build.check_revision([path], BASE, BASE)], ['revision-version'])
                 self.assertEqual(build.check_revision([path], BASE, BUMPED), [])
-        for path in ('toolkit/tools/env_tests.py', 'toolkit/tests/test_scan.py', 'toolkit/scan.py'):
+        for path in ('toolkit/tests/test_scan.py', 'toolkit/scan.py'):
             with self.subTest(path=path):
                 self.assertEqual(build.check_revision([path], BASE, BASE), [])
 
