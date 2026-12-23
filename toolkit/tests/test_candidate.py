@@ -1,5 +1,6 @@
 """Pre-merge signing boundaries and evidence binding."""
 import hashlib
+from http.client import IncompleteRead
 import io
 import os
 from pathlib import Path
@@ -93,6 +94,26 @@ class Sources(unittest.TestCase):
         bom = sc.inventory(found, [dict(name='maz-secrets', version='1')], Path(__file__))
         item = next(x for x in bom['components'] if x['name'] == 'boto3')
         self.assertIn(dict(name='maz:dependency', value='optional'), item['properties'])
+
+    def test_source_retries_incomplete_reads_but_never_checksum_mismatch(self):
+        digest = hashlib.sha256(b'complete').hexdigest()
+        for last, error, attempts in [(b'complete', None, 3), (b'wrong', ValueError, 1), (None, IncompleteRead, 3)]:
+            with self.subTest(last=last), tempfile.TemporaryDirectory() as folder:
+                cache = Path(folder)
+                replies = [io.BytesIO(b'part') for _ in range(attempts)]
+                for response in replies:
+                    response.length = 8
+                if last:
+                    replies[-1] = io.BytesIO(last)
+                with patch('urllib.request.urlopen', side_effect=replies) as request, patch('time.sleep'):
+                    if error:
+                        with self.assertRaises(error):
+                            sc.rebuild.fetch(cache, 'https://example.invalid/', digest)
+                        self.assertEqual(list(cache.iterdir()), [])
+                    else:
+                        self.assertEqual(sc.rebuild.fetch(cache, 'https://example.invalid/', digest), last)
+                        self.assertEqual((cache / digest).read_bytes(), last)
+                    self.assertEqual(request.call_count, attempts)
 
     def test_source_cache_rejects_symlink(self):
         with tempfile.TemporaryDirectory() as folder:

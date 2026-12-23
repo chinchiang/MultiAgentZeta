@@ -3,6 +3,7 @@ import argparse
 import concurrent.futures
 import gzip
 import hashlib
+from http.client import IncompleteRead
 import io
 import os
 from pathlib import Path
@@ -70,7 +71,7 @@ def fetch(cache, url, expected):
                 download.write_bytes(data)
                 download.replace(path)
             return data
-        except OSError:
+        except (OSError, IncompleteRead):
             if attempt == 2:
                 raise
             time.sleep(2 ** attempt)
@@ -239,7 +240,7 @@ def main():
             print('Building', name, flush=True)
             try:
                 build(cache, work)
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
+            except (OSError, IncompleteRead, ValueError, subprocess.SubprocessError) as error:
                 print(f'::error::Service build failed {name} {type(error).__name__}', flush=True)
                 raise
             expected = transport.read_json(LOCK / 'binaries.json')[name]['sha256']
