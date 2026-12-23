@@ -377,6 +377,7 @@ class ReviewProblem(Reviewed):
     def test_pending_needs_nothing(self):
         self.assertIsNone(self.problem(self.item('pending')))
 
+    # TK-SCP-003
     def test_accepted_needs_who_and_when(self):
         self.assertIsNone(self.problem(self.item('accepted', by='app-owner', at='2026-11-02T09:00:00Z')))
         self.assertIn('by', self.problem(self.item('accepted', at='2026-11-02T09:00:00Z')))

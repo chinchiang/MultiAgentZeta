@@ -464,3 +464,39 @@ class RebuildChecks(unittest.TestCase):
         for wrong in ('', dep, lines * 2, lines.replace('1.5.1', '1.5.2'), lines.replace('forks', 'old')):
             with self.assertRaises(ValueError):
                 sc.rebuild.check_embedded_fork(wrong)
+
+    def test_distribution_records_bind_versions_and_never_waive_critical(self):
+        lock = sc.transport.read_json(sc.rebuild.LOCK / 'builder.json')
+        reviews = sc.transport.read_json(sc.rebuild.LOCK / 'applicability.json')
+        packages = {tuple(row) for row in lock['packages']['builder.status']}
+        hits = [dict(package=r['package'], version=r['version'], id=r['id'], severity='CRITICAL')
+                for r in reviews['reviews'] if r['id'] in ('CVE-2026-143060', 'CVE-2023-45853')]
+        record = dict(evidence=lock['files'], findings=hits, target='compiler')
+        sc.bind_reviews(record, reviews, packages)
+        self.assertEqual(len(hits), 3)
+        self.assertEqual({f['applicability']['distribution'] for f in hits}, {'sid', 'trixie'})
+        self.assertEqual(sc.decide([record], {}), 'blocked')
+        with self.assertRaises(ValueError):
+            sc.bind_reviews(record, reviews, set())
+        with self.assertRaises(ValueError):
+            sc.bind_reviews(record, dict(reviews, evidence={}), packages)
+        with self.assertRaises(ValueError):
+            sc.bind_reviews(record, dict(reviews, packages={}), packages)
+        with self.assertRaises(ValueError):
+            sc.bind_reviews(record, dict(reviews, reviews=[]), packages)
+
+    def test_fork_receipt_must_match_the_reviewed_version_and_binary(self):
+        source = sc.transport.read_json(sc.ROOT / 'toolkit/auth-source.json')
+        pin = sc.security_layer.binary_pin('auth')
+        receipt = sc.rebuild.fork_receipt(source, pin['sha256'])
+        for changed in [dict(receipt, tests_passed=False), dict(receipt, review={}), receipt]:
+            module = source['module']
+            record = dict(local_module_source=source, rebuilt_binary=pin, verified_go_snapshot=source['advisory_snapshot'],
+                          gaps=['unversioned component: ' + module])
+            item = dict(components=[dict(name=module, version='unknown')])
+            if changed == receipt:
+                sc.identify_fork(item, record, changed)
+                self.assertEqual(record['gaps'], [])
+            else:
+                with self.assertRaises(ValueError):
+                    sc.identify_fork(item, record, changed)

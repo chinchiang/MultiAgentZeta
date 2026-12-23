@@ -116,6 +116,15 @@ def check_embedded_fork(metadata):
         raise ValueError('missing embedded godotenv replacement')
 
 
+def fork_receipt(source, executable):
+    review = source['fork_review']
+    checked((LOCK / 'godotenv_test.go.txt').read_bytes(), review['tests'])
+    if (review['revision'] != source['revision'] or review['version'] != fork_version(source)
+            or review['binary'] != executable):
+        raise ValueError('stale fork review')
+    return {'review': review, 'tests_passed': True}
+
+
 def auth(cache, work):
     for dep in (GO, AUTH):
         with tarfile.open(fileobj=io.BytesIO(fetch(cache, *dep))) as source:
@@ -140,7 +149,12 @@ def auth(cache, work):
     def go(*args):
         subprocess.run(['go', *args], env=env, cwd=source, check=True, timeout=1200)
     # An assembly include in gnark-crypto leaks the absolute module cache path even with -trimpath.
-    subprocess.run(['go', 'test', '-tags=purego', '-mod=readonly', './...'], cwd=fork, env=env, check=True, timeout=300)
+    check = fork / 'maz_fork_test.go'
+    with check.open('xb') as stream:
+        stream.write((LOCK / 'godotenv_test.go.txt').read_bytes())
+    subprocess.run(['go', 'test', '-count=1', '-tags=purego', '-mod=readonly', './...'], cwd=fork,
+                   env=dict(env, GOPROXY='off'), check=True, timeout=300)
+    check.unlink()
     go('build', '-tags=purego', '-mod=readonly', '-buildvcs=false', '-trimpath', '-ldflags',
        '-X github.com/supabase/auth/internal/utilities.Version=v2.200.0-maz.1', '-o', str(work / 'auth'), '.')
     metadata = subprocess.check_output(['go', 'version', '-m', str(work / 'auth')], env=env, cwd=source,
@@ -295,6 +309,11 @@ def main():
             if actual != expected:
                 print(f'::error::Unexpected {name} digest {actual}', flush=True)
                 raise ValueError('executable checksum mismatch')
+            if name == 'auth':
+                receipt = fork_receipt(transport.read_json(ROOT / 'toolkit/auth-source.json'), actual)
+                path = work / 'fork-review.json'
+                path.write_text(json.dumps(receipt), encoding='utf-8')
+                path.replace(OUT / path.name)
             if name == 'rest':
                 for file in EVIDENCE:
                     (work / file).replace(OUT / file)

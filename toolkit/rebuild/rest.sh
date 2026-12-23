@@ -99,3 +99,65 @@ grep -q 'libpq.a(' static.map
 awk -F'[(]' '/\.a\(/ {print $1}' static.map | awk '{print $NF}' | LC_ALL=C sort -u > linked.txt
 # All non-Haskell archives in the link map are measured, including bundled libffi.
 grep -v '/libHS' linked.txt | xargs -r sha256sum > native.sha256
+# HSEC-2023-0007. The GHC interface exports an unfolding. Check resolved
+# interface names as well as source text and the final symbol table.
+echo "Checking GHC interface names" >&2
+find /opt/ghc -type f -name '*.hi' -print0 > ghc-interfaces
+find /build/cabal /build/postgrest/dist-newstyle -type f -name '*.hi' -print0 > app-interfaces
+wc -c ghc-interfaces app-interfaces >&2
+test -s app-interfaces
+test -s ghc-interfaces
+check_interfaces() {
+    while IFS= read -r -d '' file; do
+        if LC_ALL=C grep -aFq readFloat "$file"; then
+            ghc --show-iface "$file" > interface.txt
+            if grep -w 'readFloat' interface.txt >/dev/null; then
+                printf '%s\n' "$file"
+            else
+                test "$?" = 1
+            fi
+        else
+            test "$?" = 1
+        fi
+    done < "$1"
+}
+check_interfaces ghc-interfaces | LC_ALL=C sort > numeric-exports
+cat numeric-exports >&2
+test "$(wc -l < numeric-exports)" = 2
+grep -Eq '/base-4\.21\.2\.0-[a-z0-9]+/Numeric.hi$' numeric-exports
+grep -Eq '/ghc-internal-9\.1204\.0-[a-z0-9]+/GHC/Internal/Numeric.hi$' numeric-exports
+# Re-exports also carry the name. Keep the observed dependency interfaces
+# explicit. A new match (including any PostgREST module) needs review.
+check_interfaces app-interfaces |
+    sed -E 's@^/build/cabal/store/ghc-9\.12\.4-[a-z0-9]+/([^/]+)-[0-9a-f]{64}/lib/@\1/@' |
+    LC_ALL=C sort > numeric-imports
+diff -u - numeric-imports <<'EXPECTED'
+base-compat-0.14.1/Numeric/Compat.hi
+base-compat-0.14.1/Numeric/Compat/Repl.hi
+base-compat-batteries-0.14.1/Numeric/Compat.hi
+base-compat-batteries-0.14.1/Numeric/Compat/Repl/Batteries.hi
+binary-parser-0.5.7.7/BinaryParser/Prelude.hi
+bytestring-strict-builder-0.4.5.8/ByteString/StrictBuilder/Prelude.hi
+bytestring-tree-builder-0.2.7.13/ByteString/TreeBuilder/Prelude.hi
+deferred-folds-0.9.18.10/DeferredFolds/Prelude.hi
+extra-1.8.1/Numeric/Extra.hi
+fast-logger-3.2.9/System/Log/FastLogger/Imports.hi
+focus-1.0.3.2/Focus/Prelude.hi
+hasql-1.9.3.1/Hasql/Prelude.hi
+hasql-dynamic-statements-0.3.1.8/Hasql/DynamicStatements/Prelude.hi
+hasql-implicits-0.2.0.5/Hasql/Implicits/Prelude.hi
+hasql-pool-1.3.0.4/Hasql/Pool/Prelude.hi
+hasql-transaction-1.2.1/Hasql/Transaction/Private/Prelude.hi
+http2-5.4.14/Imports.hi
+list-t-1.0.5.7/ListT/Prelude.hi
+neat-interpolation-0.5.1.4/NeatInterpolation/Prelude.hi
+network-3.2.17.0/Network/Socket/Imports.hi
+postgresql-binary-0.14.2/PostgreSQL/Binary/Prelude.hi
+primitive-extras-0.10.2.2/PrimitiveExtras/Prelude.hi
+ptr-0.16.8.8/Ptr/Prelude.hi
+stm-hamt-1.2.2.1/StmHamt/Prelude.hi
+text-builder-1.0.0.6/TextBuilder/Prelude.hi
+text-builder-core-0.1.1.3/TextBuilderCore/Prelude.hi
+warp-3.4.17/Network/Wai/Handler/Warp/Imports.hi
+EXPECTED
+echo 'HSEC-2023-0007 interface checks passed' >&2

@@ -92,6 +92,7 @@ class TheReviewIsSentNothingOfTheObserver(unittest.TestCase):
         return contents
 
     # TK-ARC-002, TK-ARC-003: credentials and observer evidence stay outside model requests.
+    # TK-IDN-007
     def test_no_request_holds_anything_the_observer_read_or_any_credential_of_the_run(self):
         rep, adapter, world = self.run_scan()
         self.assertEqual({r['result'] for r in rep['execution_records']}, {'passed'})

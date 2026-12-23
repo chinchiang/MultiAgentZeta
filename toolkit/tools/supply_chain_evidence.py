@@ -57,6 +57,46 @@ def check_secrets(out, source, baseline):
             raise ValueError(f'unreviewed Gitleaks finding: {path} line {start}')
 
 
+def static_results(out, runtime_id):
+    """Require agreement between dpkg scan, linked SBOM and rebuilt image before using auxiliary results."""
+    audit = transport.read_json(out / 'audit/audit.json')
+    service, = [r for r in audit['checks'] if r.get('image_id') == runtime_id]
+    builder, = [r for r in audit['checks'] if r['target'].startswith('postgrest-compiler@')]
+    return verify_linked(out, runtime_id, service, builder)
+
+
+def verify_linked(out, runtime_id, service, builder):
+    links = builder['native_comparisons']
+    digest = service['rebuilt_binary']['sha256']
+    if (service['image_id'] != runtime_id or not links or service['native_comparisons'] != links or builder['gaps']
+            or builder['output_sha256'] != digest or links.keys() != builder['native_archives'].keys()):
+        raise ValueError('unverified static link map')
+    bom, raw = transport.read_json_file(out / 'rest-linked.cdx.json')
+    report, scan = transport.read_json_file(out / 'rest-linked-advisories.json')
+    if (service['linked_sbom'] != {'bom': hashlib.sha256(raw).hexdigest(), 'report': hashlib.sha256(scan).hexdigest()}
+            or bom['bomFormat'] != 'CycloneDX' or bom['metadata']['properties'] != [
+                {'name': 'maz:runtime-id', 'value': runtime_id}, {'name': 'maz:executable-sha256', 'value': digest}]
+            or report['ArtifactType'] != 'cyclonedx' or Path(report['ArtifactName']).name != 'rest-linked.cdx.json'):
+        raise ValueError('unbound static SBOM')
+    result, = report['Results']
+    packages = Counter((p['Name'], (str(p['Epoch']) + ':' if p.get('Epoch') else '') + p['Version'])
+                       for p in result['Packages'] if p.get('SrcName'))
+    expected = Counter({(a['package'], a['version']) for a in links.values() if a['source'] == 'debian'})
+    libs = Counter((p['name'], p['version']) for p in bom['components'] if p['type'] == 'library')
+    if (result['Type'] != 'debian' or not expected or packages != expected or libs != expected
+            or report['Metadata']['OS'].get('EOSL') or report['Metadata']['OS'] != builder['os']):
+        raise ValueError('incomplete static package coverage')
+    hits = result.get('Vulnerabilities', [])
+    observed = Counter((f['PkgName'], f['InstalledVersion'], f['VulnerabilityID'], f['Severity']) for f in hits)
+    direct = Counter((f['package'], f['version'], f['id'], f['severity']) for f in builder['linked_debian_findings'])
+    if observed != direct:
+        raise ValueError('static advisory disagreement')
+    other = [f for f in builder['findings'] if f['package'] in ('libffi', 'postgresql')]
+    additional = [dict(PkgName=f['package'], InstalledVersion=f['version'], Severity=f['severity'],
+                       VulnerabilityID=f['id'], FixedVersion=f['fixed']) for f in service['findings'] + other]
+    return [result, {'Type': 'haskell-and-vendor', 'Vulnerabilities': additional}]
+
+
 def check(out, images):
     items = transport.read_json(out / 'inventory.json')
     required = {package(c['component'], c['version']) for c in items['components'] if c['kind'] == 'python_package'}
@@ -84,6 +124,10 @@ def check(out, images):
                     or Path(report.get('ArtifactName', '')).name != f'{name}.cdx.json'):
                 raise ValueError('advisory report does not identify the expected SBOM')
             results = report.get('Results')
+            if name == 'rest':
+                if 'Results' in report and not isinstance(results, list):
+                    raise ValueError('invalid raw image scan')
+                results = (results or []) + static_results(out, pin['runtime_id'])
             if not isinstance(results, list) or not results or any(not r.get('Type') for r in results):
                 raise ValueError('no advisory results')
             if name == 'source':
@@ -104,6 +148,9 @@ def check(out, images):
                         blockers.append({field: finding.get(field) for field in
                                          ('VulnerabilityID', 'PkgName', 'InstalledVersion', 'FixedVersion', 'Severity')})
             summary[name] = {'components': len(bom['components']), 'advisories': dict(counts)}
+            if name == 'rest':
+                summary[name]['coverage'] = 'Syft image plus linked Debian origins, HSEC and source vendors'
+                summary[name]['raw_image_results'] = bool(report.get('Results'))
             if name != 'source':
                 os_info = report.get('Metadata', {}).get('OS', {})
                 if os_info.get('EOSL'):

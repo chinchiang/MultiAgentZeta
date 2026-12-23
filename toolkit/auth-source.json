@@ -38,5 +38,12 @@
     ],
     "scope": "Production Go files and module metadata only. This is a local replacement, not the upstream release."
   },
-  "fork_version": "sha256:a566fa17ac15b1171e83ca582a3fbde0d4ca4f3346b87225abaacf7c6239b8cb"
+  "fork_version": "sha256:a566fa17ac15b1171e83ca582a3fbde0d4ca4f3346b87225abaacf7c6239b8cb",
+  "fork_review": {
+    "revision": "2732acc2ae3ded09b71f5964decc631b8a2fe6bb",
+    "version": "sha256:a566fa17ac15b1171e83ca582a3fbde0d4ca4f3346b87225abaacf7c6239b8cb",
+    "binary": "6dd965f1ab16cea5e3d848e738acd953f89ad9683c093d0754a5abfc50580cf2",
+    "tests": "ee2acf177b13869aa67bac16981e4188f673a5d09738ec5489570680205acaca",
+    "scope": "Source diff and offline regression of Parse, Load and Overload. Only trusted configuration files. No independent approval."
+  }
 }

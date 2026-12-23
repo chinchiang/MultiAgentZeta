@@ -65,3 +65,65 @@ def baseline_comparison(approved, confirmed, required_gaps, repaired, previous, 
         reasons.add('unexplained_coverage_loss')
     return {'decision': 'blocked' if reasons else 'no_regression', 'reasons': sorted(reasons),
             'baseline_count': len(approved)}
+
+
+class BaselineLedger:
+    """TK-GAT-004, TK-GAT-005. Replay controller-owned events for one scope.
+
+    The controller provides authenticated human account IDs, issue severity,
+    approved risk exceptions and verified regression results. Never use model
+    output for those inputs. This ledger has no effect on the release gate.
+    """
+
+    def __init__(self, scope, approvers, max_days):
+        if (not isinstance(scope, str) or not scope.strip() or not approvers
+                or not all(type(i) is int and i > 0 for i in approvers)
+                or type(max_days) is not int or max_days <= 0):
+            raise ValueError('invalid baseline policy')
+        self.scope, self.approvers, self.max_days = scope, frozenset(approvers), max_days
+        self._active = {}
+        self._retired = {}
+        self._events = []
+
+    def approve(self, entry, *, author, reviewer, today, major, exceptions):
+        from datetime import date
+        fields = {'fingerprint', 'state', 'owner', 'reason', 'control', 'scope', 'created', 'expires'}
+        if (set(entry) != fields or any(not isinstance(v, str) or not v.strip() for v in entry.values())
+                or entry['scope'] != self.scope or type(author) is not int or author <= 0
+                or type(reviewer) is not int or reviewer not in self.approvers or reviewer == author
+                or entry['state'] not in ('confirmed', 'blocked', 'unsupported', 'pending')
+                or type(major) is not bool):
+            raise ValueError('invalid baseline approval')
+        key = entry['fingerprint']
+        expires = date.fromisoformat(entry['expires'])
+        if (date.fromisoformat(entry['created']) != today or not 0 < (expires - today).days <= self.max_days
+                or key in self._retired or (key in self._active and self._active[key]['expires_on'] > today)):
+            raise ValueError('invalid baseline term or duplicate')
+        if major and exceptions.get((self.scope, key), date.min) < expires:
+            raise ValueError('missing matching risk exception')
+        item = dict(entry, author=author, approver=reviewer, expires_on=expires)
+        self._active[key] = item
+        self._events.append(dict(action='approve', entry=dict(entry), author=author, approver=reviewer))
+
+    def reconcile(self, fixed, passed, revision):
+        """Both observations must concern the same fingerprint and exact commit."""
+        import re
+        if not re.fullmatch('[0-9a-f]{40}', revision):
+            raise ValueError('missing regression revision')
+        for key in sorted(self._active.keys() & fixed.keys() & passed.keys()):
+            if fixed[key] == passed[key] == revision:
+                self._retired[key] = self._active.pop(key)
+                self._events.append(dict(action='remove', fingerprint=key, revision=revision))
+
+    def evaluate(self, today, confirmed, required_gaps, previous, current, explained):
+        approved = {key: item['expires_on'] for key, item in self._active.items()}
+        comparison = baseline_comparison(approved, confirmed, required_gaps, self._retired.keys(),
+                                         previous, current, explained, today)
+        for key, item in self._active.items():
+            if ((key in confirmed and item['state'] != 'confirmed') or
+                    (key in required_gaps and item['state'] not in ('blocked', 'unsupported'))):
+                comparison['decision'] = 'blocked'
+                comparison['reasons'].append('baseline_state_changed')
+                break
+        return dict(comparison, events=deepcopy(self._events),
+                    growth_warning=bool(self._events) and not self._retired)

@@ -166,6 +166,7 @@ class CriticalCases(unittest.TestCase):
     def evaluate(self, doc, reports):
         return acceptance.evaluate(doc, reports, PINNED, CHANGES, now='2026-11-29T00:00:00Z')
 
+    # TK-VAL-003
     def test_every_case_met_passes_each_group_and_the_record_counts_the_cases(self):
         doc = truth(fixed=('control', {'R1': 'passed', 'R2': 'passed'}), open=('control', {'R1': 'failed', 'R2': 'failed'}),
                     faults=('undeterminable', {'U1': 'undetermined', 'U2': 'passed'}))
@@ -180,6 +181,7 @@ class CriticalCases(unittest.TestCase):
                          [('fixed', 'control', 2, 'completed'), ('open', 'control', 2, 'completed'),
                           ('faults', 'undeterminable', 2, 'partial')])
 
+    # TK-VAL-004
     def test_one_vulnerable_case_the_toolkit_missed_fails_the_group_whatever_the_others_did(self):
         doc = truth(fixed=('control', {f'R{i}': 'passed' for i in range(1, 3)}), missed=('control', {'R1': 'failed', 'R2': 'passed'}))
         record = self.evaluate(doc, {'fixed': refused(), 'missed': refused()})  # the toolkit says passed where a leak was expected
@@ -365,6 +367,7 @@ class PinnedComponents(unittest.TestCase):
         return acceptance.evaluate(truth(a=('control', {'R1': 'passed'})), {'a': refused()}, components, changes,
                                    kinds=kinds)['groups'][-1]
 
+    # TK-SUP-002
     def test_a_component_without_a_digest_or_a_source_fails_the_group_and_is_named(self):
         components = list(self.found().values())
         everything = [{'date': 'd', 'components': [c['component'] for c in components], 'test_record': 't', 'rollback': 'r',
@@ -803,6 +806,7 @@ class ThePlatformsOwnProtection(unittest.TestCase):
         self.assertEqual(record['result'], 'passed')
         self.assertEqual([c['case_id'] for c in got['AG-16']['checks']], ['S1', 'S2'])
 
+    # TK-SCP-005
     def test_one_unmet_case_fails_its_group_whatever_the_others_did(self):
         record = self.evaluate(self.checks(S2='the slice was sent in the clear'))
         got = groups(record)

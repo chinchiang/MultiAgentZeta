@@ -160,3 +160,31 @@ PostgREST 16.8-maz.3 只在拋棄式編譯容器更新 zlib 與 Linux UAPI 標�
 此次表內的 430 筆由同一套規則逐筆分類。Critical 3 筆均達到或高於參考修補版。High 有 88 筆達到或高於、11 筆低於、6 筆無法比對。Unknown 依序為 315、3、4 筆。使用 2026-12-23 19:14 UTC 的 Trivy 資料庫重掃新編譯環境，仍列 3 筆 Critical、117 筆 High、296 筆 Unknown。公告與嚴重度會變動，重掃總數與原始清單的比較分母不同。
 
 CI 的 `audit.json` 包含多個檢查。以 `jq '.checks[] | select(.target | startswith("postgrest-compiler@")) | del(.target)' audit.json > compiler.json` 取出待比對的編譯器紀錄。重算時以同一次提交的鎖定檔與證據為準，使用新下載的 Debian 公告時另存結果與摘要，保留歷史表。
+
+## 2026-12-24 發行版與適用性核實
+
+[逐筆適用性紀錄](toolkit/rebuild/applicability.json)列出上一輪選出的三筆 Critical、14 筆低於參考版和 10 筆缺修補版的項目。每筆綁定套件、版本、公告、發行版及編譯證據。發行版結論與掃描器嚴重度分開保存。更換編譯器、套件版本或鎖定證據後必須重新核對。程式不自動核准風險例外。
+
+### 三筆 Critical
+
+- [CVE-2023-45853](https://security-tracker.debian.org/tracker/CVE-2023-45853) 的 zlib1g 和 zlib1g-dev 來自 Debian trixie 的簽章套件索引。安裝版 `1:1.3.dfsg+really1.3.1-1+deb13u1` 在該發行版列為已修補。動態、靜態庫均有 deflate，沒有 MiniZip 的目標匯出符號。只有開發套件的 libz.a 進入連結清單。
+- [CVE-2026-143060](https://security-tracker.debian.org/tracker/CVE-2026-143060) 的 linux-libc-dev 來自 Debian sid，7.3.11-1 已高於該發行版的 7.3.7-1 修補版。安裝清單只有 UAPI 標頭與共用資料，沒有 ksmbd 核心實作。此結論只針對編譯容器。主機核心需另外驗證。
+- Trivy 採用編譯容器的 Debian 12 套件資料。三筆原始結果與實際來源套件的適用性差異保留於 audit.json。這些註記不會改動發布決策。
+
+### 另 24 筆
+
+| 項目 | 筆數 | 核對結果與剩餘工作 |
+|---|---:|---|
+| linux-libc-dev | 7 | 查無 sid 修補版。容器只有標頭，另查部署主機核心。 |
+| dpkg、systemd、ncurses、Perl | 6 | 建置檢查確認 dpkg-source、systemd-homed、infocmp、Archive::Tar 不在編譯階段。保留套件命中，限制結論於已檢查的工具。 |
+| libacl1、liblzma5 | 4 | 已用上游 [ACL 2.4.0](https://security-tracker.debian.org/tracker/CVE-2026-54369) 和 [XZ 5.8.5](https://security-tracker.debian.org/tracker/TEMP-0000000-071C74) 重建。自訂修訂號低於 Debian 的 -1，仍須確認發行版補丁差異。 |
+| glibc | 4 | [CVE-2026-146838](https://security-tracker.debian.org/tracker/CVE-2026-146838) 在 Bookworm 仍開放。C.UTF-8 與環境變數限制只是緩解，待可用的修補套件再重建。 |
+| OpenSSL | 3 | [CVE-2026-120664](https://security-tracker.debian.org/tracker/CVE-2026-120664) 仍無發行版修補版。核對鎖定 PostgreSQL 15.20 的 src/interfaces/libpq/fe-secure-openssl.c，verify_cb 回傳原始驗證結果，不無條件接受錯誤。此觀察無法涵蓋所有靜態呼叫者。 |
+
+### PostgREST 及 Auth
+
+Syft 在鎖定的 PostgREST 基底層辨識到 Nix OpenSSL 的 etc 輸出。核對該層檔案清單後，除被取代的執行檔外，只有 ct_log_list.cnf、openssl.cnf 和各自的 .dist 檔。實際靜態連結的程式庫由建置證據辨識。保留原始映像 SBOM 與空掃描結果。另由已鎖定的 dpkg 紀錄產生 `rest-linked.cdx.json`，保留來源套件、版本與 epoch。稽核核對其公告和直接掃描的套件、版本、編號、嚴重度及重複次數。另列 HSEC 與來源套件公告。編譯器及執行檔共用的命中不得重複加總。
+
+[HSEC-2023-0007](https://haskell.github.io/security-advisories/advisory/HSEC-2023-0007.html) 的 readFloat 在預編譯 GHC 介面中確有可內聯的展開式。建置先檢查原始碼，再檢查 GHC 套件及應用程式介面、連結圖及移除符號前的執行檔。預編譯套件中只有 base 的 Numeric 與 ghc-internal 的 GHC.Internal.Numeric 介面命中。另有 27 個相依套件介面出現該名稱，包含可能的重新匯出。建置逐項核對套件、版本與模組清單，任何增減或 PostgREST 自身命中都會停止重建。名稱檢查不能證明所有最佳化後的執行路徑都不受影響，保留 High 與堆積限制。
+
+Auth 分支的正式程式碼已逐檔比對 [godotenv v1.5.1](https://github.com/joho/godotenv/tree/3fc4292b58a67b78e1dbb6e47b4879a6cc602ec4) 和 [固定 Auth 提交](https://github.com/supabase/auth/tree/2732acc2ae3ded09b71f5964decc631b8a2fe6bb/internal/forks/godotenv)。godotenv.go 不變，go.mod 更新 Go 版本，parser.go 移除從已解析變數表替換值的分支。使用合成資料驗證 Parse 對不同引號及變數參照的處理、Load 保留既有值、Overload 覆蓋及單檔解析錯誤不部分生效。Overload 仍可修改程序環境，僅允許控制區信任的設定檔。測試不證明外部檔案可信，也不代替獨立人工覆核。

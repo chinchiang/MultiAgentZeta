@@ -83,6 +83,7 @@ class ProposingAndApproving(unittest.TestCase):
         rec = synced((SECOND, 'approve'), (OWNER, 'propose'))
         self.assertEqual(outcome(rec), ([('propose', 'app-owner')], [('approve', 'second-reader', 'no_proposal')]))
 
+    # TK-HRV-004
     def test_each_step_needs_its_role(self):
         rec = synced((SECOND, 'propose'), (OUTSIDER, 'propose'), (OWNER, 'propose'), (OWNER, 'approve'), (OUTSIDER, 'approve'))
         self.assertEqual(outcome(rec), ([('propose', 'app-owner')], [

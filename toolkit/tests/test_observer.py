@@ -20,6 +20,7 @@ def unreachable_env():
 class ObservationToolUnavailable(unittest.TestCase):
     """TK-IDN-009: an observation that cannot be made is a failed observation, never a pass."""
 
+    # TK-IDN-009
     def test_missing_container_tool_is_a_failed_observation(self):
         with tempfile.TemporaryDirectory() as empty:
             saved = os.environ['PATH']

@@ -74,3 +74,49 @@ class Baseline(unittest.TestCase):
     def test_no_regression_is_relative(self):
         self.check()
         self.check(current=set(), explained={'endpoint'})
+
+
+class BaselineEvents(unittest.TestCase):
+    def setUp(self):
+        from toolkit.release_controls import BaselineLedger
+        self.ledger = BaselineLedger('test', {1, 2}, 7)
+        self.entry = dict(fingerprint='x', state='confirmed', owner='team', reason='scheduled',
+                          control='isolated', scope='test', created='2026-11-05', expires='2026-11-10')
+        self.args = dict(author=1, reviewer=2, major=False, today=NOW.date(), exceptions={})
+
+    def test_approval_requires_complete_scoped_record_and_another_human(self):
+        for key in self.entry:
+            invalid = self.entry.copy()
+            del invalid[key]
+            with self.assertRaises(ValueError):
+                self.ledger.approve(invalid, **self.args)
+        for values in [dict(reviewer=1), dict(reviewer=3), dict(reviewer=True), dict(major=True),
+                       dict(major=True, exceptions={('test', 'x'): NOW.date()})]:
+            with self.assertRaises(ValueError):
+                self.ledger.approve(self.entry, **dict(self.args, **values))
+        for values in [dict(expires='2026-11-30'), dict(scope='other'), dict(state='other')]:
+            with self.assertRaises(ValueError):
+                self.ledger.approve(dict(self.entry, **values), **self.args)
+        self.ledger.approve(self.entry, **dict(self.args, major=True,
+                            exceptions={('test', 'x'): NOW.date() + timedelta(days=6)}))
+
+    def test_only_repaired_and_retested_same_commit_is_removed_and_recurrence_blocks(self):
+        def result():
+            return self.ledger.evaluate(NOW.date(), {'x'}, set(), set(), set(), set())
+        self.ledger.approve(self.entry, **self.args)
+        head = 'a' * 40
+        self.ledger.reconcile({'x': head}, {'x': 'b' * 40}, head)
+        self.assertTrue(result()['growth_warning'])
+        self.assertEqual(result()['decision'], 'no_regression')
+        self.ledger.reconcile({'x': head}, {'x': head}, head)
+        self.assertEqual(result()['baseline_count'], 0)
+        self.assertEqual(result()['reasons'], ['recurrence'])
+        self.assertEqual(result()['events'][-1]['revision'], head)
+        with self.assertRaises(ValueError):
+            self.ledger.approve(self.entry, **self.args)
+
+    def test_expired_approval_and_changed_state_do_not_cover_a_finding(self):
+        self.ledger.approve(dict(self.entry, state='blocked'), **self.args)
+        result = self.ledger.evaluate(NOW.date() + timedelta(days=5), {'x'}, set(), set(), set(), set())
+        self.assertEqual(result['decision'], 'blocked')
+        self.assertEqual(set(result['reasons']), {'expired', 'baseline_state_changed'})

@@ -1,0 +1,315 @@
+{
+  "tracker_sha256": "0e8c0cc89e4d064f329bc88ae22f2283cca90d581b82a2362944a57d8d7a2840",
+  "checked": "2026-12-24",
+  "compiler": "registry-1.docker.io/library/haskell@sha256:163f0f5d06a062fcaa73ead99181d76405c6a8a0de93e3c8a3057621c7f4bc5c",
+  "evidence": {
+    "initial.status": "f179abe4440cd9a70e40485095c7c47f030eddae86623d2fdd7dc5159b2b298a",
+    "builder.status": "56aa4f7145b3d653e848c965daa2fd3f677f982fee8a1f9fde3c986205d8d2c4",
+    "os-release": "59a77b5f2666d9c85c489bd1911a6eebbd91ef22fe48b90a3b75f1b21f3844d4",
+    "debian_version": "0e6ef511d8279cbe816b3596bdda9302016f5e29f6d16814b84ea7cbc12b3ffe",
+    "headers.list": "ad04fa7695cbff6b21a6963311edac341c2328d41cefa7de55ee1087ce88cc26",
+    "zlib.symbols": "e2ce12e0c5056d3f1f0b8710fc0fb29142c67d2663de2cc7bda4f2beb9283c10",
+    "numeric.symbols": "8f85acfdcc8738f0a33178e6403857698ad8e6cb516f35d0dd4ca187d9835ef9",
+    "linked.txt": "6a673c29f096eafc8c148074e1b341d39abfd4f72bc9f2b7d63e4a222802b3f7",
+    "native.sha256": "47c36e6b4961523a43917f8031ee4d98afc4d55365260f580a3fa4919ae4fdb4",
+    "numeric.map": "c296fcd467875ba1a9fcf2bea5347ca05f3d5632bec080eba3fd02d08ab11486"
+  },
+  "packages": {
+    "linux-libc-dev": {
+      "release": "sid",
+      "package_index": "db4d97768220532e6fe7b1dd1b1e1ac5965bf2228fb9fa93f23356c832a93fdb",
+      "file": "headers.deb",
+      "sha256": "6a674c8381c174c280cc5e8779d67113c485246568cf5ddf2e0c2acac183f697",
+      "version": "7.3.11-1",
+      "source": "linux"
+    },
+    "zlib1g": {
+      "release": "trixie",
+      "package_index": "be3d7d96a040eda0505c1808cccc67f183bbc05dff0842c50f88e6c396557412",
+      "file": "zlib1g.deb",
+      "sha256": "8c27c342230503b73dfde629642c3b352e87b554e06d60cf58772f236a305ceb",
+      "version": "1:1.3.dfsg+really1.3.1-1+deb13u1",
+      "source": "zlib"
+    },
+    "zlib1g-dev": {
+      "release": "trixie",
+      "package_index": "be3d7d96a040eda0505c1808cccc67f183bbc05dff0842c50f88e6c396557412",
+      "file": "zlib1g-dev.deb",
+      "sha256": "88ebb839a7a54c97dceb647e2a2bfa2451d6f440801ceef3d56f654022637eb9",
+      "version": "1:1.3.dfsg+really1.3.1-1+deb13u1",
+      "source": "zlib"
+    }
+  },
+  "reviews": [
+    {
+      "id": "CVE-2026-91094",
+      "package": "dpkg",
+      "version": "1.21.23",
+      "source": "dpkg",
+      "distribution": "bookworm",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "dpkg_source_absent"
+    },
+    {
+      "id": "CVE-2026-54369",
+      "package": "libacl1",
+      "version": "2.4.0-0maz1",
+      "source": "acl",
+      "distribution": "bookworm",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "upstream_2.4.0_rebuild"
+    },
+    {
+      "id": "CVE-2026-146838",
+      "package": "libc-bin",
+      "version": "2.36-9+deb12u15",
+      "source": "glibc",
+      "distribution": "bookworm",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "mitigation_only"
+    },
+    {
+      "id": "CVE-2026-146838",
+      "package": "libc-dev-bin",
+      "version": "2.36-9+deb12u15",
+      "source": "glibc",
+      "distribution": "bookworm",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "mitigation_only"
+    },
+    {
+      "id": "CVE-2026-146838",
+      "package": "libc6",
+      "version": "2.36-9+deb12u15",
+      "source": "glibc",
+      "distribution": "bookworm",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "mitigation_only"
+    },
+    {
+      "id": "CVE-2026-146838",
+      "package": "libc6-dev",
+      "version": "2.36-9+deb12u15",
+      "source": "glibc",
+      "distribution": "bookworm",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "mitigation_only"
+    },
+    {
+      "id": "TEMP-0000000-071C74",
+      "package": "liblzma5",
+      "version": "5.8.5-0maz1",
+      "source": "xz-utils",
+      "distribution": "bookworm",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "upstream_5.8.5_rebuild"
+    },
+    {
+      "id": "TEMP-0000000-6EAC3E",
+      "package": "liblzma5",
+      "version": "5.8.5-0maz1",
+      "source": "xz-utils",
+      "distribution": "bookworm",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "upstream_5.8.5_rebuild"
+    },
+    {
+      "id": "TEMP-0000000-BA0480",
+      "package": "liblzma5",
+      "version": "5.8.5-0maz1",
+      "source": "xz-utils",
+      "distribution": "bookworm",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "upstream_5.8.5_rebuild"
+    },
+    {
+      "id": "CVE-2026-120664",
+      "package": "libssl-dev",
+      "version": "3.0.22-1~deb12u2",
+      "source": "openssl",
+      "distribution": "bookworm",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "open_vendor_issue"
+    },
+    {
+      "id": "CVE-2026-120664",
+      "package": "libssl3",
+      "version": "3.0.22-1~deb12u2",
+      "source": "openssl",
+      "distribution": "bookworm",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "open_vendor_issue"
+    },
+    {
+      "id": "CVE-2026-16742",
+      "package": "libsystemd0",
+      "version": "252.39-1~deb12u2",
+      "source": "systemd",
+      "distribution": "bookworm",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "homed_absent"
+    },
+    {
+      "id": "CVE-2025-69720",
+      "package": "libtinfo6",
+      "version": "6.4-4",
+      "source": "ncurses",
+      "distribution": "bookworm",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "infocmp_absent"
+    },
+    {
+      "id": "CVE-2026-16742",
+      "package": "libudev1",
+      "version": "252.39-1~deb12u2",
+      "source": "systemd",
+      "distribution": "bookworm",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "homed_absent"
+    },
+    {
+      "id": "CVE-2026-143060",
+      "package": "linux-libc-dev",
+      "version": "7.3.11-1",
+      "source": "linux",
+      "distribution": "sid",
+      "tracker_status": "resolved",
+      "fixed": "7.3.7-1",
+      "assessment": "headers_only_check_host"
+    },
+    {
+      "id": "CVE-2013-7445",
+      "package": "linux-libc-dev",
+      "version": "7.3.11-1",
+      "source": "linux",
+      "distribution": "sid",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "headers_only_check_host"
+    },
+    {
+      "id": "CVE-2019-19449",
+      "package": "linux-libc-dev",
+      "version": "7.3.11-1",
+      "source": "linux",
+      "distribution": "sid",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "headers_only_check_host"
+    },
+    {
+      "id": "CVE-2019-19814",
+      "package": "linux-libc-dev",
+      "version": "7.3.11-1",
+      "source": "linux",
+      "distribution": "sid",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "headers_only_check_host"
+    },
+    {
+      "id": "CVE-2021-3847",
+      "package": "linux-libc-dev",
+      "version": "7.3.11-1",
+      "source": "linux",
+      "distribution": "sid",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "headers_only_check_host"
+    },
+    {
+      "id": "CVE-2021-3864",
+      "package": "linux-libc-dev",
+      "version": "7.3.11-1",
+      "source": "linux",
+      "distribution": "sid",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "headers_only_check_host"
+    },
+    {
+      "id": "CVE-2024-21803",
+      "package": "linux-libc-dev",
+      "version": "7.3.11-1",
+      "source": "linux",
+      "distribution": "sid",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "headers_only_check_host"
+    },
+    {
+      "id": "CVE-2026-157697",
+      "package": "linux-libc-dev",
+      "version": "7.3.11-1",
+      "source": "linux",
+      "distribution": "sid",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "headers_only_check_host"
+    },
+    {
+      "id": "CVE-2025-69720",
+      "package": "ncurses-base",
+      "version": "6.4-4",
+      "source": "ncurses",
+      "distribution": "bookworm",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "infocmp_absent"
+    },
+    {
+      "id": "CVE-2026-120664",
+      "package": "openssl",
+      "version": "3.0.22-1~deb12u2",
+      "source": "openssl",
+      "distribution": "bookworm",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "open_vendor_issue"
+    },
+    {
+      "id": "CVE-2026-9538",
+      "package": "perl-base",
+      "version": "5.36.0-7+deb12u4",
+      "source": "perl",
+      "distribution": "bookworm",
+      "tracker_status": "open",
+      "fixed": null,
+      "assessment": "archive_tar_absent"
+    },
+    {
+      "id": "CVE-2023-45853",
+      "package": "zlib1g",
+      "version": "1:1.3.dfsg+really1.3.1-1+deb13u1",
+      "source": "zlib",
+      "distribution": "trixie",
+      "tracker_status": "resolved",
+      "fixed": "1:1.3.dfsg-2",
+      "assessment": "fixed_trixie_build"
+    },
+    {
+      "id": "CVE-2023-45853",
+      "package": "zlib1g-dev",
+      "version": "1:1.3.dfsg+really1.3.1-1+deb13u1",
+      "source": "zlib",
+      "distribution": "trixie",
+      "tracker_status": "resolved",
+      "fixed": "1:1.3.dfsg-2",
+      "assessment": "fixed_trixie_build"
+    }
+  ]
+}

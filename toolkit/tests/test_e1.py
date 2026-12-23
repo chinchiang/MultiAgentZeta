@@ -456,6 +456,7 @@ class OutsideSupportMatrixEnv(unittest.TestCase):
         self.assertIn('postgrest', result.reason)
         network.assert_not_called()
 
+    # TK-SCP-001
     def test_wrong_service_digest_blocks_before_start(self):
         from unittest import mock
         matrix = e1.load_matrix()
@@ -932,6 +933,7 @@ class SampleVersions(unittest.TestCase):
 
     SHARED = ['supabase/migrations/20261031000001_schema.sql', 'supabase/seed.sql']
 
+    # TK-VAL-001
     def test_shared_schema_and_seed_are_identical(self):
         for rel in self.SHARED:
             with self.subTest(file=rel):
@@ -1076,6 +1078,7 @@ class BuildInTheSandboxEnv(unittest.TestCase):
         self.assertEqual(result.measure['initialization'], {'attempts': 0, 'successes': 0})
         self.assertEqual(leftovers('maz-failure-sample'), {'containers': [], 'volumes': [], 'networks': []})
 
+    # TK-SBX-008
     def test_a_build_that_tries_to_reach_outside_fails_and_blocks_source_build(self):
         result = self.prepare(['wget -q -T 5 -O /dev/null http://1.1.1.1/'])
         self.assertEqual((type(result), result.step), (e1.Blocked, 'source_build'), result)
@@ -1283,6 +1286,7 @@ class ObserverRoleEnv(unittest.TestCase):
                 self.assertFalse(ok, out)
                 self.assertIn('permission denied', out)
 
+    # TK-IDN-012
     def test_observer_cannot_write(self):
         statements = [
             "insert into public.documents (tenant_id, owner_id, title, body) select tenant_id, owner_id, 'X', 'x' "
@@ -1864,6 +1868,7 @@ class RecipeValuesInDatabaseCommands(unittest.TestCase):
                 self.assertEqual(result.step, 'auth')
                 self.assertIn('identities', result.reason)
 
+    # TK-ENV-004
     def test_the_recipes_of_the_samples_are_accepted(self):
         for version in SAMPLE_VERSIONS:
             with self.subTest(version=version):

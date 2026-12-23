@@ -74,6 +74,13 @@ def requirement_index(results):
     return index
 
 
+def method_coverage(index):
+    return bool(index) and all(
+        row['case_result'] == 'passed' and any(test['reference'] == 'method' and test['results']
+            and set(test['results'].values()) == {'ok'} for test in row['tests'].values())
+        for row in index.values())
+
+
 def collect(paths, *, full=False):
     groups = definitions()
     runs, results, heads = {}, {}, set()
@@ -130,6 +137,6 @@ if __name__ == '__main__':
     except (OSError, KeyError, ValueError) as error:
         sys.exit(f'cannot index evidence: {error}')
     print(json.dumps(record, ensure_ascii=False, indent=2))
-    if full and any(row['case_result'] != 'passed' for row in record['requirements'].values()):
-        sys.exit('some requirements lack successful referenced cases')
+    if full and not method_coverage(record['requirements']):
+        sys.exit('some requirements lack successful method-level cases')
     sys.exit(0 if complete(record) else 1)

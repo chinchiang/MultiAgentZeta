@@ -65,3 +65,12 @@ class GroupEvidence(unittest.TestCase):
         self.assertTrue(all(r['acceptance'] == 'not_evaluated' for r in index.values()))
         skipped = group_evidence.requirement_index({name: {'run': 'skipped'}})
         self.assertEqual(skipped[linked[0]]['case_result'], 'incomplete')
+
+    def test_a_class_reference_alone_cannot_supply_method_evidence(self):
+        case = {'reference': 'class', 'results': {'ci': 'ok'}}
+        index = {'example': {'case_result': 'passed', 'tests': {'example': case}}}
+        self.assertFalse(group_evidence.method_coverage(index))
+        case['reference'] = 'method'
+        self.assertTrue(group_evidence.method_coverage(index))
+        case['results']['ci'] = 'skipped'
+        self.assertFalse(group_evidence.method_coverage(index))

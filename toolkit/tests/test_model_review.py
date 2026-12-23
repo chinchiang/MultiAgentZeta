@@ -81,6 +81,7 @@ class SliceOfADatabaseTask(unittest.TestCase):
         task = next(t for t in model_review.review_tasks(inv) if t['unit'] == table)
         return model_review.slice_of(task, inv)
 
+    # TK-REV-003
     def test_it_holds_the_table_its_security_state_and_its_policies_in_file_order(self):
         s = self.slice_of(sample_inventory(), 'public.documents')
         self.assertEqual((s['task'], s['table'], s['rls_enabled']), ('database:public.documents', 'public.documents', True))

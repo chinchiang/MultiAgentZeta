@@ -472,7 +472,9 @@ class TheWholeReportIsTyped(unittest.TestCase):
             with self.subTest(report=name):
                 self.assertEqual(report.validate(fixture(name)), [])
 
+    # TK-DAT-003
     def test_an_undeclared_field_at_the_top_is_refused(self):
+        self.assertTrue(self.problems(lambda d: d.update(schema_version='unsupported')))
         self.assertTrue(any('verdict' in p for p in self.problems(lambda d: d.update(verdict='all clear'))))
 
     def test_what_scan_writes_at_the_top_is_required(self):
@@ -642,6 +644,7 @@ class TextFromOutsideStaysWhereItIsPut(unittest.TestCase):
         self.assertEqual(len([line for line in md.splitlines() if line.startswith('  - 排除：')]), 1)
         self.assertEqual(len([line for line in md.splitlines() if line.startswith('  - 被拒絕的排除：')]), 1)
 
+    # TK-EVD-002
     def test_the_fields_of_a_test_and_of_a_finding(self):
         doc = valid_report()
         doc['findings'][0]['root_cause'] = self.HOSTILE
@@ -1128,6 +1131,7 @@ class TheMinimumEvidencePackage(unittest.TestCase):
         'limitations': lambda d: d.pop('coverage'),
     }
 
+    # TK-EVD-001
     def test_each_item_the_report_holds_goes_missing_when_its_part_is_removed(self):
         self.assertEqual(set(self.REMOVALS), {k for k, v in self.status(valid_report()).items() if v == 'present'}
                          - {'cancellation'})  # cancellation is always answered: an abort record, or that there was none
@@ -1184,6 +1188,7 @@ class WhatEveryReportContains(unittest.TestCase):
     SECTIONS = ('## 範圍', '## 測試環境與差異', '## 受阻與未測試清單', '## 問題紀錄', '## 例外', '## 覆蓋', '## 證據包')
     FINDING_LISTS = ('- **已確認問題**：', '- **待補證問題**：', '- **未重現問題**：')
 
+    # TK-EVD-005
     def test_every_example_report_has_every_section_and_every_finding_list(self):
         for name in ('report-valid', 'report-partial-fault', 'report-blocked-no-commit'):
             md = report.render_markdown(fixture(name))
@@ -1233,6 +1238,7 @@ class ClaimsNoReportMakes(unittest.TestCase):
     FORBIDDEN = ('全面通過', '沒有漏洞', '無漏洞', '保證安全', '百分之百', '100%', '證明安全', '已排除所有', '消除全部',
                  '絕對安全', '保證完全隔離')
 
+    # TK-EVD-014
     def test_no_rendered_report_makes_a_forbidden_claim(self):
         for name in ('report-valid', 'report-partial-fault', 'report-blocked-no-commit'):
             md = report.render_markdown(fixture(name))
@@ -1964,6 +1970,7 @@ class DenialChecks(unittest.TestCase):
     def passed_record(self, doc):
         return next(e for e in doc['execution_records'] if e['result'] == 'passed')
 
+    # TK-DYN-001
     def test_passed_record_missing_any_check_is_rejected(self):
         for check in self.CHECKS:
             with self.subTest(removed=check):
@@ -2170,6 +2177,7 @@ class EnvironmentInReport(unittest.TestCase):
         not_run_with_env['environment'] = valid_report()['environment']
         self.assertTrue(any('environment: must be omitted' in p for p in report.validate(not_run_with_env)))
 
+    # TK-ENV-007
     def test_unsupported_environment_enforces_blocked_stage_unrun_tests_known_scope_and_coverage_item(self):
         item = 'docker-engine 99.0.0 (matrix 29.1.3)'
         base = self.unsupported_report(item)

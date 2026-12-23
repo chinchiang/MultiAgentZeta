@@ -93,7 +93,7 @@ def statement(out, revision):
                  'toolkit/tools/rebuild_services.py', 'toolkit/tools/supply_chain_evidence.py',
                  'toolkit/tools/supply-chain.sh', 'toolkit/tools/install.sh', 'toolkit/tools/synthetic-fixtures.sha256']
     materials.extend('toolkit/rebuild/' + file for file in (
-        'binaries.json', 'builder.json', 'native-fixes.json', 'minimize.sh', 'go.mod', 'go.sum', 'hackage.json', 'rest.sh', 'units.json'))
+        'binaries.json', 'builder.json', 'applicability.json', 'godotenv_test.go.txt', 'native-fixes.json', 'minimize.sh', 'go.mod', 'go.sum', 'hackage.json', 'rest.sh', 'units.json'))
     return {'_type': 'https://in-toto.io/Statement/v1',
             'subject': [{'name': n, 'digest': {'sha256': sha(out / n)}}
                         for n in ('maz-secrets', 'bom.cdx.json', 'audit.json')],
@@ -339,7 +339,7 @@ def hackage_findings(evidence):
                 break
 
 
-def identify_fork(item, record):
+def identify_fork(item, record, receipt=None):
     source = record['local_module_source']
     module = source['module']
     gap = 'unversioned component: ' + module
@@ -355,7 +355,12 @@ def identify_fork(item, record):
     record['fork_identity'] = dict(version=version, revision=source['revision'], module=module,
                                    executable=record['rebuilt_binary']['sha256'])
     record['gaps'].remove(gap)
-    record['gaps'].append('fork-specific advisory review pending: ' + module)
+    if receipt is None:
+        record['gaps'].append('fork-specific advisory review pending: ' + module)
+    else:
+        require(receipt.get('tests_passed') is True
+                and receipt == rebuild.fork_receipt(source, record['rebuilt_binary']['sha256']), 'invalid fork receipt')
+        record['fork_review'] = receipt
 
 
 def supplement(c, item, record):
@@ -535,7 +540,7 @@ def image_scan(binary, cache, c, item, syft=None):
             if c['component'] == 'auth':
                 snapshot = record['local_module_source']['advisory_snapshot']
                 record['verified_go_snapshot'] = verify_go_snapshot(cache, snapshot)
-                identify_fork(item, record)
+                identify_fork(item, record, transport.read_json(rebuild.OUT / 'fork-review.json'))
         except ERRORS as error:
             record['gaps'].append('supplemental inventory: ' + reason(error))
         return record
@@ -705,6 +710,33 @@ def assess_archives(record, packages, fixes):
     return inventory
 
 
+def bind_reviews(record, reviews, packages):
+    """Bind dated applicability observations to this exact build without changing release policy."""
+    require(reviews['compiler'] == rebuild.COMPILER and reviews['evidence'] == record['evidence'],
+            'stale compiler applicability evidence')
+    require(set(reviews['packages']) == {'linux-libc-dev', 'zlib1g', 'zlib1g-dev'},
+            'missing Critical package pins')
+    for name, pin in reviews['packages'].items():
+        require((name, pin['version']) in packages and rebuild.REST[pin['file']][1] == pin['sha256'],
+                'unverified distribution package')
+    indexed = {}
+    for row in reviews['reviews']:
+        key = row['package'], row['version'], row['id']
+        require(key not in indexed and key[:2] in packages, 'stale or repeated applicability row')
+        if pin := reviews['packages'].get(row['package']):
+            require((row['version'], row['distribution'], row['source']) ==
+                    (pin['version'], pin['release'], pin['source']), 'distribution mismatch')
+        indexed[key] = row
+    require({(name, pin['version'], 'CVE-2026-143060' if pin['source'] == 'linux' else 'CVE-2023-45853')
+             for name, pin in reviews['packages'].items()} <= indexed.keys(), 'missing Critical review')
+    for finding in record['findings']:
+        key = finding['package'], finding['version'], finding['id']
+        if key in indexed:
+            finding['applicability'] = indexed[key]
+    record['applicability_snapshot'] = dict(date=reviews['checked'], tracker_sha256=reviews['tracker_sha256'],
+                                            packages=reviews['packages'])
+
+
 def assess_compiler(record):
     """Each row remains independently blocking, even when several packages share an advisory."""
     for finding in record['findings']:
@@ -761,6 +793,10 @@ def compiler_scan(binary, cache):
     record['linked_debian_findings'] = native_advisories(record['native_archives'], record['findings'])
     assess_compiler(record)
     try:
+        bind_reviews(record, transport.read_json(rebuild.LOCK / 'applicability.json'), packages)
+    except ERRORS as error:
+        record['gaps'].append('compiler applicability: ' + reason(error))
+    try:
         fixes = vendor_fixes()
         record['native_comparisons'] = assess_archives(record, packages, fixes)
         record['vendor_fixes'] = fixes
@@ -793,6 +829,64 @@ def compiler_scan(binary, cache):
     for key, (url, digest) in rebuild.REST.items():
         item['components'].append(component('file', key, 'sha256-' + digest, ref + '/' + key, digest, source=url))
     return record, item
+
+
+def linked_sbom(binary, cache, out, builder, runtime_id):
+    """Emit a companion CycloneDX for the origins of static archives, never a fictitious runtime OS."""
+    raw = (rebuild.OUT / 'builder.status').read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == builder['evidence']['builder.status'], 'changed linker inputs')
+    origins = {(a['package'], a['version']) for a in builder['native_comparisons'].values()
+               if a['source'] == 'debian'}
+    sources = {name.encode() for name, _ in origins}
+    blocks = [b for b in raw.split(b'\n\n') if b.startswith(b'Package: ') and b.splitlines()[0][9:] in sources]
+    require(sources and len(blocks) == len(origins), 'missing archive package stanza')
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / 'etc').mkdir()
+        (root / 'var/lib/dpkg').mkdir(parents=True)
+        for name in ('os-release', 'debian_version'):
+            data = (rebuild.OUT / name).read_bytes()
+            require(hashlib.sha256(data).hexdigest() == builder['evidence'][name], 'changed origin OS')
+            (root / 'etc' / name).write_bytes(data)
+        (root / 'var/lib/dpkg/status').write_bytes(b'\n\n'.join(blocks) + b'\n\n')
+        options = ('--cache-dir', cache / 'db', '--skip-db-update', '--skip-version-check', '--offline-scan',
+                   '--no-progress')
+        bom = transport.loads_bounded(run(binary, 'rootfs', *options, '--format', 'cyclonedx', '.', cwd=root))
+        libs = {(c['name'], c['version']) for c in bom['components'] if c['type'] == 'library'}
+        require(libs == origins, 'incomplete linked SBOM')
+        bom['metadata']['properties'] = [
+            {'name': 'maz:runtime-id', 'value': runtime_id},
+            {'name': 'maz:executable-sha256', 'value': builder['output_sha256']}]
+        path = out / 'rest-linked.cdx.json'
+        write(path, bom)
+        result = transport.loads_bounded(run(binary, 'sbom', *options, '--list-all-pkgs', '--format', 'json', path))
+        write(out / 'rest-linked-advisories.json', result)
+        return {'bom': sha(path), 'report': sha(out / 'rest-linked-advisories.json')}
+
+
+def reconcile_static(out, runtime, rest, service, builder):
+    from toolkit.tools import supply_chain_evidence
+    supply_chain_evidence.verify_linked(out, runtime, rest, builder)
+    syft = transport.read_json(out / 'rest.cdx.json')
+    nix, = syft['components']
+    locations = {p['name']: p['value'] for p in nix['properties']}
+    # Only these four configuration files accompany the replaced ELF on this pinned base layer.
+    base_layer = 'sha256:cba66a0224fa6f2e385c9b18de1df5bd1cdcde72f7f5fa32737e7af022a1d4fd'
+    path = '/nix/store/rfhfwh3ck7lfxw5k72aykapssi62dlld-openssl-static-x86_64-unknown-linux-musl-3.6.3-etc'
+    require(rest['diff_ids'] == [base_layer, e1.load_matrix()['services']['rest']['compatibility']['update']]
+            and syft['metadata']['component']['version'] == runtime
+            and locations['syft:location:0:layerID'] == base_layer and locations['syft:location:0:path'] == path,
+            'unexpected PostgREST base inventory')
+    units = transport.read_json(rebuild.LOCK / 'units.json')
+    require(rest['build_plan_units'] == len(units) and len(rest['native_comparisons']) == 13
+            and rest['hsec_commit'] and builder['vendor_fixes'], 'missing source advisory evidence')
+    rest['static_inventory'] = dict(cabal_units=len(units), archives=len(rest['native_comparisons']),
+                                    config_only=path, source='rebuild plan and measured link map')
+    gap = 'no identifiable package inventory'
+    rest['image_scanner_gaps'] = list(rest['gaps'])
+    if gap in rest['gaps']:
+        rest['gaps'].remove(gap)
+        service['properties'] = [p for p in service['properties'] if p != {'name': 'maz:inventory-gap', 'value': gap}]
 
 
 def attach_native(records, service, builder):
@@ -842,6 +936,7 @@ def audit(cache, found, crates, bom, syft=None):
             item['properties'].extend({'name': 'maz:inventory-gap', 'value': gap} for gap in record['gaps'])
         records.append({'target': target, **record})
         print(target, len(record['findings']), 'incomplete' if record.get('gaps') else 'checked', flush=True)
+    builder = None
     try:
         require(binary, 'scanner unavailable')
         builder, item = compiler_scan(binary, cache)
@@ -853,12 +948,20 @@ def audit(cache, found, crates, bom, syft=None):
                             for child in service.get('components', []))):
                 if builder.get('native_comparisons') and not builder['gaps']:
                     attach_native(records, service, builder)
+                    if syft:
+                        runtime = e1.load_matrix()['services']['rest']['compatibility']['runtime_id']
+                        rest, = [r for r in records if r.get('image_id') == runtime]
+                        rest['linked_sbom'] = linked_sbom(binary, cache, syft[1], builder, runtime)
+                        reconcile_static(syft[1], runtime, rest, service, builder)
                 for name, info in builder['native_archives'].items():
                     service.setdefault('components', []).append(component(
                         'file', name, info['version'], service['bom-ref'] + '/native/' + name,
                         info['sha256'], package=info['package'], evidence='PostgREST static link map'))
     except ERRORS as error:
-        builder = {'gaps': [reason(error)], 'findings': []}
+        if builder is not None:
+            builder['gaps'].append(reason(error))
+        else:
+            builder = {'gaps': [reason(error)], 'findings': []}
     records.append({'target': 'postgrest-compiler@' + rebuild.COMPILER.split('@')[1], **builder})
     external = {(p['name'], p['version']) for p in crates if 'source' in p}
     if external:

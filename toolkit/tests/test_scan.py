@@ -230,6 +230,7 @@ class AbortedRunEnv(unittest.TestCase):
     """〈定義：中止與清理〉 on a real stack (TK-RUN-004 to TK-RUN-006, TK-ENV-003): a run aborted while a case is in
     flight ends cancelled, with its three times measured, and nothing of its stack is left."""
 
+    # TK-RUN-004
     def test_an_abort_in_flight_cancels_the_rest_and_leaves_no_stack(self):
         import subprocess
         import sys
@@ -396,6 +397,7 @@ class EvidenceChannelsEnv(unittest.TestCase):
     def evidence(self, test_id):
         return next(e for e in self.report['execution_records'] if e['test_id'] == test_id)['evidence']
 
+    # TK-DYN-009
     def test_actor_request_goes_through_the_data_api_as_the_actor(self):
         for t in DENIAL_TESTS:
             with self.subTest(test=t['test_id']):
@@ -412,6 +414,7 @@ class EvidenceChannelsEnv(unittest.TestCase):
                 self.assertIn(owner[0]['response']['status'], (200, 201))
                 self.assertEqual(owner[0]['response']['rows'], 1)
 
+    # TK-IDN-008
     def test_observer_evidence_uses_the_observer_role(self):
         for t in DENIAL_TESTS:
             with self.subTest(test=t['test_id']):
@@ -430,6 +433,7 @@ class EvidenceChannelsEnv(unittest.TestCase):
 class AuthorizationMatrixEnv(unittest.TestCase):
     """TK-IDN-001, TK-IDN-003: the matrix holds the v0.1 identities; transport comes from the confirmed recipe."""
 
+    # TK-IDN-001
     def test_matrix_identities_and_their_confirmed_transport(self):
         rep = run_once('vulnerable').report
         matrix = {m['identity']: m for m in rep['authorization_matrix']}
@@ -522,6 +526,7 @@ class ObservationTemplatesOnly(unittest.TestCase):
     def test_unknown_observation_template_is_rejected(self):
         self.assert_rejected_before_start(lambda t: t.update(observation_ref='raw-sql-v1'), 'observation_ref')
 
+    # TK-IDN-006
     def test_query_string_instead_of_a_template_is_rejected(self):
         self.assert_rejected_before_start(
             lambda t: t.update(observation_ref='select * from auth.users'), 'observation_ref')
@@ -765,6 +770,7 @@ class MissingApiKeys(unittest.TestCase):
     """TK-DYN-004, TK-IDN-003: a request whose API key format the environment does not provide is never sent
     with an empty key; the case is blocked (〈定義：測試結果〉 受阻: 缺少……環境)."""
 
+    # TK-IDN-003
     def test_request_without_its_key_is_not_sent(self):
         # Nothing listens at this URL: a request that went out would fail as refused (RequestFailed).
         env = e1.Environment(project_dir=Path('.'), project_id='maz-no-stack', recipe={}, cli='',
@@ -1903,6 +1909,7 @@ class SharedPlan(unittest.TestCase):
 class TemplateSelfAcceptanceEnv(unittest.TestCase):
     """TK-REQ-008: the S2 template is enabled only when its own samples give the expected results."""
 
+    # TK-REQ-008
     def test_every_sample_version_gives_the_expected_results(self):
         from toolkit import policy
         template = policy.load_template()

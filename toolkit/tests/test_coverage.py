@@ -90,6 +90,7 @@ class ExclusionsNeedAReasonAConfirmerAndAVersion(unittest.TestCase):
         self.assertEqual(c['excluded'], [exclusion()])
         self.assertEqual(c['rejected_exclusions'], [])
 
+    # TK-EVD-009
     def test_a_missing_field_means_the_item_is_not_excluded_and_says_which(self):
         for missing in ('reason', 'confirmed_by', 'version'):
             for blank in (None, '', '   '):

@@ -10,6 +10,7 @@ from toolkit.tests.test_model_review_path import CANDIDATE, DOCUMENTS, ITEMS, RE
 class ModelRegistryTests(unittest.TestCase):
     """TK-MOD-001, TK-MOD-010: externalized registry; missing fields prevent dispatch."""
 
+    # TK-MOD-001
     def test_default_registry_loads_and_validates(self):
         reg = model_registry.load_registry()
         self.assertTrue(reg['models'])
@@ -17,6 +18,7 @@ class ModelRegistryTests(unittest.TestCase):
             with self.subTest(model=entry.get('id')):
                 self.assertEqual(model_registry.entry_problems(entry), [])
 
+    # TK-MOD-010
     def test_missing_any_required_field_blocks_dispatch(self):
         base = model_registry.find_model(model_registry.load_registry(), 'replay-v1')
         for field in model_registry.REQUIRED_FIELDS:

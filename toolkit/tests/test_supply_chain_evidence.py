@@ -85,3 +85,34 @@ class Evidence(unittest.TestCase):
         path.write_text('stale')
         self.assertFalse(rtm.current([], path))
         self.assertEqual(path.read_text(), 'stale')
+
+    def test_linked_package_versions_must_include_the_epoch_and_match_direct_scan(self):
+        bom = dict(bomFormat='CycloneDX', components=[dict(name='lib', version='1:2', type='library')],
+                   metadata=dict(properties=[{'name': 'maz:runtime-id', 'value': 'runtime'},
+                                             {'name': 'maz:executable-sha256', 'value': 'elf'}]))
+        links = {'lib.a': dict(source='debian', package='lib', version='1:2')}
+        os_info = {'Family': 'debian', 'Name': '12'}
+        issue = dict(PkgName='lib', InstalledVersion='1:2', Severity='HIGH', VulnerabilityID='issue')
+        row = dict(Type='debian', Packages=[dict(Name='lib', Version='2', Epoch=1, SrcName='src')],
+                   Vulnerabilities=[issue])
+        builder = dict(os=os_info, output_sha256='elf', native_archives=links, native_comparisons=links,
+                       gaps=[], findings=[], linked_debian_findings=[dict(package='lib', version='1:2',
+                                                                      severity='HIGH', id='issue')])
+        service = dict(image_id='runtime', rebuilt_binary={'sha256': 'elf'}, native_comparisons=links, findings=[])
+        self.write('rest-linked.cdx.json', bom)
+        for change in ({}, {'Packages': []}, {'Vulnerabilities': []}, {'Type': 'other'},
+                       {'Packages': row['Packages'] * 2}, {'Packages': [dict(row['Packages'][0], Epoch=2)]}):
+            self.write('rest-linked-advisories.json', dict(Metadata=dict(OS=os_info), Results=[dict(row, **change)]))
+            service['linked_sbom'] = {key: hashlib.sha256((self.out / name).read_bytes()).hexdigest()
+                                      for key, name in [('bom', 'rest-linked.cdx.json'),
+                                                        ('report', 'rest-linked-advisories.json')]}
+            if change:
+                with self.assertRaises(ValueError):
+                    supply_chain.verify_linked(self.out, 'runtime', service, builder)
+            else:
+                matched = supply_chain.verify_linked(self.out, 'runtime', service, builder)
+                self.assertEqual(matched[0]['Vulnerabilities'], [issue])
+                for changed in (dict(service, image_id='other'), dict(service, linked_sbom={}),
+                                dict(service, rebuilt_binary={'sha256': 'other'})):
+                    with self.assertRaises(ValueError):
+                        supply_chain.verify_linked(self.out, 'runtime', changed, builder)

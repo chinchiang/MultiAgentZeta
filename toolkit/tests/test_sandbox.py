@@ -383,6 +383,7 @@ class SandboxEnv(unittest.TestCase):
             f'ls {self.src}')])
         self.assertIsNone(record['problem'], record)
 
+    # TK-SBX-007
     def test_nothing_of_the_host_but_the_source_is_mounted(self):
         # TK-SBX-001: no control socket, no home directory, no key or credential of the host.
         record = self.build(["awk '{print $5}' /proc/self/mountinfo",
