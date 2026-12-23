@@ -58,9 +58,11 @@ class EnvTestsTriggerOnRustChanges(unittest.TestCase):
         self.assertIn('env_tests.py --ci 2>&1 | tee "$RUNNER_TEMP/env-tests.log"', env)
         self.assertIn('set -eo pipefail', env)
         self.assertIn('acceptance_set.py run --mode release --env-log "$RUNNER_TEMP/env-tests.log"', env)
-        self.assertIn('uses: ./.github/workflows/supply-chain.yml', env)
+        self.assertIn('supply-chain.sh "$RUNNER_TEMP/evidence" --images', env)
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.release", env)
+        self.assertNotIn('id-token: write', env)
         supply = (WORKFLOWS / 'supply-chain.yml').read_text()
-        self.assertIn('workflow_call:', supply)
+        self.assertNotIn('workflow_call:', supply)
         self.assertIn('supply-chain.sh "$RUNNER_TEMP/evidence" --images', supply)
         for name in ('docs-check.yml', 'env-tests.yml', 'supply-chain.yml'):
             self.assertIn('persist-credentials: false', (WORKFLOWS / name).read_text())

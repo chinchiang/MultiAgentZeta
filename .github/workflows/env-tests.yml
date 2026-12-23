@@ -152,6 +152,13 @@ jobs:
           path: ${{ runner.temp }}/release/acceptance/acceptance.*
           if-no-files-found: error
 
+      # The signing jobs in supply-chain.yml must never be called by this read-only workflow.
+      - name: Require the same audit for manual release validation
+        if: "!cancelled() && matrix.check == 'release-acceptance' && github.event_name == 'workflow_dispatch' && inputs.release"
+        run: |
+          bash toolkit/tools/supply-chain.sh "$RUNNER_TEMP/evidence" --images
+          (cd "$RUNNER_TEMP/evidence" && sha256sum --check evidence.sha256)
+
       - name: Run toolkit tests, environment tests included
         if: matrix.check == 'env-tests'
         # A fresh runner checks each service tag against the matrix before start. E1 checks
@@ -196,7 +203,3 @@ jobs:
           else
             gh api -X POST "repos/${GITHUB_REPOSITORY}/issues" -f title="$title" -f body="$body" > /dev/null
           fi
-
-  release-supply-chain:
-    if: github.event_name == 'workflow_dispatch' && inputs.release
-    uses: ./.github/workflows/supply-chain.yml
