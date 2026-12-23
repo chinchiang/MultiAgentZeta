@@ -36,4 +36,5 @@ toolkit = [
     "policy-templates/*.json",
     "review-bundle/*",
     "tools/*.sh",
+    "tools/synthetic-fixtures.sha256",
 ]

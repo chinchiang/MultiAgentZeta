@@ -50,8 +50,13 @@ def _configure_kong(request):
     health['Interval'] = 5_000_000_000  # nanoseconds, within the CLI readiness deadline
 
 
+def digest_reference(image, digest):
+    """TK-SUP-002. Select the same immutable reference for E1 and the SBOM."""
+    return image.rsplit(':', 1)[0] + '@' + digest
+
+
 def pinned_request(method, path, body, images, verify_start=None):
-    """Replace a mutable tag with the local image ID verified before startup."""
+    """TK-SUP-002. Replace a mutable tag with the local image ID verified before startup."""
     endpoint = re.sub(r'^/v[0-9.]+/', '/', unquote(urlsplit(path).path)).rstrip('/')
     if method == 'POST':
         if endpoint.startswith('/images/') or endpoint in ('/build', '/commit'):

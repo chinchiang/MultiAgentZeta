@@ -431,7 +431,11 @@ class ChildProcessesGetNoCredential(unittest.TestCase):
 
     def test_the_stack_cli_gets_no_credential(self):
         from toolkit import e1
-        self.assert_clean(self.captured(lambda: e1._run(['supabase', 'start']))['env'])
+        with self.assertRaisesRegex(e1._CommandFailed, 'default local Docker socket'):
+            self.captured(lambda: e1._run(['supabase', 'start']))
+        local = {'DOCKER_HOST': 'unix:///var/run/docker.sock'}
+        with mock.patch.dict('os.environ', local):
+            self.assertEqual(self.captured(lambda: e1._run(['supabase', 'start']))['env'], {**NEEDED, **local})
 
     def test_docker_exec_passes_only_the_value_it_names(self):
         seen = self.captured(lambda: transport.docker_exec('db', ['psql'], env={'PGPASSWORD': 'observer'}))

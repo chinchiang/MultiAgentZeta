@@ -426,6 +426,7 @@ def _build(project_dir, recipe, matrix):
 
 
 def _source_build(project_dir, recipe, matrix):
+    _step('source_build', _local_docker_env)
     tools = _check_source(project_dir, recipe, matrix)
     return tools, _build(project_dir, recipe, matrix)
 
@@ -519,12 +520,22 @@ COMMAND_SECONDS = 900  # how long one stack or docker command may take before th
 RESET_SECONDS = COMMAND_SECONDS
 
 
+def _local_docker_env(guard_socket=None):
+    """TK-SBX-009. Reject explicit remote settings before the build, network setup or cleanup."""
+    child = transport.docker_env()
+    if child['DOCKER_HOST'] != transport.LOCAL_DOCKER or child.get('DOCKER_CONTEXT'):
+        raise _CommandFailed('E1 image verification requires the default local Docker socket')
+    if guard_socket:
+        child['DOCKER_HOST'] = guard_socket
+    return child
+
+
 def _run(cmd, timeout=COMMAND_SECONDS, stdin=None, docker_host=None):
     """A command in a session of its own (#118): a Ctrl-C at the terminal reaches the toolkit, which decides
     what to do, and not the command, which would stop halfway."""
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=stdin,
-                              env=transport.child_env() | ({"DOCKER_HOST": docker_host} if docker_host else {}),
+                              env=_local_docker_env(docker_host),
                               start_new_session=True)
     except (subprocess.TimeoutExpired, OSError, UnicodeDecodeError) as e:
         raise _CommandFailed(f'{Path(cmd[0]).name} {cmd[1] if len(cmd) > 1 else ""}: {type(e).__name__}') from e
@@ -616,7 +627,14 @@ def _verified_images(matrix):
                 and re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_.-]*', image.rpartition(':')[2])
                 and isinstance(digest, str) and re.fullmatch(r'sha256:[a-f0-9]{64}', digest)):
             raise _CommandFailed(f'invalid image pin for {service}')
-        reference = image.rsplit(':', 1)[0] + '@' + digest
+        # TK-SUP-002. Tags describe the registry snapshot at review time. Never resolve mutable tags at launch.
+        changes = matrix.get('changes')
+        if not isinstance(changes, list) or not any(
+                isinstance(row, dict) and isinstance(row.get('verified_tags'), dict)
+                and row['verified_tags'].get(service) == image
+                and isinstance(row.get('pinned'), dict) and row['pinned'].get(service) == digest for row in changes):
+            raise _CommandFailed(f'unverified image tag and digest for {service}')
+        reference = image_guard.digest_reference(image, digest)
         inspect = ['docker', 'image', 'inspect', '--format', '{{json .}}', reference]
         result = _run(inspect)
         if result.returncode:
@@ -636,8 +654,15 @@ def _verified_images(matrix):
 
 
 def _verified_start(env, container):
+    """TK-SUP-002. The CLI can address a container by ID or name. Verify its canonical name and image."""
+    # The pinned CLI creates an unnamed, auto-removed Auth migration job before the named services.
+    # Compare the command inside Docker's template to keep other containers' arguments out of the output.
+    fields = ('{{.Name}} {{.Image}}'
+              '{{if and .HostConfig.AutoRemove (eq (json .Config.Cmd) `["gotrue","migrate"]`)}}'
+              ' {{.Id}} {{index .Config.Labels "com.supabase.cli.project"}} {{.HostConfig.NetworkMode}}{{end}}')
     try:
-        actual = _run(['docker', 'inspect', '--type=container', '--format', '{{.Image}}', '--', container], timeout=60)
+        actual = _run(['docker', 'inspect', '--type=container', '--format', fields,
+                       '--', container], timeout=60)
     except _CommandFailed:
         return False
     if actual.returncode:
@@ -646,14 +671,22 @@ def _verified_start(env, container):
         if container in optional and ('No such container' in actual.stderr or 'No such object' in actual.stderr):
             raise image_guard.AbsentService
         return False
-    return actual.stdout.strip() in env.image_ids.values()
+    parts = actual.stdout.split()
+    if len(parts) == 5:
+        name, image, job_id, project, network = parts
+        return (not name.startswith('/supabase_') and re.fullmatch('[0-9a-f]{64}', job_id) is not None
+                and container == job_id and project == env.project_id and network == env.network
+                and image == env.image_ids.get(_CLI_TAGS['auth']))
+    if len(parts) != 2:
+        return False
+    name, image = parts
+    return any(name == f'/supabase_{service}_{env.project_id}' and image == env.image_ids.get(tag)
+               for service, tag in _CLI_TAGS.items())
 
 
 def _guarded_cli(env, matrix, command):
     """TK-SUP-002. Only local Docker, with a private socket for the duration of this CLI command."""
-    child = transport.child_env()
-    if child.get('DOCKER_HOST', 'unix:///var/run/docker.sock') != 'unix:///var/run/docker.sock' or child.get('DOCKER_CONTEXT'):
-        raise _CommandFailed('E1 image verification requires the default local Docker socket')
+    _local_docker_env()
     env.image_ids = _verified_images(matrix)
 
     try:

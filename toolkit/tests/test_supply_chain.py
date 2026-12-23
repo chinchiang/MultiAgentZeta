@@ -20,7 +20,15 @@ class Evidence(unittest.TestCase):
         self.write('source-advisories.json', {'Results': [{'Type': 'python-pkg'}]})
 
     def write(self, name, data):
+        if name.endswith('-advisories.json'):
+            data = {'ArtifactType': 'cyclonedx', 'ArtifactName': name.replace('-advisories.json', '.cdx.json'), **data}
         (self.out / name).write_text(json.dumps(data))
+
+    def test_another_artifacts_clean_report_cannot_supply_coverage(self):
+        for mismatch in ({'ArtifactName': 'other.cdx.json'}, {'ArtifactType': 'container_image'}):
+            self.write('source-advisories.json', {'Results': [{'Type': 'python-pkg'}], **mismatch})
+            with self.assertRaisesRegex(ValueError, 'expected SBOM'):
+                supply_chain.check(self.out, False)
 
     def test_missing_bom_or_unassessed_package_blocks(self):
         supply_chain.check(self.out, False)
@@ -52,6 +60,8 @@ class Evidence(unittest.TestCase):
                 {'Severity': severity, 'VulnerabilityID': 'demo'}]}]})
             with self.assertRaisesRegex(ValueError, 'unresolved'):
                 supply_chain.check(self.out, False)
+            summary = json.loads((self.out / 'advisory-summary.json').read_text())
+            self.assertEqual(summary['source']['blockers'][0]['VulnerabilityID'], 'demo')
 
     def test_fixture_exception_cannot_hide_different_content_or_a_different_rule(self):
         path = self.out / 'fixture'

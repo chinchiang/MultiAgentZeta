@@ -11,7 +11,7 @@ REPO = Path(__file__).resolve().parents[2]
 if __name__ == '__main__':
     sys.path.insert(0, str(REPO))
 
-from toolkit import acceptance, transport
+from toolkit import acceptance, image_guard, transport
 
 
 def inventory(out):
@@ -25,7 +25,7 @@ def inventory(out):
             name = item['component']
             if not re.fullmatch('[a-z0-9_-]+', name):
                 raise ValueError('invalid image name')
-            print(name, item['source'].rsplit(':', 1)[0] + '@' + item['digest'])
+            print(name, image_guard.digest_reference(item['source'], item['digest']))
 
 
 def package(name, version):
@@ -72,6 +72,9 @@ def check(out, images):
                         or target['version'] != pin['digest']):
                     raise ValueError('SBOM image does not match inventory')
             report = transport.read_json(out / f'{name}-advisories.json')
+            if (report.get('ArtifactType') != 'cyclonedx'
+                    or Path(report.get('ArtifactName', '')).name != f'{name}.cdx.json'):
+                raise ValueError('advisory report does not identify the expected SBOM')
             results = report.get('Results')
             if not isinstance(results, list) or not results or any(not r.get('Type') for r in results):
                 raise ValueError('no advisory results')
@@ -80,20 +83,26 @@ def check(out, images):
                 if 'python-pkg' not in types or (any('source' in c for c in items['cargo']) and 'cargo' not in types):
                     raise ValueError('missing advisory coverage for locked dependencies')
             counts = Counter()
+            blockers = []
             for result in results:
                 findings = result.get('Vulnerabilities', [])
                 if not isinstance(findings, list):
                     raise ValueError('invalid vulnerability list')
                 for finding in findings:
                     level = finding.get('Severity')
-                    counts[level if level in ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW') else 'UNKNOWN'] += 1
+                    severity = level if level in ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW') else 'UNKNOWN'
+                    counts[severity] += 1
+                    if severity in ('CRITICAL', 'HIGH', 'UNKNOWN'):
+                        blockers.append({field: finding.get(field) for field in
+                                         ('VulnerabilityID', 'PkgName', 'InstalledVersion', 'FixedVersion', 'Severity')})
             summary[name] = {'components': len(bom['components']), 'advisories': dict(counts)}
             if name != 'source':
                 os_info = report.get('Metadata', {}).get('OS', {})
                 if os_info.get('EOSL'):
                     summary[name]['unsupported_os'] = os_info
                     blocked.append(f'{name}: OS past support lifetime')
-            if counts.keys() & {'CRITICAL', 'HIGH', 'UNKNOWN'}:
+            if blockers:
+                summary[name]['blockers'] = blockers
                 blocked.append(f'{name}: unresolved advisories {dict(counts)}')
         except (KeyError, TypeError, AttributeError, OSError, ValueError) as error:
             summary[name] = {'unassessed': str(error)}

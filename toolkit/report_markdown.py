@@ -70,6 +70,7 @@ from toolkit.report import (
     INCOMPLETE_NOTE,
     ACCEPTANCE_OVERALL_LABELS,
     ACCEPTANCE_RESULT_LABELS,
+    GROUP_CASE_LABELS,
     ACCEPTANCE_GROUP_LABELS,
     ACCEPTANCE_EXPECTED_LABELS,
     ACCEPTANCE_KIND_LABELS,
@@ -980,9 +981,8 @@ def render_acceptance_markdown(record):
                   '下表只核對指定案例。條文須另行逐項驗收，仍待獨立覆核。', '',
                   '| 群組 | 名稱 | 必做條文數 | 指定案例數 | 案例結果 |',
                   '| --- | --- | ---: | ---: | --- |']
-        labels = {'passed': '通過', 'incomplete': '缺少結果或略過', 'not_evaluated': '未評估'}
         for name, item in record['group_evidence']['groups'].items():
-            result = labels[item.get('case_result', 'not_evaluated')]
+            result = GROUP_CASE_LABELS[item.get('case_result', 'not_evaluated')]
             lines.append(f'| {_code(name)} | {_inline(item["name"])} | {len(item["requirements"])} | '
                          f'{len(item["cases"])} | {result} |')
     lines += ['', '## 待處理事項', '']

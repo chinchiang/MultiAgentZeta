@@ -441,6 +441,20 @@ class TheWholeReportIsTyped(unittest.TestCase):
         change(doc)
         return report.validate(doc)
 
+    def test_local_secret_detection_does_not_claim_public_access(self):
+        doc = fixture('report-partial-fault')
+        self.assertEqual(report.validate(doc), [])
+        self.assertIn('尚未驗證是否可下載', report.render_markdown(doc))
+        missing_scope = copy.deepcopy(doc)
+        del missing_scope['project_secrets']['skipped_directories']
+        self.assertTrue(report.validate(missing_scope))
+        for field in ('detection', 'exposure'):
+            changed = copy.deepcopy(doc)
+            del changed['project_secrets']['findings'][0][field]
+            self.assertTrue(report.validate(changed))
+        doc['project_secrets']['findings'][0]['exposure'] = 'confirmed_exposed'
+        self.assertTrue(report.validate(doc))
+
     def test_the_example_reports_are_valid(self):
         for name in ('report-valid', 'report-partial-fault', 'report-blocked-no-commit'):
             with self.subTest(report=name):

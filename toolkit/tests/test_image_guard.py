@@ -113,3 +113,40 @@ class ImageGuard(unittest.TestCase):
     def test_missing_pins_are_refused(self):
         with self.assertRaises(e1._CommandFailed):
             e1._verified_images({})
+
+    def test_only_the_project_service_with_its_own_image_can_start_by_id(self):
+        ids = {tag: 'image-' + service for service, tag in e1._CLI_TAGS.items()}
+        env = e1.Environment(None, 'owned', {}, 'cli', image_ids=ids)
+        for output, expected in [('/supabase_auth_owned image-auth', True), ('/supabase_auth_other image-auth', False),
+                                 ('/supabase_auth_owned image-db', False), ('image-auth', False)]:
+            with patch.object(e1, '_run', return_value=CompletedProcess([], 0, output)):
+                self.assertEqual(e1._verified_start(env, 'container-id'), expected)
+
+    def test_pin_requires_a_reviewed_tag_digest_pair(self):
+        for field, value in [('image', 'public.ecr.aws/supabase/postgres:other'), ('digest', 'sha256:' + 'a'*64)]:
+            matrix = e1.load_matrix()
+            matrix['services']['db'][field] = value
+            with patch.object(e1, '_run') as run, self.assertRaisesRegex(e1._CommandFailed, 'unverified image tag'):
+                e1._verified_images(matrix)
+            run.assert_not_called()
+
+    def test_docker_endpoint_is_bound_before_any_command(self):
+        with patch.dict('os.environ', {}, clear=True), patch('subprocess.run') as run:
+            e1._run(['docker', 'ps'])
+            self.assertEqual(run.call_args.kwargs['env']['DOCKER_HOST'], 'unix:///var/run/docker.sock')
+        for setting in ({'DOCKER_CONTEXT': 'other'}, {'DOCKER_HOST': 'unix:///other.sock'}):
+            with patch.dict('os.environ', setting), patch.object(e1, '_build') as build:
+                with self.assertRaises(e1._Stop):
+                    e1._source_build(None, {}, {})
+                build.assert_not_called()
+
+    def test_unnamed_auth_migration_is_scoped_to_the_exact_job_project_and_network(self):
+        job = 'a' * 64
+        env = e1.Environment(None, 'owned', {}, 'cli', image_ids={e1._CLI_TAGS['auth']: 'auth-image'})
+        fields = ['/generated', 'auth-image', job, 'owned', env.network]
+        for index, replacement in enumerate(['/supabase_db_owned', 'db-image', 'b'*64, 'other', 'other_net', None]):
+            actual = fields.copy()
+            if replacement:
+                actual[index] = replacement
+            with patch.object(e1, '_run', return_value=CompletedProcess([], 0, ' '.join(actual))):
+                self.assertEqual(e1._verified_start(env, job), replacement is None)

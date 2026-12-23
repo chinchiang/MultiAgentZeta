@@ -338,6 +338,16 @@ def http(method, url, headers=None, body=None, timeout=15):
         deadline.cancel()
 
 
+LOCAL_DOCKER = 'unix:///var/run/docker.sock'
+
+
+def docker_env(passed=None):
+    """TK-SBX-009. Override a persisted Docker context even when no host variable was exported."""
+    env = child_env(passed)
+    env.setdefault('DOCKER_HOST', LOCAL_DOCKER)
+    return env
+
+
 def docker_exec(container, command, env=None, stdin=None, timeout=60):
     """The CompletedProcess (text) of `docker exec` of command in container; env maps variable names to values
     passed in, stdin is text to feed it. Raises subprocess.TimeoutExpired, OSError or UnicodeDecodeError, as
@@ -351,4 +361,4 @@ def docker_exec(container, command, env=None, stdin=None, timeout=60):
     for name in (env or {}):
         flags += ['-e', name]
     return subprocess.run(['docker', 'exec', *flags, container, *command], capture_output=True, text=True,
-                          timeout=timeout, input=stdin, env=child_env(env), start_new_session=True)
+                          timeout=timeout, input=stdin, env=docker_env(env), start_new_session=True)

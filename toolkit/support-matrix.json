@@ -119,6 +119,29 @@
      "components": ["db", "auth", "kong"],
      "pinned": {"db": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626", "auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e", "kong": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683"},
      "test_record": "Local Linux amd64 E1 s1-reload on 2026-12-23T09:06:03Z, CLI 2.122.0: startup, owner write, reset, gateway reload, seed and identity checks passed. Registry index digests independently matched docker image inspect. Pending remote CI.",
-     "rollback": "Restore all three earlier pins together with their CLI mapping from the pre-update snapshot. Re-run local E1 and advisory checks. The previous image set remains blocked for release."}
+     "rollback": "Restore all three earlier pins together with their CLI mapping from the pre-update snapshot. Re-run local E1 and advisory checks. The previous image set remains blocked for release."},
+    {
+      "date": "2026-12-23",
+      "components": [
+        "db",
+        "auth",
+        "rest",
+        "kong"
+      ],
+      "verified_tags": {
+        "db": "public.ecr.aws/supabase/postgres:17.12.0.012",
+        "auth": "public.ecr.aws/supabase/gotrue:v2.200.0",
+        "rest": "public.ecr.aws/supabase/postgrest:v16.5",
+        "kong": "public.ecr.aws/docker/library/kong:3.9.5-ubuntu"
+      },
+      "pinned": {
+        "db": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626",
+        "auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e",
+        "rest": "sha256:1347d7552b88f17832912c06afbf7c43209af6eeeb60834b04aae12c9bd9d5cc",
+        "kong": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683"
+      },
+      "test_record": "PR 208, public ECR GET manifests by tag. SHA-256 of each returned index matched the service digest on Linux amd64. E1 s1-full passed the reset and service checks with those digests.",
+      "rollback": "Restore the service pins, verified tag record and CLI mapping together. Recheck tag manifests and run E1 before use."
+    }
   ]
 }

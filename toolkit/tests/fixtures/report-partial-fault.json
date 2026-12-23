@@ -53,6 +53,14 @@
                                                      "unsupported": 0, "needs_manual": 0, "not_listed": 0}},
                "state_record": {"read": "read", "written": true, "reason": null}},
   "model_review": null,
+  "project_secrets": {
+    "scanned": true, "problem": null, "rule_version": "secret-rules-v4",
+    "ignored": [{"pattern": ".git", "reason": "repository metadata"}], "skipped_directories": [".git"],
+    "files": {"source": 1, "config": 0, "build_artifact": 0}, "not_scanned": [],
+    "findings": [{"type": "private_key", "file": "public/example.js", "kind": "source", "line": 1,
+                  "fingerprint": "0123456789abcdef", "rule_version": "secret-rules-v4", "validity": "assumed_valid",
+                  "frontend": true, "detection": "detected", "exposure": "potentially_exposed"}]
+  },
   "relaxations": [],
   "review_summary": {"pending": 1, "overdue": 0, "approved": 0, "rejected": 0, "evidence_pending": 0},
   "manifest": {

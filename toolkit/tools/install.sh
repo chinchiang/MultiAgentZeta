@@ -23,6 +23,7 @@ version, digest = re.search(r'^pip==([0-9.]+)\s+--hash=sha256:([0-9a-f]{64})$',
 with tempfile.TemporaryDirectory() as tmp:
     wheel = Path(tmp) / f'pip-{version}-py3-none-any.whl'
     source = 'https://files.pythonhosted.org/packages/81/58/267b69da183283de67d6f1567dca30b7725f556a5a96451a096e426097e4/'
+    # Policy limit of 60 seconds per blocking network operation for the bootstrap wheel.
     with urllib.request.urlopen(source + wheel.name, timeout=60) as r:
         data = r.read()
     if hashlib.sha256(data).hexdigest() != digest:

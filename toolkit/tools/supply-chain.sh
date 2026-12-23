@@ -10,6 +10,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 fetch_tool() {
     local tool=$1 url=$2 digest=$3
+    # Policy limit of five minutes per scanner archive download.
     curl --fail --silent --show-error --location --proto '=https' --max-time 300 "$url" -o "$work/$tool.tgz"
     printf '%s  %s\n' "$digest" "$work/$tool.tgz" | sha256sum --check -
     tar -xOzf "$work/$tool.tgz" "$tool" > "$work/$tool"

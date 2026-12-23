@@ -585,7 +585,7 @@
                                    "detection": {"const": "detected"}, "exposure": {"enum": ["potentially_exposed", "unverified"]}}}}
                 },
                 "if": {"properties": {"scanned": {"const": true}}},
-                "then": {"required": ["rule_version", "ignored", "files", "not_scanned", "findings"], "properties": {"problem": {"type": "null"}}},
+                "then": {"required": ["rule_version", "ignored", "skipped_directories", "files", "not_scanned", "findings"], "properties": {"problem": {"type": "null"}}},
                 "else": {"properties": {"problem": {"type": "string", "minLength": 1}}}
               }
             }
