@@ -88,7 +88,7 @@ def build(out, fetch=False):
 
 
 def statement(out, revision):
-    materials = ['toolkit/requirements.lock', 'rust/Cargo.lock', 'rust-toolchain.toml',
+    materials = ['toolkit/requirements.lock', 'toolkit/bedrock.lock', 'rust/Cargo.lock', 'rust-toolchain.toml',
                  'toolkit/support-matrix.json', 'toolkit/kong_image.py', 'toolkit/security_layer.py', 'toolkit/security-updates.json', 'toolkit/image-evidence.json', 'toolkit/auth-source.json', '.github/supply-exceptions.toml', 'toolkit/tools/supply_chain.py',
                  'toolkit/tools/rebuild_services.py']
     materials.extend('toolkit/rebuild/' + file for file in (
@@ -127,6 +127,21 @@ def component(kind, name, version, ref, digest=None, **properties):
     return item
 
 
+def bedrock_packages():
+    """Include the isolated smoke environment in SBOM and advisory matching."""
+    lock = (ROOT / 'toolkit/bedrock.lock').read_text().replace(chr(92) + '\n', '')
+    packages = {}
+    for line in lock.splitlines():
+        if not line.strip() or line.startswith('#'):
+            continue
+        pin = re.fullmatch(r'([a-z0-9-]+)==([0-9.]+) +--hash=(sha256:[0-9a-f]{64})', line)
+        require(pin and pin[1] not in packages, 'invalid Bedrock lock')
+        packages[pin[1]] = dict(kind='python_package', component=pin[1], version=pin[2],
+                                digest=pin[3], source='PyPI, toolkit/bedrock.lock')
+    require('boto3' in packages, 'missing Bedrock SDK')
+    return list(packages.values())
+
+
 def inventory(found, crates, artifact):
     """Distinguish alternative locked wheels from a hash of an actual file."""
     project = tomllib.loads((ROOT / 'pyproject.toml').read_text())
@@ -148,7 +163,7 @@ def inventory(found, crates, artifact):
         item = component(typ, name, version, ref, actual, category=kind, source=c['source'], pin=digest)
         if kind == 'python_package':
             item['purl'] = f'pkg:pypi/{name}@{version}'
-            scope = 'installer' if name == 'pip' else 'direct' if f'{name}=={version}' in direct else 'transitive'
+            scope = 'optional' if c['source'].endswith('bedrock.lock') else 'installer' if name == 'pip' else 'direct' if f'{name}=={version}' in direct else 'transitive'
             item['properties'].append({'name': 'maz:dependency', 'value': scope})
         items.append(item)
     for crate in crates:
@@ -174,7 +189,11 @@ def download(url, dest, expected):
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
         path = Path(temp) / 'download'
         with urllib.request.urlopen(url, timeout=120) as response, path.open('wb') as output:
-            shutil.copyfileobj(response, output)
+            remaining = 256 * 1024 * 1024
+            while chunk := response.read(1024 * 1024):
+                remaining -= len(chunk)
+                require(remaining >= 0, 'download exceeds 256 MiB')
+                output.write(chunk)
         require(sha(path) == expected, 'download checksum mismatch')
         path.replace(dest)
 
@@ -188,7 +207,7 @@ def scanner(cache, pin):
         with tempfile.TemporaryDirectory(dir=cache) as temp, tarfile.open(archive, 'r:gz') as tar:
             path = Path(temp) / 'trivy'
             member = tar.getmember('trivy')
-            require(member.isfile(), 'missing Trivy executable')
+            require(member.isfile() and member.size <= 512 * 1024 * 1024, 'invalid Trivy executable')
             with tar.extractfile(member) as stream, path.open('wb') as output:
                 shutil.copyfileobj(stream, output)
             require(sha(path) == pin['binary_sha256'], 'Trivy checksum mismatch')
@@ -752,6 +771,7 @@ def main(argv=None):
         require(all(c['source'] == 'registry+https://github.com/rust-lang/crates.io-index'
                     and c.get('checksum') for c in external), 'unsupported Cargo source')
         revision = build(out, fetch=bool(external) and not args.inventory_only)
+        found.extend(bedrock_packages())
         bom = inventory(found, crates, out / 'maz-secrets')
         if args.inventory_only:
             report = {'status': 'not_evaluated', 'checks': [], 'gaps': ['offline inventory only']}

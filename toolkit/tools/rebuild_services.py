@@ -55,13 +55,20 @@ def checked(data, expected):
 
 def fetch(cache, url, expected):
     path = cache / expected
+    limit = 128 * 1024 * 1024
+    if path.is_symlink():
+        raise ValueError('symlink in source cache')
     if path.is_file():
-        return checked(path.read_bytes(), expected)
+        with path.open('rb') as stream:
+            return checked(transport.read_bounded(stream, limit), expected)
     for attempt in range(3):
         try:
             with urllib.request.urlopen(url, timeout=90) as response:
-                data = checked(response.read(128 * 1024 * 1024), expected)
-            path.write_bytes(data)
+                data = checked(transport.read_bounded(response, limit), expected)
+            with tempfile.TemporaryDirectory(dir=cache) as staging:
+                download = Path(staging) / 'source'
+                download.write_bytes(data)
+                download.replace(path)
             return data
         except OSError:
             if attempt == 2:

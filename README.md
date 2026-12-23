@@ -170,3 +170,20 @@ git config core.hooksPath .githooks   # 每個複本一次，啟用提交前檢�
 ## 工作流程
 
 議題與規格放在 GitHub Issues（`chinchiang/MultiAgentZeta`），票的格式與分流標籤見 [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md) 與 [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md)。給程式代理的指示在 [`AGENTS.md`](AGENTS.md)。
+
+## Bedrock 與合併前簽署
+
+[Bedrock 檢查](toolkit/tools/bedrock_check.py)只送出一個要求回覆 JSON 的合成提示，無須樣本或專案資料。須事先授權計費、在信任的控制環境設定以連字號加十二位帳號結尾的 AWS_PROFILE，並提供短效 IAM 身分。請勿將憑證或設定檔加入儲存庫。
+
+```sh
+python3.12 -m venv scratch/bedrock
+scratch/bedrock/bin/python -I -m pip install --require-hashes --only-binary=:all: -r toolkit/bedrock.lock
+scratch/bedrock/bin/python -I -m pip check
+AWS_REGION=ap-southeast-1 MAZ_LIVE_MODEL_TESTS=1 scratch/bedrock/bin/python -I toolkit/tools/bedrock_check.py --live
+```
+
+檢查依序呼叫 STS GetCallerIdentity、Bedrock ListFoundationModels 和 InvokeModel。只接受新加坡區域目錄中唯一啟用且支援隨需文字推論的 Anthropic Claude Opus 4.8，無法確認時停止。成功須取得結構化結果與用量。SDK 的連線和讀取逾時分別為 5 秒與 50 秒。這是獨立的整合測試，尚未核實定價、資料保留條件與掃描總時限，因此未加入一般掃描的 `--model` 清單。
+
+[候選簽署流程](.github/workflows/candidate.yml)須先經獨立審查部署在受保護的 main。確認基準答案覆核、發布證據與最新提交均已核准後，從 main 以 `gh workflow run candidate.yml --ref main -f pr=207 -f sha="$(gh pr view 207 --json headRefOid --jq .headRefOid)"` 啟動。流程核對來源、基底、核准、合併狀態、三版快速測試、E1、發布驗收和 audit，以及對應執行次數的唯一產物。簽署工作只接收摘要和候選資料。驗章會重新下載比對，並限制 GitHub 託管執行器、工作流程與 main 版本。只有 verify 實際成功且提交與基底仍相符時才可採用。跳過、缺件、重跑後證據過期或僅有本機雜湊均不算通過。
+
+候選證明記錄通過檢查的 PR 建置產物及工作編號。它不證明可重現建置，也不取代合併至 main 後的來源證明。人工覆核內容仍須另外查驗。
