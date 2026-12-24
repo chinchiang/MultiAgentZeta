@@ -74,3 +74,10 @@ done
 2. 執行 `.venv/bin/python -I toolkit/tools/release_readiness.py --pr 208 --out scratch/ready-208`，替換 PR 編號並選新目錄。工具核對主分支、提交、合併提交、最新執行與嘗試、必要工作、產物摘要、來源檔及稽核來源證明。每次下載限時 90 秒，依政策每份封存檔上限 32 MiB、解壓後 64 MiB、128 個檔案。僅允許稽核與正式驗收失敗時繼續蒐集診斷資料。
 3. 檢視 release-readiness.json、release-readiness.md、release-blockers.json、advisory-dispositions.json。退出碼 2 表示證據被拒，1 表示阻擋，0 表示通過本次檢查。每次發布前重跑。失敗的 CI、缺少 PR 核准與保留範圍仍各自阻擋。離線正式驗收可另傳 `--requirements` 指向同一提交的 requirements.json，仍需另行驗證 CI 來源。
 4. 控制區的 baseline-observations.json 記錄 revision、scope、approvers、max_days、risk_approvers、proposals（逐筆 entry、author、major、revision），以及 confirmed、required_gaps、previous、current、explained 清單。fixed 與 passed 各以指紋對應完整提交。兩者對同一指紋記錄相同修復提交才移除，跨版本保留已核實的修復與回歸對照，重現即阻擋。保留歷次觀察與事件供後續比較。無已知缺口可提供空的 proposals。基準線判定只影響合併前檢查，控制區彙整時單獨列為阻擋。每筆簽章置於 baselines/摘要/，重大例外另由控制區在 exceptions/摘要.json 提供 subject、approved、approver、expires。無正式授權不得代填。
+
+## 控制區的事前登錄與版本比對
+
+- 核對 [Debian 安全追蹤資料](https://security-tracker.debian.org/tracker/data/json) 的來源與取得時間，在上述命令附加 `--debian-tracker 檔案路徑`。報告記錄檔案摘要、套件所屬發行版、公告狀態與版本比較。核心標頭與主機核心分開查核。控制區另核對 PostgREST 執行檔、Core 清單、連結對照與靜態庫。內聯風險及適用性仍須獨立查證。
+- 量化評估限本機、回放與 E1 的單一配置。先由政策負責人確認抽樣與目標，控制區保存唯讀 confidence-plan.json。欄位為 revision（完整驗收提交）、registered（含時區時間）、owner（平台數字 ID）、reason、configuration、repeats、budget_seconds、dataset（凍結資料清單的 SHA256）、unit（project）、method（wilson95）、development（開發專案識別碼清單）、holdout（依類別分組且互斥的保留專案清單）、metrics。每個指標先登錄 target、half_width 和 minimum。依政策選擇半寬 h，最低樣本數用 Wilson 95% 在比例 0.5 的最大半寬反推，取 z² × (1/(4h²) − 1) 向上取整，z 為標準常態第 97.5 百分位。
+- 評估前固定每個專案每項指標的一個抽樣單位，原始證據清單另存控制區。物件越權 object_authorization 分別登錄 detection、precision、endpoint、reproduction，無法判定 indeterminate 使用 correct_abstention。每類分別計數，不將重跑或同專案多個端點當獨立樣本。無發現不能當成精確率成功。無有效分母時保留缺口，禁止補造成功樣本或刪除失敗專案。
+- 由控制區核實執行開始時間、原始觀測與分組，再保存 confidence-results.json。包含相同 revision、dataset、registration（independent_review.digest 對計畫物件計算）、started 與 observations（類別 → 專案 → 指標 → 布林結果）。計畫的登錄及控制檔最後狀態變更都必須早於首次執行。重新安裝計畫會重置時間。缺件、資料交疊、樣本不足或區間跨門檻均不能通過。這項評估不涵蓋多模型效益比較。

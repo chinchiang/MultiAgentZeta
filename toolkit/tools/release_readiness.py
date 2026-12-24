@@ -6,6 +6,7 @@ Exit 0 ready, 1 blocked, 2 refused. Never writes to GitHub or installs decisions
 import argparse
 from collections import Counter
 import datetime as dt
+import hashlib
 from pathlib import Path
 import sys
 import tempfile
@@ -14,7 +15,8 @@ import zipfile
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from toolkit import acceptance, e1
+from toolkit import acceptance, e1, transport
+from toolkit.tools import compiler_review
 from toolkit.tools import ci_evidence as ci, independent_review as review, supply_chain as sc, supply_chain_evidence as sbom
 
 
@@ -44,6 +46,9 @@ def evaluate_supply(directory, now):
     audit = ci.read(directory / 'audit/audit.json')
     builder, = [c for c in audit['checks'] if c['target'].startswith('postgrest-compiler@')]
     problems = []
+    lock = ci.read(review.LOCK / 'builder.json')
+    if not compiler_review.matches_build(builder, lock):
+        problems.append('compiler_evidence_mismatch')
     for db in (audit['database'], ci.read(directory / 'trivy-db.json')):
         if (db['Version'] != 2 or not dt.datetime.fromisoformat(db['UpdatedAt']) <= now
                 < dt.datetime.fromisoformat(db['NextUpdate'])):
@@ -82,6 +87,15 @@ def evaluate_supply(directory, now):
                 database=audit['database'], core=builder['pre_optimization'])
 
 
+def attach_tracker(supply, path):
+    # TK-SUP-002. External observations never replace verified_fixed or raw findings.
+    tracker, raw = transport.read_json_file(path)
+    compiler_review.vendor_comparisons(supply['findings'], tracker, ci.read(review.LOCK / 'builder.json'))
+    supply['tracker'] = dict(sha256=hashlib.sha256(raw).hexdigest(), kernel_headers=dict(Counter(
+        row['vendor']['comparison'] for row in supply['findings']
+        if row['category'] == 'kernel_headers' and row['blocking'])))
+
+
 def evaluate(directory, snapshot):
     revision = snapshot['revision']
     record, evidence, audit = ci.bind(directory, revision)
@@ -110,6 +124,7 @@ def evaluate(directory, snapshot):
     # rewrite a failed GitHub job, missing external controls or candidate gate.
     return dict(status='blocked' if reasons else 'ready', checked_at=now.isoformat(), ci=snapshot,
                 independent_review=record['independent_review'], baseline=record['baseline'],
+                confidence=record['confidence'],
                 blockers=sorted(set(reasons)), remaining=supply['remaining'],
                 scope='local_replay_e1', deferred=['e2_ownership', 'ground_truth_review', 'live_model_acceptance'],
                 groups=record['groups'], acceptance_set=record['set']), supply
@@ -124,9 +139,16 @@ def write_reports(out, report, supply):
     lines = ['# MultiAgentZeta 發布準備檢查', '', '提交 ' + report['ci']['revision'],
              '狀態 ' + report['status'], '檢查時間 ' + report['checked_at'], '',
              '## 控制區判定', '', '- 逐條覆核 ' + report['independent_review']['result'],
-             '- 基準線 ' + report['baseline']['decision'], '', '## 直接稽核仍受阻的公告', '',
+             '- 基準線 ' + report['baseline']['decision'],
+             '- Wilson 95% ' + report.get('confidence', {}).get('result', 'missing'), '', '## 直接稽核仍受阻的公告', '',
              '靜態庫與編譯器有重疊，SBOM 另列於 JSON，未相加。', '']
     lines.extend(f'- {key} {report["remaining"].get(key, 0)}' for key in ('CRITICAL', 'HIGH', 'UNKNOWN'))
+    if 'tracker' in supply:
+        counts = supply['tracker']['kernel_headers']
+        lines.extend(['', '## 核心標頭版本比對', '', '主機核心尚未核實。版本比對不解除發布阻擋。', '',
+                      f"- 達到參考修補版本 {counts.get('at_or_above', 0)}",
+                      f"- 低於參考修補版本 {counts.get('below', 0)}",
+                      f"- 無可比對版本 {counts.get('unverified', 0)}"])
     lines.extend(['', '## 發布阻擋', ''])
     lines.extend('- ' + name for name in report['blockers'] if name.isascii() and name.replace('_', '').replace('-', '').isalnum())
     (out / 'release-readiness.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
@@ -136,11 +158,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pr', required=True, type=int)
     parser.add_argument('--out', required=True, type=Path)
+    parser.add_argument('--debian-tracker', type=Path, help='Debian tracker JSON for diagnostic version comparisons')
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory() as tmp:
             snapshot = ci.collect(args.pr, Path(tmp))
             report, supply = evaluate(Path(tmp), snapshot)
+        if args.debian_tracker:
+            attach_tracker(supply, args.debian_tracker)
         write_reports(args.out, report, supply)
     except (*sc.ERRORS, zipfile.BadZipFile) as error:
         print('Controller refused incomplete or stale evidence:', type(error).__name__, file=sys.stderr)

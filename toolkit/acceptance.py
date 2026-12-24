@@ -567,10 +567,14 @@ def release_blockers(record, *, evidence=None):
         baseline = {'decision': 'blocked', 'reasons': ['invalid_baseline']}
     record['baseline'] = baseline
     # Reserved scopes need external evidence even when every E1 method passed.
-    reasons.extend(['e2_ownership', 'live_model_acceptance', 'confidence_interval'])
+    from toolkit import confidence
+    record['confidence'] = confidence.status(revision)
+    if record['confidence']['result'] != 'passed':
+        reasons.append('confidence_interval')
+    reasons.extend(['e2_ownership', 'live_model_acceptance'])
     for scope in record['not_evaluated']:
         if scope['scope'] == 'other_groups' and 'controls_commit' in record:
-            scope['reason'] = '尚缺 E2 遠端擁有權、真實模型與事前登錄的信賴區間評估。逐條覆核及基準線另列。'
+            scope['reason'] = '尚缺 E2 遠端擁有權與真實模型。逐條覆核、基準線及事前登錄的信賴區間評估另列。'
     reasons.extend(row['id'] for row in rows if row['status'] != 'traced_both')
     if not rows or not rtm.current(rows):
         reasons.append('rtm_out_of_date')

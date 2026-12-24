@@ -87,5 +87,42 @@ def main(audit, current, database):
     writer.writerows(review(previous, after, advisories, dict(lock['packages']['builder.status'])))
 
 
+def vendor_comparisons(rows, tracker, lock):
+    """TK-SUP-002. Compare the actual compiler versions to their own suite, without granting exceptions."""
+    versions = dict(lock['packages']['builder.status'])
+    for row in rows:
+        if not row['target'].startswith('postgrest-compiler@'):
+            continue
+        package = row['package']
+        source = SOURCES.get(package)
+        if source not in ('linux', 'glibc', 'openssl', 'zlib'):
+            continue
+        suite = {'linux': 'sid', 'zlib': 'trixie'}.get(source, 'bookworm')
+        if versions.get(package) != row['version']:
+            raise ValueError('unexpected compiler package version')
+        release = tracker.get(source, {}).get(row['id'], {}).get('releases', {}).get(suite, {})
+        status = release.get('status', 'unknown')
+        fixed = release.get('fixed_version') if status == 'resolved' else None
+        comparison = compare(row['version'], fixed)
+        row['vendor'] = dict(source=source, suite=suite, status=status, fixed=fixed, comparison=comparison)
+        if source == 'linux':
+            row['vendor'].update(headers_sha256=lock['files']['headers.list'], host_kernel='not_evaluated')
+
+
+def matches_build(builder, lock):
+    """TK-SUP-002. Recheck the pinned PostgREST evidence even before any signature exists."""
+    core = builder['pre_optimization']
+    links = builder['numeric_link_map']
+    return (builder['evidence'] == lock['files'] and builder['output_sha256'] == lock['rest']
+            and core['modules_sha256'] == lock['files']['core.modules']
+            and type(core['dumps']) is int and core['dumps'] > 0
+            and type(core['readFloat_matches']) is int and core['readFloat_matches'] == 0
+            and {'libc.a', 'libpq.a', 'libssl.a', 'libcrypto.a'} <= builder['native_comparisons'].keys()
+            and len(links) == 4 and all(sum(line.startswith(state + ' ') and symbol in line
+                                           for line in links) == 1
+                                       for state, name in [('discarded', 'readFloat'), ('linked', 'readHex')]
+                                       for symbol in ('Numeric_' + name + '_info ', 'Numeric_' + name + '_closure ')))
+
+
 if __name__ == '__main__':
     main(*sys.argv[1:])

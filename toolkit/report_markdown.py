@@ -71,6 +71,7 @@ from toolkit.report import (
     ACCEPTANCE_MODE_LABELS,
     INDEPENDENT_REVIEW_LABELS,
     BASELINE_LABELS,
+    CONFIDENCE_LABELS,
     ACCEPTANCE_OVERALL_LABELS,
     ACCEPTANCE_RESULT_LABELS,
     GROUP_CASE_LABELS,
@@ -938,6 +939,9 @@ def render_acceptance_markdown(record):
                                 f'決定摘要 {_code(receipt["decision"])}')
             state = BASELINE_LABELS[record['baseline']['decision']]
             decision.append(f'- **已知缺口基準線** {state}')
+        if 'confidence' in record:
+            verdict = CONFIDENCE_LABELS[record['confidence']['result']]
+            decision.append(f'- **分組信賴區間（Wilson 95%）** {verdict}')
         if record['blockers']:
             decision.append(f'- **發布受阻項目**：{_codes(record["blockers"])}')
     lines = ['# 工具包驗收紀錄', '', *decision,

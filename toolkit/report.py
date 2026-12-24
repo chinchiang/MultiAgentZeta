@@ -1249,6 +1249,8 @@ PACKAGE_ITEM_LABELS = {
 INCOMPLETE_NOTE = '證據包有缺件：本報告的結論只及於已具備的項目，不代表受測範圍內沒有其他問題。'
 GROUP_CASE_LABELS = {'passed': '通過', 'incomplete': '缺少結果或略過', 'not_evaluated': '未評估'}
 INDEPENDENT_REVIEW_LABELS = {'passed': '已通過', 'blocked': '未通過', 'invalid': '驗證失敗', 'missing': '未提供'}
+CONFIDENCE_LABELS = {'passed': '達標', 'failed': '未達標', 'insufficient': '證據不足',
+                     'missing': '未提供', 'invalid': '驗證失敗'}
 BASELINE_LABELS = {'no_regression': '未退步', 'blocked': '受阻'}
 ACCEPTANCE_MODE_LABELS = {'regression': '回歸', 'release': '發布'}
 ACCEPTANCE_RESULT_LABELS = {'passed': '通過', 'not_passed': '未通過', 'not_evaluated': '未評估'}
