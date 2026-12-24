@@ -177,9 +177,9 @@ CI 的 `audit.json` 包含多個檢查。以 `jq '.checks[] | select(.target | s
 |---|---:|---|
 | linux-libc-dev | 7 | 查無 sid 修補版。容器只有標頭，另查部署主機核心。 |
 | dpkg、systemd、ncurses、Perl | 6 | 建置檢查確認 dpkg-source、systemd-homed、infocmp、Archive::Tar 不在編譯階段。保留套件命中，限制結論於已檢查的工具。 |
-| libacl1、liblzma5 | 4 | 已用上游 [ACL 2.4.0](https://security-tracker.debian.org/tracker/CVE-2026-54369) 和 [XZ 5.8.5](https://security-tracker.debian.org/tracker/TEMP-0000000-071C74) 重建。自訂修訂號低於 Debian 的 -1，仍須確認發行版補丁差異。 |
+| libacl1、liblzma5 | 4 | 已用上游 [ACL 2.4.0](https://security-tracker.debian.org/tracker/CVE-2026-54369) 和 [XZ 5.8.5](https://security-tracker.debian.org/tracker/TEMP-0000000-071C74) 重建。自訂修訂號低於 Debian 的 -1。比對 [ACL 來源描述](https://deb.debian.org/debian/pool/main/a/acl/acl_2.4.0-1.dsc)及 [XZ 來源描述](https://deb.debian.org/debian/pool/main/x/xz-utils/xz-utils_5.8.5-2.dsc)，上游封包 SHA-256 相同。核對 Debian 修補封包摘要與 series 後，差異限於範例 Makefile、getfacl 工具及 cgroup 測試。未驗證發行版二進位等價性，保留命中。 |
 | glibc | 4 | [CVE-2026-146838](https://security-tracker.debian.org/tracker/CVE-2026-146838) 在 Bookworm 仍開放。C.UTF-8 與環境變數限制只是緩解，待可用的修補套件再重建。 |
-| OpenSSL | 3 | [CVE-2026-120664](https://security-tracker.debian.org/tracker/CVE-2026-120664) 仍無發行版修補版。核對鎖定 PostgreSQL 15.20 的 src/interfaces/libpq/fe-secure-openssl.c，verify_cb 回傳原始驗證結果，不無條件接受錯誤。此觀察無法涵蓋所有靜態呼叫者。 |
+| OpenSSL | 3 | [CVE-2026-120664](https://security-tracker.debian.org/tracker/CVE-2026-120664) 仍無發行版修補版。核對鎖定 PostgreSQL 15.20 的 src/interfaces/libpq/fe-secure-openssl.c，verify_cb 回傳原始驗證結果，不無條件接受錯誤。建置核對該檔案摘要與連結符號。此觀察無法涵蓋所有靜態呼叫者。 |
 
 ### PostgREST 及 Auth
 
@@ -188,3 +188,9 @@ Syft 在鎖定的 PostgREST 基底層辨識到 Nix OpenSSL 的 etc 輸出。核�
 [HSEC-2023-0007](https://haskell.github.io/security-advisories/advisory/HSEC-2023-0007.html) 的 readFloat 在預編譯 GHC 介面中確有可內聯的展開式。建置先檢查原始碼，再檢查 GHC 套件及應用程式介面、連結圖及移除符號前的執行檔。預編譯套件中只有 base 的 Numeric 與 ghc-internal 的 GHC.Internal.Numeric 介面命中。另有 27 個相依套件介面出現該名稱，包含可能的重新匯出。建置逐項核對套件、版本與模組清單，任何增減或 PostgREST 自身命中都會停止重建。名稱檢查不能證明所有最佳化後的執行路徑都不受影響，保留 High 與堆積限制。
 
 Auth 分支的正式程式碼已逐檔比對 [godotenv v1.5.1](https://github.com/joho/godotenv/tree/3fc4292b58a67b78e1dbb6e47b4879a6cc602ec4) 和 [固定 Auth 提交](https://github.com/supabase/auth/tree/2732acc2ae3ded09b71f5964decc631b8a2fe6bb/internal/forks/godotenv)。godotenv.go 不變，go.mod 更新 Go 版本，parser.go 移除從已解析變數表替換值的分支。使用合成資料驗證 Parse 對不同引號及變數參照的處理、Load 保留既有值、Overload 覆蓋及單檔解析錯誤不部分生效。Overload 仍可修改程序環境，僅允許控制區信任的設定檔。測試不證明外部檔案可信，也不代替獨立人工覆核。
+
+### 最佳化前的檢查與剩餘風險
+
+建置時以固定 GHC 編譯一個引用 Numeric.readFloat 的對照模組，要求在簡化前的 Core 中可見該名稱。移出對照輸出後，逐次分開收集編譯輸出，檢查名稱、核對介面檔名及重複次數，鎖定排序後清單的 SHA-256。首次量測有 2,161 份輸出，無該識別字。檔名可能重複，這項檢查無法保證一對一對應，亦未重新編譯 GHC 自帶套件。保留 HSEC 的 High 及堆積限制。
+
+移除符號前核實執行檔含 wcrtomb、wcsrtombs 和 X509v3_addr_validate_path。glibc 與 OpenSSL 不得依缺少符號排除。現有 E1 控制核對 LC_ALL 並拒絕 LOCPATH、GCONV_PATH 覆寫。發行版核准限於上列三筆有明確修補版本的 Critical，操作與信任邊界見[供應鏈政策](docs/toolkit/supply-chain-policy.md)。

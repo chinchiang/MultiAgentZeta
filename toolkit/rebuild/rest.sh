@@ -44,6 +44,8 @@ C
 tar -xf rest.tar -C postgrest --strip-components=1
 tar -xjf postgres.tar.bz2
 cd postgresql-15.20
+# This reviewed callback propagates the original verification result.
+echo "db9c41db959ee96a25ffe52415f6ca3908e981940e154bdf5a0ebdeb25c31d76  src/interfaces/libpq/fe-secure-openssl.c" | sha256sum -c -
 ./configure --prefix=/build/pg --without-readline --without-icu --with-openssl --without-zlib
 for target in interfaces/libpq bin/pg_config include port common; do
   make -j3 -C "src/$target" install
@@ -67,6 +69,20 @@ package *
   ghc-options: -j1 -O0 -fobject-determinism
 CFG
 sed -i '/^executable postgrest$/a\  ghc-options: -optl-static -optl-Wl,-Map=/build/static.map -optl-lpgcommon -optl-lpgport -optl-lssl -optl-lcrypto -optl-ldl' postgrest.cabal
+# Capture desugared Core before simplification, including generated expressions.
+# Keep each compiler invocation separate, even for repeated module names.
+driver=$(readlink -f "$(command -v ghc)")
+test "$driver" = /opt/ghc/9.12.4/bin/ghc-9.12.4
+mkdir /build/core
+sed -i '/^exec "\$executablename"/i set -- "$@" -ddump-ds-preopt -ddump-to-file -dumpdir "$(mktemp -d /build/core/run.XXXXXXXX)"' "$driver"
+mkdir /build/probe
+(
+    cd /build/probe
+    printf '%s\n' 'module Probe where' 'import qualified Numeric' 'probe :: ReadS Double' 'probe = Numeric.readFloat' > Probe.hs
+    ghc -O0 -c Probe.hs
+    grep -w 'Numeric\.readFloat' /build/core/*/Probe.dump-ds-preopt
+    mv /build/core/*/Probe.dump-ds-preopt .
+)
 cabal update
 cabal build --disable-tests -j3 exe:postgrest
 cp "$(cabal list-bin exe:postgrest)" /build/rest
@@ -161,3 +177,16 @@ text-builder-core-0.1.1.3/TextBuilderCore/Prelude.hi
 warp-3.4.17/Network/Wai/Handler/Warp/Imports.hi
 EXPECTED
 echo 'HSEC-2023-0007 interface checks passed' >&2
+find /build/core -name '*.dump-ds-preopt' -type f -printf '%f\n' | LC_ALL=C sort > core.modules
+# The exact sorted multiset is also locked outside the disposable compiler.
+test -s core.modules
+export LC_ALL=C
+tr '\0' '\n' < app-interfaces | sed -E 's@^.*/@@;s/\.hi$/.dump-ds-preopt/' | sort > required.modules
+comm -23 required.modules core.modules > missing.modules
+test ! -s missing.modules
+grep -r -w --include='*.dump-ds-preopt' readFloat /build/core > core.hits || test "$?" = 1
+test ! -s core.hits
+echo 'HSEC-2023-0007 pre-optimization Core checks passed' >&2
+for symbol in wcrtomb wcsrtombs X509v3_addr_validate_path X509_verify_cert SSL_set_verify verify_cb; do
+    grep -q " $symbol$" symbols
+done

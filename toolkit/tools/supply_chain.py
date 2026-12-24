@@ -26,7 +26,7 @@ if __name__ == '__main__':
 
 import toolkit
 from toolkit import acceptance, e1, image_guard, kong_image, security_layer, transport
-from toolkit.tools import rebuild_services as rebuild
+from toolkit.tools import independent_review, rebuild_services as rebuild
 
 SCHEMA_URL = 'https://raw.githubusercontent.com/CycloneDX/specification/1.6/schema/bom-1.6.schema.json'
 SCHEMA_HASH = '3e92dddbc30cf7f6a02b80f0942b1a4cfd4fb1c26f1dfc4310afa9d613cafb93'
@@ -91,6 +91,7 @@ def statement(out, revision):
     materials = ['toolkit/requirements.lock', 'toolkit/bedrock.lock', 'rust/Cargo.lock', 'rust-toolchain.toml',
                  'toolkit/support-matrix.json', 'toolkit/kong_image.py', 'toolkit/image_guard.py', 'toolkit/security_layer.py', 'toolkit/security-updates.json', 'toolkit/image-evidence.json', 'toolkit/auth-source.json', '.github/supply-exceptions.toml', 'toolkit/tools/supply_chain.py',
                  'toolkit/tools/rebuild_services.py', 'toolkit/tools/supply_chain_evidence.py',
+                 'toolkit/tools/independent_review.py',
                  'toolkit/tools/supply-chain.sh', 'toolkit/tools/install.sh', 'toolkit/tools/synthetic-fixtures.sha256']
     materials.extend('toolkit/rebuild/' + file for file in (
         'binaries.json', 'builder.json', 'applicability.json', 'godotenv_test.go.txt', 'native-fixes.json', 'minimize.sh', 'go.mod', 'go.sum', 'hackage.json', 'rest.sh', 'units.json'))
@@ -564,7 +565,7 @@ def exceptions(policy, today):
     return approvals
 
 
-def decide(records, approvals):
+def decide(records, approvals, *, compiler=None, fixed=None):
     blocked = not records
     for record in records:
         if record.get('gaps'):
@@ -572,7 +573,9 @@ def decide(records, approvals):
         for finding in record['findings']:
             key = (record['target'], finding['id'], finding['package'], finding['version'])
             level = finding['severity']
-            if level == 'HIGH' and key in approvals:
+            if level == 'CRITICAL' and record is compiler and fixed and key[1:] in fixed:
+                finding['verified_fixed'] = fixed[key[1:]]
+            elif level == 'HIGH' and key in approvals:
                 finding['exception'] = approvals[key]
             elif level not in ('MEDIUM', 'LOW'):
                 blocked = True
@@ -719,6 +722,11 @@ def bind_reviews(record, reviews, packages):
     for name, pin in reviews['packages'].items():
         require((name, pin['version']) in packages and rebuild.REST[pin['file']][1] == pin['sha256'],
                 'unverified distribution package')
+    comparisons = reviews['source_comparisons']
+    for name, archive in [('libacl1', 'acl.tar.xz'), ('liblzma5', 'xz.tar.xz')]:
+        comparison = comparisons[name]
+        require(comparison['source_file'] == archive and comparison['upstream_sha256'] == rebuild.REST[archive][1],
+                'stale upstream source comparison')
     indexed = {}
     for row in reviews['reviews']:
         key = row['package'], row['version'], row['id']
@@ -734,7 +742,7 @@ def bind_reviews(record, reviews, packages):
         if key in indexed:
             finding['applicability'] = indexed[key]
     record['applicability_snapshot'] = dict(date=reviews['checked'], tracker_sha256=reviews['tracker_sha256'],
-                                            packages=reviews['packages'])
+                                            packages=reviews['packages'], source_comparisons=comparisons)
 
 
 def assess_compiler(record):
@@ -789,6 +797,8 @@ def compiler_scan(binary, cache):
     record['output_sha256'] = lock['rest']
     record['linked_archives'] = files['linked.txt'].decode().splitlines()
     record['native_archives'] = native_inventory(files, packages)
+    record['pre_optimization'] = dict(dumps=len(files['core.modules'].splitlines()), readFloat_matches=0,
+                                      modules_sha256=lock['files']['core.modules'])
     record['numeric_link_map'] = files['numeric.map'].decode('ascii').splitlines()
     record['linked_debian_findings'] = native_advisories(record['native_archives'], record['findings'])
     assess_compiler(record)
@@ -815,7 +825,9 @@ def compiler_scan(binary, cache):
         'linux-libc-dev file list contains only UAPI headers and documentation paths. Check the actual host kernel separately.',
         'No zipOpenNewFileInZip symbol in the static or dynamic zlib libraries.',
         'No dpkg-source, systemd-homed, infocmp or Perl Archive::Tar in the build stage.',
-        'libacl1 was rebuilt from the 2.4.0 upstream source.']
+        'ACL and XZ match Debian upstream archives. Packaging patches target examples, tools or tests.',
+        'wcrtomb and wcsrtombs linked. C.UTF-8 required. No glibc exemption.',
+        'X509v3_addr_validate_path linked. Reviewed libpq callback propagates errors. Other callers unassessed.']
     # Observations are for independent review. Never mutate severities or exempt findings.
     ref = 'builder:' + lock['files']['builder.status']
     item = component('application', 'PostgREST compiler environment', 'GHC 9.12.4', ref,
@@ -962,7 +974,8 @@ def audit(cache, found, crates, bom, syft=None):
             builder['gaps'].append(reason(error))
         else:
             builder = {'gaps': [reason(error)], 'findings': []}
-    records.append({'target': 'postgrest-compiler@' + rebuild.COMPILER.split('@')[1], **builder})
+    compiler = {'target': 'postgrest-compiler@' + rebuild.COMPILER.split('@')[1], **builder}
+    records.append(compiler)
     external = {(p['name'], p['version']) for p in crates if 'source' in p}
     if external:
         try:
@@ -975,7 +988,12 @@ def audit(cache, found, crates, bom, syft=None):
     records.append({'target': 'Cargo.lock@sha256:' + sha(ROOT / 'rust/Cargo.lock'), **rust})
     if rust.get('gaps'):
         bom['metadata']['properties'] = [{'name': 'maz:cargo-gap', 'value': gap} for gap in rust['gaps']]
-    result['status'] = decide(records, approvals)
+    fixed = {}
+    try:
+        fixed = independent_review.fixed_packages(compiler, now().date())
+    except ERRORS as error:
+        result['gaps'].append('distribution review: ' + reason(error))
+    result['status'] = decide(records, approvals, compiler=compiler, fixed=fixed)
     if result['gaps']:
         result['status'] = 'blocked'
     return result
@@ -987,7 +1005,7 @@ def blocking_summary(report):
     for record in report['checks']:
         counts = {k: 0 for k in ('CRITICAL', 'HIGH', 'UNKNOWN')}
         for v in record['findings']:
-            if v['severity'] in counts and 'exception' not in v:
+            if v['severity'] in counts and 'exception' not in v and 'verified_fixed' not in v:
                 counts[v['severity']] += 1
         gaps = len(record.get('gaps', []))
         if gaps or any(counts.values()):

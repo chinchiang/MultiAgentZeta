@@ -1,5 +1,7 @@
 """TK-SUP-002. Reconcile the source SBOM against the Python and Cargo locks and check Trivy results."""
 from collections import Counter
+import datetime as dt
+import subprocess
 import hashlib
 import json
 import re
@@ -12,6 +14,7 @@ if __name__ == '__main__':
     sys.path.insert(0, str(REPO))
 
 from toolkit import acceptance, e1, transport
+from toolkit.tools import independent_review
 
 
 def inventory(out):
@@ -57,12 +60,15 @@ def check_secrets(out, source, baseline):
             raise ValueError(f'unreviewed Gitleaks finding: {path} line {start}')
 
 
-def static_results(out, runtime_id):
+def static_results(out, runtime_id, verified=None):
     """Require agreement between dpkg scan, linked SBOM and rebuilt image before using auxiliary results."""
     audit = transport.read_json(out / 'audit/audit.json')
     service, = [r for r in audit['checks'] if r.get('image_id') == runtime_id]
     builder, = [r for r in audit['checks'] if r['target'].startswith('postgrest-compiler@')]
-    return verify_linked(out, runtime_id, service, builder)
+    results = verify_linked(out, runtime_id, service, builder)
+    if verified is not None:
+        verified.update(independent_review.fixed_packages(builder, dt.datetime.now(dt.UTC).date()))
+    return results
 
 
 def verify_linked(out, runtime_id, service, builder):
@@ -124,10 +130,13 @@ def check(out, images):
                     or Path(report.get('ArtifactName', '')).name != f'{name}.cdx.json'):
                 raise ValueError('advisory report does not identify the expected SBOM')
             results = report.get('Results')
+            linked, fixed, reviewed = None, {}, []
             if name == 'rest':
                 if 'Results' in report and not isinstance(results, list):
                     raise ValueError('invalid raw image scan')
-                results = (results or []) + static_results(out, pin['runtime_id'])
+                extra = static_results(out, pin['runtime_id'], fixed)
+                linked = extra[0]
+                results = (results or []) + extra
             if not isinstance(results, list) or not results or any(not r.get('Type') for r in results):
                 raise ValueError('no advisory results')
             if name == 'source':
@@ -144,11 +153,17 @@ def check(out, images):
                     level = finding.get('Severity')
                     severity = level if level in ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW') else 'UNKNOWN'
                     counts[severity] += 1
+                    if severity == 'CRITICAL' and result is linked and fixed:
+                        key = finding['VulnerabilityID'], finding['PkgName'], finding['InstalledVersion']
+                        if key in fixed:
+                            reviewed.append(dict(package=key[1], id=key[0], version=key[2], **fixed[key]))
+                            continue
                     if severity in ('CRITICAL', 'HIGH', 'UNKNOWN'):
                         blockers.append({field: finding.get(field) for field in
                                          ('VulnerabilityID', 'PkgName', 'InstalledVersion', 'FixedVersion', 'Severity')})
             summary[name] = {'components': len(bom['components']), 'advisories': dict(counts)}
             if name == 'rest':
+                summary[name]['verified_fixed'] = reviewed
                 summary[name]['coverage'] = 'Syft image plus linked Debian origins, HSEC and source vendors'
                 summary[name]['raw_image_results'] = bool(report.get('Results'))
             if name != 'source':
@@ -159,7 +174,7 @@ def check(out, images):
             if blockers:
                 summary[name]['blockers'] = blockers
                 blocked.append(f'{name}: unresolved advisories {dict(counts)}')
-        except (KeyError, TypeError, AttributeError, OSError, ValueError) as error:
+        except (KeyError, TypeError, AttributeError, OSError, ValueError, subprocess.SubprocessError) as error:
             summary[name] = {'unassessed': str(error)}
             blocked.append(f'{name}: {error}')
     (out / 'advisory-summary.json').write_text(json.dumps(summary, indent=2, sort_keys=True) + '\n')

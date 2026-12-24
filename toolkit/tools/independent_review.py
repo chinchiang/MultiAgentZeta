@@ -1,0 +1,176 @@
+"""Controller-side review of fixed Debian builds and individual acceptance evidence.
+
+The checkout cannot supply trusted identities. Only the controller provisions
+the author and reviewer registry, signed decisions and public keys.
+"""
+import datetime as dt
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+if __name__ == '__main__':
+    sys.path.insert(0, str(ROOT))
+
+from toolkit import transport
+from toolkit.tools import rtm
+
+CONTROL = Path('/etc/multiagentzeta/reviews')
+LOCK = ROOT / 'toolkit/rebuild'
+CRITICAL = {
+    'linux-libc-dev': ('CVE-2026-143060', 'sid', 'linux', '7.3.11-1', '7.3.7-1'),
+    **{name: ('CVE-2023-45853', 'trixie', 'zlib', '1:1.3.dfsg+really1.3.1-1+deb13u1', '1:1.3.dfsg-2')
+       for name in ('zlib1g', 'zlib1g-dev')},
+}
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+
+
+def unique(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError('duplicate review field')
+    return dict(pairs)
+
+
+def verified(role, subject, today):
+    """Verify exact bytes with a role-specific SSH signature namespace."""
+    path = CONTROL / (role + '.json')
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    decision = transport.loads_bounded(raw, object_pairs_hook=unique)
+    registry = transport.loads_bounded((CONTROL / 'registry.json').read_bytes(), object_pairs_hook=unique)
+    reviewer = decision['reviewer']
+    authors = registry['authors'].get(subject)
+    if (not authors or not isinstance(authors, list) or any(type(i) is not int or i <= 0 for i in authors)
+            or type(reviewer) is not int or reviewer <= 0 or reviewer in authors
+            or decision['subject'] != subject or decision['role'] != role
+            or set(decision) != {'subject', 'role', 'reviewer', 'issued', 'expires', 'decisions'}):
+        raise ValueError('invalid independent review scope')
+    issued, expires = (dt.date.fromisoformat(decision[k]) for k in ('issued', 'expires'))
+    if not issued <= today < expires <= issued + dt.timedelta(days=30):
+        raise ValueError('invalid review term')
+    identity = registry['reviewers'][str(reviewer)]
+    key = identity['key']
+    if (not isinstance(identity['roles'], list) or role not in identity['roles']
+            or not re.fullmatch(r'ssh-ed25519 [A-Za-z0-9+/]{68}', key)
+            or sum(i['key'] == key for i in registry['reviewers'].values()) != 1):
+        raise ValueError('unauthorized review key')
+    with tempfile.TemporaryDirectory() as directory:
+        signers = Path(directory) / 'signers'
+        signers.write_text(f'{reviewer} {key}\n', encoding='ascii')
+        subprocess.run(['/usr/bin/ssh-keygen', '-Y', 'verify', '-f', str(signers), '-I', str(reviewer),
+                        '-n', 'MultiAgentZeta-' + role, '-s', str(path) + '.sig'],
+                       input=raw, check=True, capture_output=True, timeout=10)
+    return decision
+
+
+def compiler_subject():
+    return digest({name: hashlib.sha256((LOCK / name).read_bytes()).hexdigest()
+                   for name in ('applicability.json', 'builder.json', 'rest.sh', 'minimize.sh')})
+
+
+def fixed_packages(builder, today):
+    """Only these exact resolved source builds can be independently classified."""
+    subject = compiler_subject()
+    decision = verified('distribution', subject, today)
+    if decision is None:
+        return {}
+    lock = transport.read_json(LOCK / 'builder.json')
+    reviews = transport.read_json(LOCK / 'applicability.json')
+    if (builder['gaps'] or builder['evidence'] != lock['files'] or builder['output_sha256'] != lock['rest']
+            or reviews['compiler'] != lock['compiler'] or reviews['evidence'] != lock['files']
+            or set(decision['decisions']) != CRITICAL.keys()):
+        raise ValueError('stale compiler evidence')
+    approved = {}
+    for name, (issue, suite, source, version, fixed) in CRITICAL.items():
+        row, = [r for r in reviews['reviews'] if r['package'] == name and r['id'] == issue]
+        hit, = [f for f in builder['findings'] if f['package'] == name and f['id'] == issue]
+        verdict = decision['decisions'][name]
+        if ((row['distribution'], row['source'], row['version'], row['fixed'], row['tracker_status'])
+                != (suite, source, version, fixed, 'resolved') or hit['applicability'] != row
+                or hit['version'] != version or hit['severity'] != 'CRITICAL'
+                or verdict['id'] != issue or not isinstance(verdict['reason'], str) or not verdict['reason'].strip()
+                or verdict['result'] not in ('fixed', 'blocked')):
+            raise ValueError('invalid distribution decision')
+        if verdict['result'] == 'fixed':
+            approved[(issue, name, version)] = dict(subject=subject, reviewer=decision['reviewer'],
+                                                   expires=decision['expires'], decision=digest(decision))
+    return approved
+
+
+def requirements(evidence, revision, today):
+    """TK-VAL-004. Bind each decision to a criterion and a specific successful CI method."""
+    if (not re.fullmatch('[0-9a-f]{40}', revision) or set(evidence['runs']) != {'ci'}
+            or not re.fullmatch('[0-9a-f]{7,40}', evidence['runs']['ci']['head'])
+            or not revision.startswith(evidence['runs']['ci']['head'])
+            or not re.fullmatch('[0-9a-f]{64}', evidence['runs']['ci']['sha256'])
+            or evidence['scope'] != 'local_replay_e1'):
+        raise ValueError('wrong acceptance run')
+    spec = (ROOT / 'docs/toolkit/spec.md').read_text(encoding='utf-8')
+    blocks = {block.split()[0]: block.split('\n### ', 1)[0].strip()
+              for block in spec.split('\n#### ')[1:] if block.startswith('TK-')}
+    catalog = {row['id']: row for row in rtm.collect()}
+    if len(catalog) != 141 or catalog.keys() != evidence['requirements'].keys():
+        raise ValueError('incomplete requirement set')
+    subject = digest([revision, evidence, spec, catalog])
+    review = verified('acceptance', subject, today)
+    decisions = review['decisions'] if review else {}
+    if not isinstance(decisions, dict) or decisions.keys() - catalog.keys():
+        raise ValueError('unknown acceptance requirement')
+    rows = {}
+    for key, req in catalog.items():
+        case = evidence['requirements'][key]
+        methods = sorted(name for name, test in case['tests'].items()
+                         if test['reference'] == 'method' and test['results'] == {'ci': 'ok'}
+                         and '.test_live_' not in name)
+        if ('**驗收**' not in blocks[key] or case['group'] != req['group'] or case['scope'] != req['v01'] or not methods
+                or req['status'] != 'traced_both' or case['case_result'] != 'passed'
+                or any(test['results'] != {'ci': 'ok'} for test in case['tests'].values())):
+            raise ValueError(f'incomplete regression evidence for {key}')
+        row = dict(title=req['title'], scope=req['v01'], group=req['group'], methods=methods,
+                   criterion=blocks[key], implementation=req['impl'], acceptance='not_evaluated')
+        if key in decisions:
+            item = decisions[key]
+            if (item['method'] not in methods or item['result'] not in ('passed', 'failed', 'not_evaluated')
+                    or not isinstance(item['reason'], str) or not item['reason'].strip()):
+                raise ValueError(f'invalid decision for {key}')
+            row.update(acceptance=item['result'], method=item['method'], reason=item['reason'])
+        rows[key] = row
+    return dict(subject=subject, revision=revision, requirements=rows, scope='local_replay_e1',
+                reviewer=review['reviewer'] if review else None,
+                withheld=['E2', 'ground_truth_review', 'live_model_acceptance'])
+
+
+def approve_baseline(ledger, entry, *, revision, author, major, exceptions, today):
+    """TK-GAT-005. The controller supplies the authenticated proposer and severity."""
+    if not re.fullmatch('[0-9a-f]{40}', revision):
+        raise ValueError('invalid baseline revision')
+    subject = digest([revision, entry, author, major])
+    review = verified('baseline', subject, today)
+    if (not review or review['decisions'] != {entry['fingerprint']: 'approve'}
+            or dt.date.fromisoformat(entry['expires']) > dt.date.fromisoformat(review['expires'])):
+        raise ValueError('missing baseline approval')
+    ledger.approve(entry, author=author, reviewer=review['reviewer'], today=today, major=major,
+                   exceptions=exceptions)
+
+
+if __name__ == '__main__':
+    try:
+        if len(sys.argv) != 3:
+            sys.exit('usage: independent_review.py requirements.json FULL_COMMIT')
+        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, timeout=10).decode().strip()
+        if sys.argv[2] != head:
+            sys.exit('check out the exact CI revision first')
+        report = requirements(transport.read_json(sys.argv[1]), head, dt.datetime.now(dt.UTC).date())
+        report['distribution_subject'] = compiler_subject()
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    except (ValueError, OSError, TypeError, AttributeError, KeyError, RecursionError, subprocess.SubprocessError) as error:
+        sys.exit(f'cannot prepare independent review: {error}')

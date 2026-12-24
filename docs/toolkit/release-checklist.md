@@ -60,3 +60,10 @@ done
 ### v1.4.214 方法層級證據
 
 完整 E1 的逐條索引要求每條必做需求都有實際成功的測試方法，僅有類別層級引用或略過均不足。獨立覆核仍須核對各條文的完整條件。AG-21 在六種比較情境之外，重放已驗證身分的核准事件、範圍與有效期限檢查、重大問題風險例外、同一提交修復與回歸後移除、重現阻擋。此處以合成帳號測試控制區判定，未接收正式專案核准，基準線也不影響發布前絕對閘門。E2 遠端實測繼續保留缺口。
+
+## 逐條獨立覆核與基準線
+
+完整 E1 的 requirements 產物包含 requirements.json 與 independent-review.json。先核對可信 CI 的執行、完整提交、日誌摘要與來源清單。在相同且乾淨的簽出目錄以 `.venv/bin/python -I toolkit/tools/independent_review.py requirements.json "$(git rev-parse HEAD)"` 重建待審清單。每一列包含條文、驗收條件、實作與成功的測試方法。命令成功只代表產生清單。簽署與身分管理見[供應鏈政策](supply-chain-policy.md)。
+
+- acceptance 使用清單的 subject，包含提交、完整 E1 索引、規格和追蹤資料。decisions 以條文編號為鍵，逐條填入 method（列出的完整方法名稱）、reason（核對依據與不足）、result（passed、failed 或 not_evaluated）。證據不足時保留未評估。控制區驗簽後再產生清單。結果只涵蓋本機、回放與 E1，不解除 E2、基準答案或真實模型缺口。
+- baseline 由控制區呼叫 independent_review.approve_baseline。subject 為 independent_review.digest([revision, entry, author, major])，依序為完整提交、基準線項目、提出者數字 ID、是否重大。decisions 只含該指紋對應的 approve。核准期限不得短於項目期限，重大問題另查同範圍且仍有效的風險例外。保留原始簽章及事件，依同提交修復與回歸證據移除。尚未有正式核准紀錄。

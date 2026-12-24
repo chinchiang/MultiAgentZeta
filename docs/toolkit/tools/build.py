@@ -94,7 +94,8 @@ VERSIONED_PATHS = ('docs/toolkit/', 'GLOSSARY.md', 'docs/adr/', 'CODING_STANDARD
                    'toolkit/tools/fetch-supabase-cli.sh', 'toolkit/tools/pull_build_images.py',
                    'toolkit/tools/install.sh', 'toolkit/tools/rtm.py', 'toolkit/tools/supply-chain.sh',
                    'toolkit/tools/supply_chain.py', 'toolkit/tools/synthetic-fixtures.sha256',
-                   'toolkit/tools/env_tests.py', 'toolkit/tools/group_evidence.py', 'toolkit/tests/group-cases.txt',
+                   'toolkit/tools/env_tests.py', 'toolkit/tools/group_evidence.py',
+                   'toolkit/tools/independent_review.py', 'toolkit/tests/group-cases.txt',
                    'toolkit/tests/acceptance_set.py',
                    'toolkit/tools/candidate.py', 'toolkit/tools/rebuild_services.py', 'toolkit/tests/release_groups.py', 'toolkit/tools/supply_chain_evidence.py')
 

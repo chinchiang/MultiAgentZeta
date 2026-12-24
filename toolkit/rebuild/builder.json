@@ -11,7 +11,8 @@
     "numeric.symbols": "8f85acfdcc8738f0a33178e6403857698ad8e6cb516f35d0dd4ca187d9835ef9",
     "linked.txt": "6a673c29f096eafc8c148074e1b341d39abfd4f72bc9f2b7d63e4a222802b3f7",
     "native.sha256": "47c36e6b4961523a43917f8031ee4d98afc4d55365260f580a3fa4919ae4fdb4",
-    "numeric.map": "c296fcd467875ba1a9fcf2bea5347ca05f3d5632bec080eba3fd02d08ab11486"
+    "numeric.map": "c296fcd467875ba1a9fcf2bea5347ca05f3d5632bec080eba3fd02d08ab11486",
+    "core.modules": "e822738a6943c5b6a5e84fddb1932fc6f1bc6b43ec964857f034e45b8a4c2344"
   },
   "packages": {
     "builder.status": [

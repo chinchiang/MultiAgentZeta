@@ -221,7 +221,7 @@ def sources(cache, path):
 
 
 EVIDENCE = ('initial.status', 'builder.status', 'os-release', 'debian_version', 'headers.list', 'zlib.symbols',
-            'numeric.symbols', 'numeric.map', 'linked.txt', 'native.sha256')
+            'numeric.symbols', 'numeric.map', 'core.modules', 'linked.txt', 'native.sha256')
 
 
 def validate_numeric_map(data):
