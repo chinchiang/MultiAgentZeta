@@ -145,7 +145,7 @@ def baseline_status(revision, today):
     except transport.MISSING:
         return {'decision': 'blocked', 'reasons': ['baseline_not_supplied']}
     if (not re.fullmatch('[a-f0-9]{40}', revision) or data['revision'] != revision
-            or not isinstance(data['proposals'], list) or not data['proposals']):
+            or not isinstance(data['proposals'], list)):
         raise ValueError('missing or stale baseline observations')
     ledger = BaselineLedger(data['scope'], data['approvers'], data['max_days'])
     receipts = []
@@ -176,7 +176,9 @@ def baseline_status(revision, today):
         if not isinstance(data[name], dict) or any(not re.fullmatch('[a-f0-9]{40}', value)
                                                    for value in data[name].values()):
             raise ValueError('invalid baseline revision map')
-    ledger.reconcile(data['fixed'], data['passed'], revision)
+    # TK-GAT-005. The protected maps retain earlier repair/retest evidence.
+    for commit in sorted(set(data['fixed'].values()) & set(data['passed'].values())):
+        ledger.reconcile(data['fixed'], data['passed'], commit)
     result = ledger.evaluate(today, *(identifiers(name) for name in
                                       ('confirmed', 'required_gaps', 'previous', 'current', 'explained')))
     return dict(result, receipts=receipts, revision=revision)

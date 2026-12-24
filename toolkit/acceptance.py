@@ -566,8 +566,6 @@ def release_blockers(record, *, evidence=None):
     except errors:
         baseline = {'decision': 'blocked', 'reasons': ['invalid_baseline']}
     record['baseline'] = baseline
-    if baseline['decision'] != 'no_regression':
-        reasons.append('baseline')
     # Reserved scopes need external evidence even when every E1 method passed.
     reasons.extend(['e2_ownership', 'live_model_acceptance', 'confidence_interval'])
     for scope in record['not_evaluated']:

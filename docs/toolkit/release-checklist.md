@@ -63,7 +63,7 @@ done
 
 ## 逐條獨立覆核與基準線
 
-完整 E1 的 requirements 產物包含 requirements.json 與 independent-review.json。先核對可信 CI 的執行、完整提交、日誌摘要與來源清單。在相同且乾淨的簽出目錄以 `.venv/bin/python -I toolkit/tools/independent_review.py requirements.json "$(git rev-parse HEAD)"` 重建待審清單。每一列包含條文、驗收條件、實作與成功的測試方法。命令成功只代表產生清單。簽署與身分管理見[供應鏈政策](supply-chain-policy.md)。
+完整 E1 的 requirements 產物包含 requirements.json 與 independent-review.json。先核對可信 CI 的執行、完整提交、日誌摘要與來源清單。在相同且乾淨的簽出目錄以 `.venv/bin/python -I toolkit/tools/independent_review.py requirements.json "$(git rev-parse HEAD)"` 重建待審清單。每一列包含條文、驗收條件、實作與成功的測試方法。舊判定到期或撤銷後，於腳本名稱後加 `--draft-only` 產生未判定的新清單。正式驗收一律驗簽。命令成功只代表產生清單。簽署與身分管理見[供應鏈政策](supply-chain-policy.md)。
 
 - acceptance 使用清單的 subject，包含提交、完整 E1 索引、規格和追蹤資料。decisions 以條文編號為鍵，逐條填入 method（列出的完整方法名稱）、reason（核對依據）、limitations（證據限制）、result（passed、failed 或 not_evaluated）。證據不足時保留未評估。控制區驗簽後再產生清單。結果只涵蓋本機、回放與 E1，不解除 E2、基準答案或真實模型缺口。
 - baseline 由控制區呼叫 independent_review.approve_baseline。subject 為 independent_review.digest([revision, entry, author, major])，依序為完整提交、基準線項目、提出者數字 ID、是否重大。decisions 只含該指紋對應的 approve。核准期限不得短於項目期限，重大問題另查同範圍且仍有效的風險例外。保留原始簽章及事件，依同提交修復與回歸證據移除。尚未有正式核准紀錄。
@@ -73,4 +73,4 @@ done
 1. 先在隔離環境審查工具與工作流程。使用乾淨且經審查的 PR 簽出目錄、唯讀 GitHub 權限與唯讀控制檔。禁止在帶有控制權限的環境自動執行未審查 PR。CI 只提供證據和兩份空白草稿。
 2. 執行 `.venv/bin/python -I toolkit/tools/release_readiness.py --pr 208 --out scratch/ready-208`，替換 PR 編號並選新目錄。工具核對主分支、提交、合併提交、最新執行與嘗試、必要工作、產物摘要、來源檔及稽核來源證明。每次下載限時 90 秒，依政策每份封存檔上限 32 MiB、解壓後 64 MiB、128 個檔案。僅允許稽核與正式驗收失敗時繼續蒐集診斷資料。
 3. 檢視 release-readiness.json、release-readiness.md、release-blockers.json、advisory-dispositions.json。退出碼 2 表示證據被拒，1 表示阻擋，0 表示通過本次檢查。每次發布前重跑。失敗的 CI、缺少 PR 核准與保留範圍仍各自阻擋。離線正式驗收可另傳 `--requirements` 指向同一提交的 requirements.json，仍需另行驗證 CI 來源。
-4. 控制區的 baseline-observations.json 記錄 revision、scope、approvers、max_days、risk_approvers、proposals（逐筆 entry、author、major、revision），以及 confirmed、required_gaps、previous、current、explained 清單。fixed 與 passed 各以指紋對應完整提交。兩者都符合本次 revision 才移除，重現即阻擋。保留歷次觀察與事件供後續比較。每筆簽章置於 baselines/摘要/，重大例外另由控制區在 exceptions/摘要.json 提供 subject、approved、approver、expires。無正式授權不得代填。
+4. 控制區的 baseline-observations.json 記錄 revision、scope、approvers、max_days、risk_approvers、proposals（逐筆 entry、author、major、revision），以及 confirmed、required_gaps、previous、current、explained 清單。fixed 與 passed 各以指紋對應完整提交。兩者對同一指紋記錄相同修復提交才移除，跨版本保留已核實的修復與回歸對照，重現即阻擋。保留歷次觀察與事件供後續比較。無已知缺口可提供空的 proposals。基準線判定只影響合併前檢查，控制區彙整時單獨列為阻擋。每筆簽章置於 baselines/摘要/，重大例外另由控制區在 exceptions/摘要.json 提供 subject、approved、approver、expires。無正式授權不得代填。

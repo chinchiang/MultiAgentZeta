@@ -89,3 +89,29 @@ class Readiness(unittest.TestCase):
             jobs[0]['conclusion'] = 'skipped'
             with self.assertRaises(ValueError):
                 ci.verified_runs({})
+
+    def test_failed_audit_is_diagnostic_and_failed_e1_is_refused(self):
+        run = dict(id=1, attempt=2, result='failure')
+        fixture = Path(__file__).parent / 'fixtures/ci/run-view-50508468523-jobs.json'
+        jobs = [dict(name='audit', conclusion='failure')]
+        with patch.object(ci.candidate, 'JOBS', {'supply-chain': {'audit'}}), \
+                patch.object(ci, 'latest', return_value=run), \
+                patch.object(ci.candidate, 'api', return_value=dict(total_count=1, jobs=jobs)):
+            self.assertEqual(ci.verified_runs({})['supply-chain']['jobs']['audit'], 'failure')
+            ci.candidate.JOBS = {'env-tests': {'env-tests'}}
+            jobs[0] = ci.read(fixture)['jobs'][0]
+            with self.assertRaises(ValueError):
+                ci.verified_runs({})
+
+    def test_pr_snapshot_requires_same_repo_and_exact_refs(self):
+        pr = dict(headRefOid='a'*40, baseRefOid='b'*40, state='OPEN', baseRefName='main',
+                  isCrossRepository=False, reviewDecision='APPROVED', mergeStateStatus='CLEAN', isDraft=False)
+        pull = dict(head=dict(sha='a'*40), base=dict(sha='b'*40), merge_commit_sha='c'*40)
+        with patch.object(ci.candidate, 'gh', return_value=pr), patch.object(ci.candidate, 'api', return_value=pull):
+            self.assertTrue(ci.snapshot(208)['reviewed'])
+            for key, value in [('isCrossRepository', True), ('headRefOid', 'd'*40), ('baseRefName', 'other')]:
+                before = pr[key]
+                pr[key] = value
+                with self.assertRaises(ValueError):
+                    ci.snapshot(208)
+                pr[key] = before

@@ -62,11 +62,13 @@ def evaluate_supply(directory, now):
     if sc.decide(audit['checks'], {}, compiler=builder, fixed=fixed) != 'passed':
         problems.append('direct_advisories')
     rows = [disposition(c['target'], f) for c in audit['checks'] for f in c['findings']]
+    summary_path = directory / 'advisory-summary.json'
+    summary_path.unlink()
     try:
         sbom.check(directory, True)
     except sc.ERRORS:
         problems.append('sbom_advisories')
-    summary = ci.read(directory / 'advisory-summary.json')
+    summary = ci.read(summary_path)
     expected = {name for section in ('services', 'build_images') for name in e1.load_matrix()[section]}
     if summary.keys() != expected | {'source'}:
         problems.append('sbom_coverage')
@@ -84,14 +86,15 @@ def evaluate(directory, snapshot):
     revision = snapshot['revision']
     record, evidence, audit = ci.bind(directory, revision)
     packet = ci.read(directory / 'requirements/independent-review.json')
-    ci.require(packet['revision'] == revision and packet['distribution_subject'] == review.compiler_subject(),
-               'wrong review packet')
-    expected = review.acceptance_subject(revision, evidence)
-    ci.require(expected == packet['subject'], 'wrong acceptance packet')
-    reasons = acceptance.release_blockers(record, evidence=evidence)
-    if 'subject' in record['independent_review']:
-        ci.require(record['independent_review']['subject'] == packet['subject'], 'wrong acceptance subject')
     now = dt.datetime.now(dt.UTC)
+    expected = review.requirements(evidence, revision, now.date(), draft_only=True)
+    expected.update(distribution_subject=review.compiler_subject(), drafts=dict(review.drafts(expected)))
+    ci.require(packet == expected, 'wrong acceptance packet')
+    for role, draft in expected['drafts'].items():
+        ci.require(ci.read(directory / 'requirements' / (role + '.draft.json')) == draft, 'wrong draft')
+    reasons = acceptance.release_blockers(record, evidence=evidence)
+    if record['baseline']['decision'] != 'no_regression':
+        reasons.append('baseline')
     supply = evaluate_supply(audit, now)
     reasons.extend(supply['blockers'])
     if not snapshot['reviewed']:
@@ -109,7 +112,7 @@ def evaluate(directory, snapshot):
                 independent_review=record['independent_review'], baseline=record['baseline'],
                 blockers=sorted(set(reasons)), remaining=supply['remaining'],
                 scope='local_replay_e1', deferred=['e2_ownership', 'ground_truth_review', 'live_model_acceptance'],
-                groups={g['group']: g['result'] for g in record['groups']}), supply
+                groups=record['groups'], acceptance_set=record['set']), supply
 
 
 def write_reports(out, report, supply):

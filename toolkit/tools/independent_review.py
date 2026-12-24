@@ -158,12 +158,7 @@ def fixed_packages(builder, today):
     return approved
 
 
-def acceptance_subject(revision, evidence):
-    spec = (ROOT / 'docs/toolkit/spec.md').read_text(encoding='utf-8')
-    return digest([revision, evidence, spec, {row['id']: row for row in rtm.collect()}])
-
-
-def requirements(evidence, revision, today):
+def requirements(evidence, revision, today, *, draft_only=False):
     """TK-VAL-004. Bind each decision to a criterion and a specific successful CI method."""
     if (not re.fullmatch('[0-9a-f]{40}', revision) or set(evidence['runs']) != {'ci'}
             or evidence['runs']['ci']['head'] != revision
@@ -187,8 +182,8 @@ def requirements(evidence, revision, today):
     results = {name: {'ci': 'ok'} for name in env_tests.full_test_ids()}
     if group_evidence.requirement_index(results) != evidence['requirements']:
         raise ValueError('test references do not match this checkout')
-    subject = acceptance_subject(revision, evidence)
-    review = verified('acceptance', subject, today)
+    subject = digest([revision, evidence, spec, catalog])
+    review = None if draft_only else verified('acceptance', subject, today)
     decisions = review['decisions'] if review else {}
     if not isinstance(decisions, dict) or decisions.keys() - catalog.keys():
         raise ValueError('unknown acceptance requirement')
@@ -263,15 +258,19 @@ def approve_baseline(ledger, entry, *, revision, author, major, exceptions, toda
 
 if __name__ == '__main__':
     try:
+        draft_only = sys.argv[1:2] == ['--draft-only']
+        if draft_only:
+            sys.argv.pop(1)
         if len(sys.argv) != 3:
-            sys.exit('usage: independent_review.py requirements.json FULL_COMMIT')
+            sys.exit('usage: independent_review.py [--draft-only] requirements.json FULL_COMMIT')
         head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, timeout=10).decode().strip()
         if sys.argv[2] != head:
             sys.exit('check out the exact CI revision first')
         if subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT, timeout=10):
             sys.exit('clean checkout required')
         raw = Path(sys.argv[1]).read_bytes()
-        report = requirements(transport.loads_bounded(raw, object_pairs_hook=unique), head, dt.datetime.now(dt.UTC).date())
+        report = requirements(transport.loads_bounded(raw, object_pairs_hook=unique), head, dt.datetime.now(dt.UTC).date(),
+                              draft_only=draft_only)
         report['distribution_subject'] = compiler_subject()
         report['drafts'] = dict(drafts(report))
         print(json.dumps(report, ensure_ascii=False, indent=2))

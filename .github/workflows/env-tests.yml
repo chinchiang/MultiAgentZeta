@@ -173,7 +173,7 @@ jobs:
         if: matrix.check == 'env-tests'
         run: |
           .venv/bin/python -I toolkit/tools/group_evidence.py --full "$RUNNER_TEMP/env-tests.log" > "$RUNNER_TEMP/requirements.json"
-          .venv/bin/python -I toolkit/tools/independent_review.py "$RUNNER_TEMP/requirements.json" "$(git rev-parse HEAD)" > "$RUNNER_TEMP/independent-review.json"
+          .venv/bin/python -I toolkit/tools/independent_review.py --draft-only "$RUNNER_TEMP/requirements.json" "$(git rev-parse HEAD)" > "$RUNNER_TEMP/independent-review.json"
 
           jq -e '.revision == .runs.ci.head' "$RUNNER_TEMP/requirements.json" >/dev/null
           jq -e '(.drafts.acceptance.decisions | length) == 141 and (.drafts.distribution.decisions | length) == 3' "$RUNNER_TEMP/independent-review.json" >/dev/null

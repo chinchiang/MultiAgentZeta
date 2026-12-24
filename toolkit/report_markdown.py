@@ -69,6 +69,8 @@ from toolkit.report import (
     PACKAGE_ITEM_LABELS,
     INCOMPLETE_NOTE,
     ACCEPTANCE_MODE_LABELS,
+    INDEPENDENT_REVIEW_LABELS,
+    BASELINE_LABELS,
     ACCEPTANCE_OVERALL_LABELS,
     ACCEPTANCE_RESULT_LABELS,
     GROUP_CASE_LABELS,
@@ -929,13 +931,12 @@ def render_acceptance_markdown(record):
         decision.append(f'- **{mode}驗收**：{ACCEPTANCE_RESULT_LABELS[record["decision"]]}')
         if 'independent_review' in record:
             review = record['independent_review']
-            labels = {'passed': '已通過', 'blocked': '未通過', 'invalid': '驗證失敗', 'missing': '未提供'}
-            decision.append(f'- **逐條獨立覆核** {labels[review["result"]]}')
+            decision.append(f'- **逐條獨立覆核** {INDEPENDENT_REVIEW_LABELS[review["result"]]}')
             if review.get('receipt'):
                 receipt = review['receipt']
                 decision.append(f'- 覆核者 {receipt["reviewer"]}，到期日 {_code(receipt["expires"])}，'
                                 f'決定摘要 {_code(receipt["decision"])}')
-            state = '未退步' if record['baseline']['decision'] == 'no_regression' else '受阻'
+            state = BASELINE_LABELS[record['baseline']['decision']]
             decision.append(f'- **已知缺口基準線** {state}')
         if record['blockers']:
             decision.append(f'- **發布受阻項目**：{_codes(record["blockers"])}')

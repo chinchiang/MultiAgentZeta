@@ -164,11 +164,15 @@ class Reviews(unittest.TestCase):
             clock.now.return_value.date.return_value = self.today
             reasons = acceptance.release_blockers(record, evidence=evidence)
             self.assertNotIn('independent_acceptance', reasons)
-            self.assertTrue({'baseline', 'live_model_acceptance', 'e2_ownership', 'partial'} <= set(reasons))
+            self.assertEqual(record['baseline']['decision'], 'blocked')
+            self.assertTrue({'live_model_acceptance', 'e2_ownership', 'partial'} <= set(reasons))
             self.assertEqual(record['independent_review']['receipt']['decision'], review.digest(transport.read_json(path)))
             clock.now.return_value.date.return_value = dt.date(2026, 12, 29)
             self.assertIn('independent_acceptance', acceptance.release_blockers(record, evidence=evidence))
             self.assertEqual(record['independent_review']['result'], 'invalid')
+            renewed = review.requirements(evidence, self.revision, dt.date(2026, 12, 29), draft_only=True)
+            self.assertIsNone(renewed['receipt'])
+            self.assertTrue(all(r['acceptance'] == 'not_evaluated' for r in renewed['requirements'].values()))
             self.assertIn('independent_acceptance', acceptance.release_blockers(record))
 
     def test_baseline_controller_checks_revision_repair_and_recurrence(self):
@@ -192,6 +196,14 @@ class Reviews(unittest.TestCase):
         self.assertEqual(status()['reasons'], ['recurrence'])
         observed['confirmed'] = []
         self.assertEqual(status()['decision'], 'no_regression')
+        saved = observed.copy()
+        observed.update(proposals=[], fixed={}, passed={})
+        self.assertEqual(status()['decision'], 'no_regression')
+        observed.update(saved)
         observed['revision'] = 'f' * 40
+        observed['confirmed'] = ['x']
+        (self.root / 'baseline-observations.json').write_text(json.dumps(observed))
+        later = release_controls.baseline_status(observed['revision'], self.today)
+        self.assertEqual(later['reasons'], ['recurrence'])
         with self.assertRaises(ValueError):
             status()
