@@ -17,7 +17,7 @@ if __name__ == '__main__':
     sys.path.insert(0, str(ROOT))
 
 from toolkit import transport
-from toolkit.tools import group_evidence, rtm
+from toolkit.tools import env_tests, group_evidence, rtm
 
 CONTROL = Path('/etc/multiagentzeta/reviews')
 LOCK = ROOT / 'toolkit/rebuild'
@@ -115,8 +115,7 @@ def fixed_packages(builder, today):
 def requirements(evidence, revision, today):
     """TK-VAL-004. Bind each decision to a criterion and a specific successful CI method."""
     if (not re.fullmatch('[0-9a-f]{40}', revision) or set(evidence['runs']) != {'ci'}
-            or not re.fullmatch('[0-9a-f]{7,40}', evidence['runs']['ci']['head'])
-            or not revision.startswith(evidence['runs']['ci']['head'])
+            or evidence['runs']['ci']['head'] != revision
             or not re.fullmatch('[0-9a-f]{64}', evidence['runs']['ci']['sha256'])
             or evidence['revision'] != revision or evidence['scope'] != 'local_replay_e1'):
         raise ValueError('wrong acceptance run')
@@ -134,8 +133,7 @@ def requirements(evidence, revision, today):
     if (evidence['catalog_sha256'] != hashlib.sha256(group_evidence.CATALOG.read_bytes()).hexdigest()
             or evidence['groups'] != expected or not group_evidence.complete(evidence)):
         raise ValueError('group evidence does not match the successful CI catalog')
-    results = {name: test['results'] for case in evidence['requirements'].values()
-               for name, test in case['tests'].items()}
+    results = {name: {'ci': 'ok'} for name in env_tests.full_test_ids()}
     if group_evidence.requirement_index(results) != evidence['requirements']:
         raise ValueError('test references do not match this checkout')
     subject = digest([revision, evidence, spec, catalog])

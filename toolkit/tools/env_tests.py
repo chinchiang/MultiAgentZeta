@@ -147,14 +147,32 @@ def _filters(args):
     return pattern, names
 
 
-def count_tests(args):
-    """How many tests `unittest discover` (DISCOVER) runs with these -p and -k arguments."""
+def _suite(args):
+    """Apply exactly the discovery filters of the runner."""
     pattern, names = _filters(args)
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))
     loader = unittest.TestLoader()
     loader.testNamePatterns = names or None
-    return loader.discover(str(REPO / START_DIR), pattern=pattern, top_level_dir=str(REPO)).countTestCases()
+    return loader.discover(str(REPO / START_DIR), pattern=pattern, top_level_dir=str(REPO))
+
+
+def count_tests(args):
+    return _suite(args).countTestCases()
+
+
+def full_test_ids():
+    def walk(suite):
+        for test in suite:
+            if isinstance(test, unittest.TestSuite):
+                yield from walk(test)
+            else:
+                yield test.id()
+
+    names = list(walk(_suite([])))
+    if not names or len(names) != len(set(names)):
+        raise ValueError('empty or duplicate test catalog')
+    return set(names)
 
 
 def read_lock(path):
@@ -262,7 +280,7 @@ def remove_orphans():
 
 def _head():
     try:
-        sha = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=REPO, capture_output=True, text=True,
+        sha = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=REPO, capture_output=True, text=True,
                              check=True).stdout.strip()
         dirty = subprocess.run(['git', 'status', '--porcelain'], cwd=REPO, capture_output=True, text=True,
                                check=True).stdout.strip()

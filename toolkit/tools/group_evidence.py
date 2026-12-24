@@ -9,7 +9,6 @@ import json
 import tokenize
 from pathlib import Path
 import sys
-import subprocess
 
 REPO = Path(__file__).resolve().parents[2]
 if __name__ == '__main__':
@@ -102,6 +101,8 @@ def collect(paths, *, full=False):
             results.setdefault(test, {})[run.name] = result
     if len(heads) != 1 or 'unknown' in heads:
         raise ValueError('one known checkout revision required')
+    if full and results.keys() != env_tests.full_test_ids():
+        raise ValueError('CI log differs from discovered test catalog')
     for group in groups.values():
         for case in group['cases']:
             case['results'] = results.get(case['test'], {})
@@ -120,8 +121,7 @@ def for_release(paths, *, full=False):
     evidence = collect(paths, full=full)
     head = env_tests._head()
     if full:
-        evidence['revision'] = subprocess.check_output(
-            ['git', 'rev-parse', 'HEAD'], cwd=REPO, timeout=10).decode('ascii').strip()
+        evidence['revision'] = evidence['runs']['ci']['head']
     if any(run['head'] != head for run in evidence['runs'].values()):
         raise ValueError('environment evidence is from another revision')
     return evidence

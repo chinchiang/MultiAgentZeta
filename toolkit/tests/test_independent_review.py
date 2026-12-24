@@ -93,14 +93,7 @@ class Reviews(unittest.TestCase):
         self.assertEqual(ledger.evaluate(self.today, {'a'}, set(), set(), set(), set())['baseline_count'], 1)
 
     def test_one_signed_requirement_cannot_pass_the_rest(self):
-        class SuccessfulMethods(dict):
-            def __contains__(self, key):
-                return True
-
-            def __getitem__(self, key):
-                return {'ci': 'ok'}
-
-        rows = review.group_evidence.requirement_index(SuccessfulMethods())
+        rows = review.group_evidence.requirement_index({name: {'ci': 'ok'} for name in review.env_tests.full_test_ids()})
         groups = review.group_evidence.definitions()
         for group in groups.values():
             group['case_result'] = 'passed' if group['cases'] else 'not_evaluated'
@@ -108,7 +101,7 @@ class Reviews(unittest.TestCase):
                 case['results'] = {'ci': 'ok'}
         evidence = dict(groups=groups, catalog_sha256=hashlib.sha256(review.group_evidence.CATALOG.read_bytes()).hexdigest(),
                         scope='local_replay_e1', revision=self.revision,
-                        runs=dict(ci=dict(head='aaaaaaa', sha256='f' * 64)), requirements=rows)
+                        runs=dict(ci=dict(head=self.revision, sha256='f' * 64)), requirements=rows)
         report = review.requirements(evidence, self.revision, self.today)
         key = next(iter(rows))
         method = report['requirements'][key]['methods'][0]
@@ -119,6 +112,10 @@ class Reviews(unittest.TestCase):
         for invalid in [dict(revision='a' * 39 + 'b'), dict(groups={}), dict(catalog_sha256='0' * 64)]:
             with self.assertRaises(ValueError):
                 review.requirements(dict(evidence, **invalid), self.revision, self.today)
+        missing = rows[key]['tests'].pop(method)
+        with self.assertRaisesRegex(ValueError, 'test references'):
+            review.requirements(evidence, self.revision, self.today)
+        rows[key]['tests'][method] = missing
         rows[key]['tests']['invented'] = dict(reference='method', results={'ci': 'ok'})
         with self.assertRaisesRegex(ValueError, 'test references'):
             review.requirements(evidence, self.revision, self.today)
