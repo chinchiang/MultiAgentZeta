@@ -110,10 +110,14 @@ class BaselineLedger:
         import re
         if not re.fullmatch('[0-9a-f]{40}', revision):
             raise ValueError('missing regression revision')
-        for key in sorted(self._active.keys() & fixed.keys() & passed.keys()):
+        for key in sorted((fixed.keys() & passed.keys()) - self._retired.keys()):
             if fixed[key] == passed[key] == revision:
-                self._retired[key] = self._active.pop(key)
-                self._events.append(dict(action='remove', fingerprint=key, revision=revision))
+                # TK-GAT-005. Archived approvals no longer authorize anything,
+                # but their verified repair history still identifies a recurrence.
+                prior = self._active.pop(key, None)
+                self._retired[key] = revision
+                self._events.append(dict(action='remove' if prior else 'prior_repair',
+                                         fingerprint=key, revision=revision))
 
     def evaluate(self, today, confirmed, required_gaps, previous, current, explained):
         approved = {key: item['expires_on'] for key, item in self._active.items()}

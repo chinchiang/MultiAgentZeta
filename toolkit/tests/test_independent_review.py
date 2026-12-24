@@ -205,5 +205,10 @@ class Reviews(unittest.TestCase):
         (self.root / 'baseline-observations.json').write_text(json.dumps(observed))
         later = release_controls.baseline_status(observed['revision'], self.today)
         self.assertEqual(later['reasons'], ['recurrence'])
+        observed['proposals'] = []
+        (self.root / 'baseline-observations.json').write_text(json.dumps(observed))
+        archived = release_controls.baseline_status(observed['revision'], self.today)
+        self.assertEqual(archived['reasons'], ['recurrence'])
+        self.assertEqual(archived['events'][0]['action'], 'prior_repair')
         with self.assertRaises(ValueError):
             status()
