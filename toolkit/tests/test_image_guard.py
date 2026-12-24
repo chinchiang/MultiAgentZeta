@@ -135,6 +135,17 @@ class ImageGuard(unittest.TestCase):
             with patch.object(e1, '_run', return_value=CompletedProcess([], 0, output)):
                 self.assertEqual(e1._verified_start(env, 'container-id'), expected)
 
+    def test_rest_start_checks_runtime_before_allowing_the_cli_to_run_it(self):
+        env = e1.Environment(None, 'owned', {}, 'cli', image_ids={'rest': 'verified'})
+        identity = CompletedProcess([], 0, '/supabase_rest_owned verified')
+        for markers, status, expected in [('LH', 0, True), ('HL', 0, True), ('LH', 1, False),
+                                          ('LXH', 0, False), ('LLH', 0, False), ('', 0, False)]:
+            with patch.object(e1, '_run', side_effect=[identity, CompletedProcess([], status, markers)]) as run:
+                self.assertEqual(e1._verified_start(env, 'container-id'), expected)
+                self.assertEqual(run.call_args.args[0][-2:], [e1._REST_RUNTIME_CHECK, 'container-id'])
+        with patch.object(e1, '_run', side_effect=[identity, e1._CommandFailed('inspect failed')]):
+            self.assertFalse(e1._verified_start(env, 'container-id'))
+
     def test_pin_requires_a_reviewed_tag_digest_pair(self):
         for field, value in [('image', 'ghcr.io/supabase/postgres:other'), ('digest', 'sha256:' + 'a'*64)]:
             matrix = e1.load_matrix()

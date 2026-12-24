@@ -696,6 +696,9 @@ def _verified_start(env, container):
     if len(parts) != 2:
         return False
     name, image = parts
+    if name == f'/supabase_rest_{env.project_id}':
+        # Check before the first process runs, including restart and unpause.
+        return image == env.image_ids.get('rest') and _rest_runtime_ok(container)
     return any(name == f'/supabase_{service}_{env.project_id}' and image == env.image_ids.get(service)
                for service in CLI_CACHE)
 
@@ -1174,12 +1177,24 @@ _REST_RUNTIME_CHECK = (
     '{{range .Config.Env}}{{if eq . "' + kong_image.REST_LOCALE + '"}}L'
     '{{else if eq . "' + kong_image.REST_HEAP + '"}}H'
     '{{else}}{{$key := index (split . "=") 0}}'
-    '{{if or (eq $key "LC_ALL") (eq $key "LOCPATH") (eq $key "GCONV_PATH") (eq $key "GHCRTS")}}X{{end}}'
+    '{{if or (eq $key "LC_ALL") (eq $key "LOCPATH") (eq $key "GCONV_PATH") (eq $key "GHCRTS")'
+    ' (eq $key "OPENSSL_CONF") (eq $key "OPENSSL_CONF_INCLUDE") (eq $key "OPENSSL_MODULES")'
+    ' (eq $key "OPENSSL_ENGINES") (eq $key "SSL_CERT_DIR") (eq $key "SSL_CERT_FILE")'
+    ' (eq $key "PGSSLROOTCERT") (eq $key "PGSSLMODE")}}X{{end}}'
     '{{end}}{{end}}'
     '{{if ne .Path "/bin/postgrest"}}X{{end}}'
     # GHC accepts command line RTS options even when GHCRTS is fixed.
     '{{range .Args}}{{if eq . "+RTS"}}X{{end}}{{end}}'
 )
+
+
+def _rest_runtime_ok(container):
+    """TK-SBX-003. Enforce the same configuration at startup and during readiness."""
+    try:
+        runtime = _run(['docker', 'container', 'inspect', '--format', _REST_RUNTIME_CHECK, container], timeout=60)
+    except _CommandFailed:
+        return False
+    return runtime.returncode == 0 and runtime.stdout.strip() in ('LH', 'HL')
 
 
 def _running_services(env, matrix, step):
@@ -1200,10 +1215,8 @@ def _running_services(env, matrix, step):
                 or pin.get('cli_cache') != CLI_CACHE[name]
                 or env.image_sources.get(name) != (pin.get('image'), pin.get('digest'))):
             raise _Stop(Blocked(step, f'{name} is not running the verified service image'))
-        if name == 'rest':
-            runtime = _run(['docker', 'container', 'inspect', '--format', _REST_RUNTIME_CHECK, container], timeout=60)
-            if runtime.returncode or runtime.stdout.strip() not in ('LH', 'HL'):
-                raise _Stop(Blocked(step, 'cannot verify PostgREST locale and heap limit'))
+        if name == 'rest' and not _rest_runtime_ok(container):
+            raise _Stop(Blocked(step, 'cannot verify PostgREST locale, TLS environment and heap limit'))
         if name in ('auth', 'db', 'kong', 'rest'):
             if actual.stdout.strip() != pin['compatibility']['runtime_id']:
                 raise _Stop(Blocked(step, f'{name} runtime differs from the support matrix'))

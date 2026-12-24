@@ -264,6 +264,11 @@ class PrepareVulnerableEnv(unittest.TestCase):
         for options, command in [
                 (['-e', 'GHCRTS=-M2g'], ['/bin/postgrest']),
                 (['-e', 'LOCPATH=/private'], ['/bin/postgrest']),
+                (['-e', 'LC_ALL=yi_US'], ['/bin/postgrest']),
+                (['-e', 'GCONV_PATH=/private'], ['/bin/postgrest']),
+                (['-e', 'OPENSSL_CONF=/private'], ['/bin/postgrest']),
+                (['-e', 'PGSSLMODE=disable'], ['/bin/postgrest']),
+                (['-e', 'SSL_CERT_FILE=/private'], ['/bin/postgrest']),
                 ([], ['/bin/postgrest', '+RTS', '-M2g', '-RTS']),
                 ([], ['/other'])]:
             with self.subTest(options=options, command=command):
@@ -271,6 +276,7 @@ class PrepareVulnerableEnv(unittest.TestCase):
                 self.assertEqual(created.returncode, 0)
                 container = created.stdout.strip()
                 try:
+                    self.assertFalse(e1._rest_runtime_ok(container))
                     check = e1._run(['docker', 'container', 'inspect', '--format', e1._REST_RUNTIME_CHECK,
                                      container], timeout=60)
                     self.assertEqual(check.returncode, 0)
