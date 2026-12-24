@@ -8,9 +8,11 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 ROOT = Path(__file__).resolve().parents[2]
 if __name__ == '__main__':
@@ -38,15 +40,49 @@ def unique(pairs):
     return dict(pairs)
 
 
-def verified(role, subject, today):
+def validate_reasons(decisions):
+    """TK-VAL-004. Reject placeholders, command paste and copied reasons without echoing their contents."""
+    if not isinstance(decisions, dict) or not decisions:
+        raise ValueError('empty decisions')
+    seen = set()
+    for item in decisions.values():
+        fields = []
+        for field in ('reason', 'limitations'):
+            text = item[field]
+            if not isinstance(text, str):
+                raise ValueError('review text required')
+            normalized = ' '.join(unicodedata.normalize('NFKC', text).casefold().split())
+            compact = ''.join(c for c in normalized if c.isalnum())
+            if (compact in ('', '人工覆核', '覆核', '已覆核', '通過', 'ok', 'passed', 'fixed', 'todo', 'reviewed')
+                    or re.search(r'(?:^|[!$;&|]\s*)\s*(?:git\s+push|gh\s+pr\s+create)\b', normalized)):
+                raise ValueError('missing review evidence or pasted command')
+            fields.append(compact)
+        if fields[0] in seen or fields[0] == fields[1]:
+            raise ValueError('repeated review rationale')
+        seen.add(fields[0])
+
+
+def trusted_path(path):
+    """TK-HRV-006. Reject redirected or writable control inputs on the deployed host."""
+    if CONTROL == Path('/etc/multiagentzeta/reviews'):
+        path.relative_to(CONTROL)
+        for part in [path, *path.parents]:
+            info = part.lstat()
+            expected = stat.S_ISREG if part == path else stat.S_ISDIR
+            if info.st_uid != 0 or info.st_mode & 0o022 or not expected(info.st_mode):
+                raise ValueError('unsafe review storage')
+    return path
+
+
+def verified(role, subject, today, *, directory=None):
     """TK-HRV-006. Verify exact bytes with a role-specific SSH signature namespace."""
-    path = CONTROL / (role + '.json')
+    path = (directory or CONTROL) / (role + '.json')
     try:
-        raw = path.read_bytes()
+        raw = trusted_path(path).read_bytes()
     except transport.MISSING:
         return None
     decision = transport.loads_bounded(raw, object_pairs_hook=unique)
-    registry = transport.loads_bounded((CONTROL / 'registry.json').read_bytes(), object_pairs_hook=unique)
+    registry = transport.loads_bounded(trusted_path(CONTROL / 'registry.json').read_bytes(), object_pairs_hook=unique)
     reviewer = decision['reviewer']
     authors = registry['authors'].get(subject)
     if (not authors or not isinstance(authors, list) or any(type(i) is not int or i <= 0 for i in authors)
@@ -63,12 +99,21 @@ def verified(role, subject, today):
             or not re.fullmatch(r'ssh-ed25519 [A-Za-z0-9+/]{68}', key)
             or sum(i['key'] == key for i in registry['reviewers'].values()) != 1):
         raise ValueError('unauthorized review key')
+    signature = trusted_path(Path(str(path) + '.sig')).read_bytes()
     with tempfile.TemporaryDirectory() as directory:
+        detached = Path(directory) / 'decision.sig'
+        detached.write_bytes(signature)
         signers = Path(directory) / 'signers'
         signers.write_text(f'{reviewer} {key}\n', encoding='ascii')
         subprocess.run(['/usr/bin/ssh-keygen', '-Y', 'verify', '-f', str(signers), '-I', str(reviewer),
-                        '-n', 'MultiAgentZeta-' + role, '-s', str(path) + '.sig'],
+                        '-n', 'MultiAgentZeta-' + role, '-s', str(detached)],
                        input=raw, check=True, capture_output=True, timeout=10)
+    revoked = registry.get('revoked', [])
+    if (not isinstance(revoked, list) or any(not re.fullmatch('[a-f0-9]{64}', value) for value in revoked)
+            or digest(decision) in revoked):
+        raise ValueError('revoked decision or invalid revocation list')
+    if role in ('distribution', 'acceptance'):
+        validate_reasons(decision['decisions'])
     return decision
 
 
@@ -100,7 +145,8 @@ def fixed_packages(builder, today):
         row, = [r for r in reviews['reviews'] if r['package'] == name and r['id'] == issue]
         hit, = [f for f in builder['findings'] if f['package'] == name and f['id'] == issue]
         verdict = decision['decisions'][name]
-        if ((row['distribution'], row['source'], row['version'], row['fixed'], row['tracker_status'])
+        if (set(verdict) != {'id', 'reason', 'limitations', 'result'}
+                or (row['distribution'], row['source'], row['version'], row['fixed'], row['tracker_status'])
                 != (suite, source, version, fixed, 'resolved') or hit['applicability'] != row
                 or hit['version'] != version or hit['severity'] != 'CRITICAL'
                 or verdict['id'] != issue or not isinstance(verdict['reason'], str) or not verdict['reason'].strip()
@@ -110,6 +156,11 @@ def fixed_packages(builder, today):
             approved[(issue, name, version)] = dict(subject=subject, reviewer=decision['reviewer'],
                                                    expires=decision['expires'], decision=digest(decision))
     return approved
+
+
+def acceptance_subject(revision, evidence):
+    spec = (ROOT / 'docs/toolkit/spec.md').read_text(encoding='utf-8')
+    return digest([revision, evidence, spec, {row['id']: row for row in rtm.collect()}])
 
 
 def requirements(evidence, revision, today):
@@ -136,7 +187,7 @@ def requirements(evidence, revision, today):
     results = {name: {'ci': 'ok'} for name in env_tests.full_test_ids()}
     if group_evidence.requirement_index(results) != evidence['requirements']:
         raise ValueError('test references do not match this checkout')
-    subject = digest([revision, evidence, spec, catalog])
+    subject = acceptance_subject(revision, evidence)
     review = verified('acceptance', subject, today)
     decisions = review['decisions'] if review else {}
     if not isinstance(decisions, dict) or decisions.keys() - catalog.keys():
@@ -155,27 +206,59 @@ def requirements(evidence, revision, today):
                    criterion=blocks[key], implementation=req['impl'], acceptance='not_evaluated')
         if key in decisions:
             item = decisions[key]
-            if (item['method'] not in methods or item['result'] not in ('passed', 'failed', 'not_evaluated')
+            if (set(item) != {'method', 'reason', 'limitations', 'result'} or item['method'] not in methods or item['result'] not in ('passed', 'failed', 'not_evaluated')
                     or not isinstance(item['reason'], str) or not item['reason'].strip()):
                 raise ValueError(f'invalid decision for {key}')
-            row.update(acceptance=item['result'], method=item['method'], reason=item['reason'])
+            row.update(acceptance=item['result'], method=item['method'], reason=item['reason'],
+                       limitations=item['limitations'])
         rows[key] = row
     return dict(subject=subject, revision=revision, requirements=rows, scope='local_replay_e1',
                 reviewer=review['reviewer'] if review else None,
+                receipt=receipt(review) if review else None,
                 withheld=['E2', 'ground_truth_review', 'live_model_acceptance'])
 
 
-def approve_baseline(ledger, entry, *, revision, author, major, exceptions, today):
+def receipt(review):
+    return dict(reviewer=review['reviewer'], subject=review['subject'], decision=digest(review),
+                issued=review['issued'], expires=review['expires'], role=review['role'])
+
+
+def acceptance_status(evidence, revision, today):
+    """TK-VAL-004. Re-evaluate the signed input on every gate invocation."""
+    report = requirements(evidence, revision, today)
+    results = {key: row['acceptance'] for key, row in report['requirements'].items()}
+    passed = report['receipt'] is not None and set(results.values()) == {'passed'}
+    return dict(result='passed' if passed else 'blocked', receipt=report['receipt'],
+                subject=report['subject'], results=results)
+
+
+def drafts(report):
+    """No author, decision or signature is inferred from regression results."""
+    for role in ('distribution', 'acceptance'):
+        if role == 'distribution':
+            subject = compiler_subject()
+            rows = {name: {'id': data[0]} for name, data in CRITICAL.items()}
+        else:
+            subject = report['subject']
+            rows = {key: {'method': None} for key in report['requirements']}
+        for row in rows.values():
+            row.update(reason='', limitations='', result=None)
+        yield role, dict(role=role, reviewer=None, issued=None, expires=None, subject=subject, decisions=rows)
+
+
+def approve_baseline(ledger, entry, *, revision, author, major, exceptions, today, directory=None):
     """TK-GAT-005. The controller supplies the authenticated proposer and severity."""
     if not re.fullmatch('[0-9a-f]{40}', revision):
         raise ValueError('invalid baseline revision')
     subject = digest([revision, entry, author, major])
-    review = verified('baseline', subject, today)
+    review = verified('baseline', subject, today, directory=directory)
     if (not review or review['decisions'] != {entry['fingerprint']: 'approve'}
             or dt.date.fromisoformat(entry['expires']) > dt.date.fromisoformat(review['expires'])):
         raise ValueError('missing baseline approval')
-    ledger.approve(entry, author=author, reviewer=review['reviewer'], today=today, major=major,
+    issued = dt.date.fromisoformat(review['issued'])
+    ledger.approve(entry, author=author, reviewer=review['reviewer'], today=issued, major=major,
                    exceptions=exceptions)
+    return receipt(review)
 
 
 if __name__ == '__main__':
@@ -190,6 +273,7 @@ if __name__ == '__main__':
         raw = Path(sys.argv[1]).read_bytes()
         report = requirements(transport.loads_bounded(raw, object_pairs_hook=unique), head, dt.datetime.now(dt.UTC).date())
         report['distribution_subject'] = compiler_subject()
+        report['drafts'] = dict(drafts(report))
         print(json.dumps(report, ensure_ascii=False, indent=2))
     except (ValueError, OSError, TypeError, AttributeError, KeyError, RecursionError, subprocess.SubprocessError) as error:
-        sys.exit(f'cannot prepare independent review: {error}')
+        sys.exit(f'cannot prepare independent review: {type(error).__name__}')

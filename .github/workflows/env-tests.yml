@@ -175,6 +175,11 @@ jobs:
           .venv/bin/python -I toolkit/tools/group_evidence.py --full "$RUNNER_TEMP/env-tests.log" > "$RUNNER_TEMP/requirements.json"
           .venv/bin/python -I toolkit/tools/independent_review.py "$RUNNER_TEMP/requirements.json" "$(git rev-parse HEAD)" > "$RUNNER_TEMP/independent-review.json"
 
+          jq -e '.revision == .runs.ci.head' "$RUNNER_TEMP/requirements.json" >/dev/null
+          jq -e '(.drafts.acceptance.decisions | length) == 141 and (.drafts.distribution.decisions | length) == 3' "$RUNNER_TEMP/independent-review.json" >/dev/null
+          jq .drafts.distribution "$RUNNER_TEMP/independent-review.json" > "$RUNNER_TEMP/distribution.draft.json"
+          jq .drafts.acceptance "$RUNNER_TEMP/independent-review.json" > "$RUNNER_TEMP/acceptance.draft.json"
+
       - name: Retain requirement evidence without raw logs
         if: matrix.check == 'env-tests'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -183,6 +188,8 @@ jobs:
           path: |
             ${{ runner.temp }}/requirements.json
             ${{ runner.temp }}/independent-review.json
+            ${{ runner.temp }}/distribution.draft.json
+            ${{ runner.temp }}/acceptance.draft.json
           if-no-files-found: error
 
       - name: Annotate failed test names

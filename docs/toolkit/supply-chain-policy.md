@@ -41,4 +41,8 @@ bash toolkit/tools/supply-chain.sh scratch/evidence --images
 
 每個角色使用同名的 ROLE.json 和 ROLE.json.sig。簽署前核對原始碼、掃描證據、發布範圍和對應摘要。覆核者使用 OpenSSH 的 `ssh-keygen -Y sign -f KEY -n MultiAgentZeta-ROLE ROLE.json` 簽署原始檔案，將 ROLE 換成實際角色。每份 JSON 含 role、subject、reviewer（平台數字 ID）、issued、expires（UTC 日期，開頭含、結尾不含）及 decisions。政策沿用安全例外最長 30 日。工具以 10 秒為本機驗簽與每次本機 Git 版本、工作樹查詢的逾時政策。禁止自審、重複金鑰、重複欄位與過期簽章。
 
-distribution 使用 independent-review.json 的 distribution_subject，綁定編譯器、建置腳本、來源與公告鎖定資料。decisions 以三個套件名稱為鍵，每筆含 id（公告）、reason（核對理由）及 result（fixed 或 blocked）。任何套件缺件、來源版本不合、編譯證據不符或簽章錯誤都會阻擋。公開 PR 執行器不配置正式核准檔案。核准後在可信控制區重跑本頁的重建及雙重稽核。GitHub 必要檢查及程式碼審查仍需通過。
+distribution 使用 independent-review.json 的 distribution_subject，綁定編譯器、建置腳本、來源與公告鎖定資料。decisions 以三個套件名稱為鍵，每筆含 id（公告）、reason（核對理由）、limitations（證據限制）及 result（fixed 或 blocked）。任何套件缺件、來源版本不合、編譯證據不符或簽章錯誤都會阻擋。公開 PR 執行器不配置正式核准檔案。核准後在可信控制區重跑本頁的重建及雙重稽核。GitHub 必要檢查及程式碼審查仍需通過。
+
+控制區檔案與各層目錄由 root 擁有，禁止符號連結及群組或其他人寫入。撤銷時將 independent_review.digest(原判定 JSON 物件) 的十六進位摘要加入 registry.json 的 revoked 清單。撤回角色或金鑰也會使重新驗證失敗。到期、撤銷、證據或主體更動後，重新核實作者與授權、產生空白草稿並重新覆核簽署。不得修改舊簽章內容。逐筆列出實際查核證據及限制，工具拒絕已知占位文字、重複理由與誤貼的推送指令，內容正確性仍需人工審查。
+
+控制區分列直接公告與 SBOM，以免重複計數。編譯器核心標頭需另查主機核心，分類不解除阻擋。PostgREST 重建檢查預編譯封存的未解析引用、正向對照、libpq 驗證回呼與 UTF-8 行為。這些檢查無法排除先前內聯或涵蓋所有執行路徑，HSEC、glibc 與 OpenSSL 仍須追蹤適用公告及修補重建。

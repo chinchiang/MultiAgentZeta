@@ -64,7 +64,7 @@ class Reviews(unittest.TestCase):
     def test_only_exact_compiler_rows_are_classified(self):
         lock = transport.read_json(review.LOCK / 'builder.json')
         rows = transport.read_json(review.LOCK / 'applicability.json')['reviews']
-        choices = {name: dict(id=data[0], result='fixed', reason='test') for name, data in review.CRITICAL.items()}
+        choices = {name: dict(id=data[0], result='fixed', reason='checked '+name, limitations='builder only') for name, data in review.CRITICAL.items()}
         findings = [dict(package=r['package'], id=r['id'], version=r['version'], applicability=r, severity='CRITICAL')
                     for r in rows if r['package'] in choices and choices[r['package']]['id'] == r['id']]
         compiler = dict(target='compiler', gaps=[], evidence=lock['files'], output_sha256=lock['rest'], findings=findings)
@@ -105,7 +105,7 @@ class Reviews(unittest.TestCase):
         report = review.requirements(evidence, self.revision, self.today)
         key = next(iter(rows))
         method = report['requirements'][key]['methods'][0]
-        self.sign('acceptance', report['subject'], {key: dict(result='failed', method=method, reason='gap')})
+        self.sign('acceptance', report['subject'], {key: dict(result='failed', method=method, reason='gap', limitations='replay only')})
         result = review.requirements(evidence, self.revision, self.today)['requirements']
         self.assertEqual(result[key]['acceptance'], 'failed')
         self.assertEqual(sum(row['acceptance'] == 'not_evaluated' for row in result.values()), 140)
@@ -122,3 +122,76 @@ class Reviews(unittest.TestCase):
         del rows[key]
         with self.assertRaises(ValueError):
             review.requirements(evidence, self.revision, self.today)
+
+    def test_revoke_even_before_expiry_and_reject_bad_reasons(self):
+        row = dict(reason='核對版本與來源', limitations='限編譯容器')
+        path = self.sign('distribution', 'subject', {'example': row})
+        doc = transport.read_json(path)
+        self.registry['revoked'] = [review.digest(doc)]
+        self.save_registry()
+        with self.assertRaisesRegex(ValueError, 'revoked'):
+            review.verified('distribution', 'subject', self.today)
+        for reason in ['人工覆核', '覆核。', '！ git push example', 'gh pr create', ' ']:
+            with self.subTest(reason=reason), self.assertRaises(ValueError):
+                review.validate_reasons({'example': dict(row, reason=reason)})
+        with self.assertRaises(ValueError):
+            review.validate_reasons({'first': row, 'second': dict(row, reason='核對版本 與來源。')})
+        self.assertTrue(review.validate_reasons({'first': row}) is None)
+
+    def test_complete_signed_ci_only_resolves_the_independent_gate(self):
+        from toolkit import acceptance
+        rows = review.group_evidence.requirement_index({name: {'ci': 'ok'} for name in review.env_tests.full_test_ids()})
+        groups = review.group_evidence.definitions()
+        for group in groups.values():
+            group['case_result'] = 'passed' if group['cases'] else 'not_evaluated'
+            for case in group['cases']:
+                case['results'] = {'ci': 'ok'}
+        evidence = dict(groups=groups, catalog_sha256=hashlib.sha256(review.group_evidence.CATALOG.read_bytes()).hexdigest(),
+                        scope='local_replay_e1', revision=self.revision,
+                        runs=dict(ci=dict(head=self.revision, sha256='f' * 64)), requirements=rows)
+        report = review.requirements(evidence, self.revision, self.today)
+        drafts = dict(review.drafts(report))
+        decisions = drafts['acceptance']['decisions']
+        self.assertEqual(len(drafts['distribution']['decisions']), 3)
+        for key, row in decisions.items():
+            self.assertIsNone(row['result'])
+            row.update(reason='synthetic coverage for ' + key, limitations='local only',
+                       method=report['requirements'][key]['methods'][0], result='passed')
+        path = self.sign('acceptance', report['subject'], decisions)
+        record = dict(result='passed', overall_status='partial', open_items=[], groups=[],
+                      ground_truth={}, controls_commit=self.revision, not_evaluated=[], group_evidence=evidence)
+        with patch.object(acceptance, 'datetime') as clock:
+            clock.now.return_value.date.return_value = self.today
+            reasons = acceptance.release_blockers(record, evidence=evidence)
+            self.assertNotIn('independent_acceptance', reasons)
+            self.assertTrue({'baseline', 'live_model_acceptance', 'e2_ownership', 'partial'} <= set(reasons))
+            self.assertEqual(record['independent_review']['receipt']['decision'], review.digest(transport.read_json(path)))
+            clock.now.return_value.date.return_value = dt.date(2026, 12, 29)
+            self.assertIn('independent_acceptance', acceptance.release_blockers(record, evidence=evidence))
+            self.assertEqual(record['independent_review']['result'], 'invalid')
+            self.assertIn('independent_acceptance', acceptance.release_blockers(record))
+
+    def test_baseline_controller_checks_revision_repair_and_recurrence(self):
+        entry = dict(fingerprint='x', state='confirmed', owner='test', reason='scheduled', control='isolated',
+                     scope='test', created=str(self.today), expires='2026-12-28')
+        subject = review.digest([self.revision, entry, 1, False])
+        path = self.sign('baseline', subject, {'x': 'approve'})
+        folder = self.root / 'baselines' / subject
+        folder.mkdir(parents=True)
+        for file in [path, path.with_suffix('.json.sig')]:
+            file.rename(folder / file.name)
+        observed = dict(scope='test', revision=self.revision, approvers=[2], max_days=7,
+                        proposals=[dict(entry=entry, author=1, revision=self.revision, major=False)],
+                        confirmed=['x'], required_gaps=[], previous=['test'], current=['test'], explained=[],
+                        fixed={'x': self.revision}, passed={})
+        def status():
+            (self.root / 'baseline-observations.json').write_text(json.dumps(observed))
+            return release_controls.baseline_status(self.revision, self.today)
+        self.assertEqual(status()['baseline_count'], 1)
+        observed['passed']['x'] = self.revision
+        self.assertEqual(status()['reasons'], ['recurrence'])
+        observed['confirmed'] = []
+        self.assertEqual(status()['decision'], 'no_regression')
+        observed['revision'] = 'f' * 40
+        with self.assertRaises(ValueError):
+            status()

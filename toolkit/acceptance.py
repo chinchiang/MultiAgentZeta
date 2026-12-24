@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -524,7 +525,7 @@ def release_ready(record):
                     for g in record['groups']))
 
 
-def release_blockers(record):
+def release_blockers(record, *, evidence=None):
     """TK-VAL-004. A finite regression set cannot certify the full scope of v0.1."""
     from toolkit.tools import rtm
     reasons = list(record['open_items'])
@@ -541,7 +542,37 @@ def release_blockers(record):
     for name in sorted({row['group'] for row in rows}):
         if supplemental.get(name, {}).get('case_result') != 'passed' and name not in reasons:
             reasons.append(name)
-    reasons.extend(['independent_acceptance', 'live_model_acceptance'])
+    # Never trust an embedded claim from a prior run. The controller verifies the
+    # exact CI input again, including expiry and revocation, at decision time.
+    from toolkit import release_controls
+    from toolkit.tools import independent_review
+    revision = record.get('controls_commit', '')
+    today = datetime.now(timezone.utc).date()
+    status = {'result': 'missing'}
+    errors = (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, subprocess.SubprocessError)
+    if evidence is not None:
+        try:
+            runs = record['group_evidence']['runs']
+            if not runs or any(run['head'] != revision for run in runs.values()):
+                raise ValueError('unbound release groups')
+            status = independent_review.acceptance_status(evidence, revision, today)
+        except errors:
+            status = {'result': 'invalid'}
+    record['independent_review'] = status
+    if status['result'] != 'passed':
+        reasons.append('independent_acceptance')
+    try:
+        baseline = release_controls.baseline_status(revision, today)
+    except errors:
+        baseline = {'decision': 'blocked', 'reasons': ['invalid_baseline']}
+    record['baseline'] = baseline
+    if baseline['decision'] != 'no_regression':
+        reasons.append('baseline')
+    # Reserved scopes need external evidence even when every E1 method passed.
+    reasons.extend(['e2_ownership', 'live_model_acceptance', 'confidence_interval'])
+    for scope in record['not_evaluated']:
+        if scope['scope'] == 'other_groups' and 'controls_commit' in record:
+            scope['reason'] = '尚缺 E2 遠端擁有權、真實模型與事前登錄的信賴區間評估。逐條覆核及基準線另列。'
     reasons.extend(row['id'] for row in rows if row['status'] != 'traced_both')
     if not rows or not rtm.current(rows):
         reasons.append('rtm_out_of_date')
@@ -557,6 +588,7 @@ def main(argv, out, err, *, supplemental=None):
                         help='regression checks evaluated cases only; release requires full acceptance')
     parser.add_argument('--env-log', type=Path, action='append', default=[],
                         help='attach local/replay/E1 case evidence from run-env-tests.sh (release only, repeatable)')
+    parser.add_argument('--requirements', type=Path, help='complete E1 CI requirement index for this clean release checkout')
     parser.add_argument('--ground-truth', required=True, help='the ground truth, a JSON file')
     parser.add_argument('--report', action='append', default=[], metavar='RUN=DIRECTORY',
                         help='the sealed output directory of the scan run the ground truth calls RUN; once per run')
@@ -601,7 +633,13 @@ def main(argv, out, err, *, supplemental=None):
                 record['group_evidence'] = group_evidence.for_release(args.env_log)
             else:
                 record['group_evidence'] = {'runs': {}, 'groups': group_evidence.definitions()}
-        blockers = release_blockers(record) if args.mode == 'release' else []
+        evidence = None
+        if args.requirements:
+            from toolkit.tools import env_tests, independent_review
+            if args.mode != 'release' or env_tests._head() != record.get('controls_commit'):
+                raise ValueError('requirements need the matching clean release checkout')
+            evidence = transport.loads_bounded(args.requirements.read_bytes(), object_pairs_hook=independent_review.unique)
+        blockers = release_blockers(record, evidence=evidence) if args.mode == 'release' else []
     except (OSError, ValueError) as e:
         print(f'not started: {e}', file=err)
         return EXIT_REFUSED

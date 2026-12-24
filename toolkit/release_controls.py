@@ -127,3 +127,56 @@ class BaselineLedger:
                 break
         return dict(comparison, events=deepcopy(self._events),
                     growth_warning=bool(self._events) and not self._retired)
+
+
+def baseline_status(revision, today):
+    """TK-GAT-004 through TK-GAT-006. Only controller observations may remove an approved item."""
+    import datetime as dt
+    import re
+    from toolkit.tools import independent_review as ir
+    from toolkit import transport
+
+    def load(path):
+        return transport.loads_bounded(ir.trusted_path(path).read_bytes(), object_pairs_hook=ir.unique)
+
+    path = ir.CONTROL / 'baseline-observations.json'
+    try:
+        data = load(path)
+    except transport.MISSING:
+        return {'decision': 'blocked', 'reasons': ['baseline_not_supplied']}
+    if (not re.fullmatch('[a-f0-9]{40}', revision) or data['revision'] != revision
+            or not isinstance(data['proposals'], list) or not data['proposals']):
+        raise ValueError('missing or stale baseline observations')
+    ledger = BaselineLedger(data['scope'], data['approvers'], data['max_days'])
+    receipts = []
+    for proposal in data['proposals']:
+        entry = proposal['entry']
+        author, major, origin = proposal['author'], proposal['major'], proposal['revision']
+        subject = ir.digest([origin, entry, author, major])
+        exceptions = {}
+        if major:
+            # The controller supplies a separately approved, scoped risk exception.
+            exception = load(ir.CONTROL / 'exceptions' / (subject + '.json'))
+            if (exception['subject'] != subject or exception['approved'] is not True
+                    or type(exception['approver']) is not int or exception['approver'] == author
+                    or exception['approver'] not in data['risk_approvers']):
+                raise ValueError('invalid risk approval')
+            exceptions[(data['scope'], entry['fingerprint'])] = dt.date.fromisoformat(exception['expires'])
+        receipts.append(ir.approve_baseline(
+            ledger, entry, revision=origin, author=author, major=major, exceptions=exceptions, today=today,
+            directory=ir.CONTROL / 'baselines' / subject))
+
+    def identifiers(name):
+        items = data[name]
+        if not isinstance(items, list) or any(not isinstance(k, str) or not k.strip() for k in items):
+            raise ValueError('invalid baseline observations')
+        return set(items)
+
+    for name in ('fixed', 'passed'):
+        if not isinstance(data[name], dict) or any(not re.fullmatch('[a-f0-9]{40}', value)
+                                                   for value in data[name].values()):
+            raise ValueError('invalid baseline revision map')
+    ledger.reconcile(data['fixed'], data['passed'], revision)
+    result = ledger.evaluate(today, *(identifiers(name) for name in
+                                      ('confirmed', 'required_gaps', 'previous', 'current', 'explained')))
+    return dict(result, receipts=receipts, revision=revision)

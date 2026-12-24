@@ -190,3 +190,38 @@ echo 'HSEC-2023-0007 pre-optimization Core checks passed' >&2
 for symbol in wcrtomb wcsrtombs X509v3_addr_validate_path X509_verify_cert SSL_set_verify verify_cb; do
     grep -q " $symbol$" symbols
 done
+# TK-SUP-002. Match unresolved callers in every linked precompiled GHC
+# archive, using the generated caller (not the defining archive) as control.
+nm -u probe/Probe.o > probe.refs
+grep -q 'GHCziInternalziNumeric_readFloat_' probe.refs
+grep '^/opt/ghc/.*libHS.*\.a$' linked.txt > prebuilt.paths
+grep -q '/libHSghc-internal-' prebuilt.paths
+xargs -r nm -A -u < prebuilt.paths > prebuilt.refs 2> nm-diagnostics
+test -s prebuilt.refs
+grep 'GHCziInternalziNumeric_readFloat_' prebuilt.refs > prebuilt.hits || test "$?" = 1
+test ! -s prebuilt.hits
+wc -l prebuilt.paths >&2
+# Exercise the pinned libpq callback body with both verdicts and verify the
+# statically linked glibc locale under the same LC_ALL as PostgREST.
+cat > controls.c <<'C'
+#include <langinfo.h>
+#include <locale.h>
+#include <openssl/x509_vfy.h>
+#include <string.h>
+#include <stdlib.h>
+#include <wchar.h>
+static int
+C
+sed -n '/^verify_cb(int ok, X509_STORE_CTX \*ctx)$/,/^}$/p' postgresql-15.20/src/interfaces/libpq/fe-secure-openssl.c >> controls.c
+cat >> controls.c <<'C'
+int main(void) {
+    char buf[MB_LEN_MAX];
+    if (verify_cb(0, NULL) != 0 || verify_cb(1, NULL) != 1) return 1;
+    if (!setlocale(LC_ALL, "") || strcmp(nl_langinfo(CODESET), "UTF-8")) return 2;
+    if (MB_CUR_MAX < 3 || wcrtomb(buf, 0x4e2d, NULL) != 3) return 3;
+    return 0;
+}
+C
+gcc -static -include limits.h -Werror controls.c -o controls
+LC_ALL=C.UTF-8 ./controls
+echo 'Precompiled references, libpq callback and UTF-8 controls passed' >&2

@@ -927,6 +927,16 @@ def render_acceptance_markdown(record):
     if 'mode' in record:
         mode = ACCEPTANCE_MODE_LABELS[record['mode']]
         decision.append(f'- **{mode}驗收**：{ACCEPTANCE_RESULT_LABELS[record["decision"]]}')
+        if 'independent_review' in record:
+            review = record['independent_review']
+            labels = {'passed': '已通過', 'blocked': '未通過', 'invalid': '驗證失敗', 'missing': '未提供'}
+            decision.append(f'- **逐條獨立覆核** {labels[review["result"]]}')
+            if review.get('receipt'):
+                receipt = review['receipt']
+                decision.append(f'- 覆核者 {receipt["reviewer"]}，到期日 {_code(receipt["expires"])}，'
+                                f'決定摘要 {_code(receipt["decision"])}')
+            state = '未退步' if record['baseline']['decision'] == 'no_regression' else '受阻'
+            decision.append(f'- **已知缺口基準線** {state}')
         if record['blockers']:
             decision.append(f'- **發布受阻項目**：{_codes(record["blockers"])}')
     lines = ['# 工具包驗收紀錄', '', *decision,
