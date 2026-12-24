@@ -153,10 +153,10 @@ def check(out, images):
                     level = finding.get('Severity')
                     severity = level if level in ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW') else 'UNKNOWN'
                     counts[severity] += 1
-                    if severity == 'CRITICAL' and result is linked and fixed:
+                    if result is linked and fixed:
                         key = finding['VulnerabilityID'], finding['PkgName'], finding['InstalledVersion']
-                        if key in fixed:
-                            reviewed.append(dict(package=key[1], id=key[0], version=key[2], **fixed[key]))
+                        if receipt := independent_review.approved_hit(fixed, severity, *key):
+                            reviewed.append(dict(package=key[1], id=key[0], version=key[2], **receipt))
                             continue
                     if severity in ('CRITICAL', 'HIGH', 'UNKNOWN'):
                         blockers.append({field: finding.get(field) for field in

@@ -17,7 +17,7 @@ if __name__ == '__main__':
     sys.path.insert(0, str(ROOT))
 
 from toolkit import transport
-from toolkit.tools import rtm
+from toolkit.tools import group_evidence, rtm
 
 CONTROL = Path('/etc/multiagentzeta/reviews')
 LOCK = ROOT / 'toolkit/rebuild'
@@ -39,11 +39,11 @@ def unique(pairs):
 
 
 def verified(role, subject, today):
-    """Verify exact bytes with a role-specific SSH signature namespace."""
+    """TK-HRV-006. Verify exact bytes with a role-specific SSH signature namespace."""
     path = CONTROL / (role + '.json')
     try:
         raw = path.read_bytes()
-    except FileNotFoundError:
+    except transport.MISSING:
         return None
     decision = transport.loads_bounded(raw, object_pairs_hook=unique)
     registry = transport.loads_bounded((CONTROL / 'registry.json').read_bytes(), object_pairs_hook=unique)
@@ -75,6 +75,12 @@ def verified(role, subject, today):
 def compiler_subject():
     return digest({name: hashlib.sha256((LOCK / name).read_bytes()).hexdigest()
                    for name in ('applicability.json', 'builder.json', 'rest.sh', 'minimize.sh')})
+
+
+def approved_hit(verified_rows, severity, issue, package, version):
+    if severity == 'CRITICAL' and verified_rows:
+        return verified_rows.get((issue, package, version))
+    return None
 
 
 def fixed_packages(builder, today):
@@ -112,7 +118,7 @@ def requirements(evidence, revision, today):
             or not re.fullmatch('[0-9a-f]{7,40}', evidence['runs']['ci']['head'])
             or not revision.startswith(evidence['runs']['ci']['head'])
             or not re.fullmatch('[0-9a-f]{64}', evidence['runs']['ci']['sha256'])
-            or evidence['scope'] != 'local_replay_e1'):
+            or evidence['revision'] != revision or evidence['scope'] != 'local_replay_e1'):
         raise ValueError('wrong acceptance run')
     spec = (ROOT / 'docs/toolkit/spec.md').read_text(encoding='utf-8')
     blocks = {block.split()[0]: block.split('\n### ', 1)[0].strip()
@@ -120,6 +126,18 @@ def requirements(evidence, revision, today):
     catalog = {row['id']: row for row in rtm.collect()}
     if len(catalog) != 141 or catalog.keys() != evidence['requirements'].keys():
         raise ValueError('incomplete requirement set')
+    expected = group_evidence.definitions()
+    for group in expected.values():
+        for case in group['cases']:
+            case['results'] = {'ci': 'ok'}
+        group['case_result'] = 'passed' if group['cases'] else 'not_evaluated'
+    if (evidence['catalog_sha256'] != hashlib.sha256(group_evidence.CATALOG.read_bytes()).hexdigest()
+            or evidence['groups'] != expected or not group_evidence.complete(evidence)):
+        raise ValueError('group evidence does not match the successful CI catalog')
+    results = {name: test['results'] for case in evidence['requirements'].values()
+               for name, test in case['tests'].items()}
+    if group_evidence.requirement_index(results) != evidence['requirements']:
+        raise ValueError('test references do not match this checkout')
     subject = digest([revision, evidence, spec, catalog])
     review = verified('acceptance', subject, today)
     decisions = review['decisions'] if review else {}
@@ -169,7 +187,10 @@ if __name__ == '__main__':
         head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, timeout=10).decode().strip()
         if sys.argv[2] != head:
             sys.exit('check out the exact CI revision first')
-        report = requirements(transport.read_json(sys.argv[1]), head, dt.datetime.now(dt.UTC).date())
+        if subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT, timeout=10):
+            sys.exit('clean checkout required')
+        raw = Path(sys.argv[1]).read_bytes()
+        report = requirements(transport.loads_bounded(raw, object_pairs_hook=unique), head, dt.datetime.now(dt.UTC).date())
         report['distribution_subject'] = compiler_subject()
         print(json.dumps(report, ensure_ascii=False, indent=2))
     except (ValueError, OSError, TypeError, AttributeError, KeyError, RecursionError, subprocess.SubprocessError) as error:

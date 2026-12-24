@@ -39,6 +39,6 @@ bash toolkit/tools/supply-chain.sh scratch/evidence --images
 
 控制區在受保護的 Linux 主機管理 /etc/multiagentzeta/reviews，僅管理員可寫。不得讓 PR 或受測程式提供信任設定。registry.json 的 authors 將每個 subject 摘要對應到完整的作者平台數字 ID 陣列。reviewers 以平台數字 ID 字串為鍵，值含 key 和 roles。key 為已核實持有人的 ssh-ed25519 公鑰，只有演算法與 Base64 兩欄。roles 是 distribution、acceptance、baseline 的授權子集。管理員須核實帳號、作者清單、金鑰及角色，撤權時移除金鑰。私鑰留在覆核者手中。
 
-每個角色使用同名的 ROLE.json 和 ROLE.json.sig。簽署前核對原始碼、掃描證據、發布範圍和對應摘要。覆核者使用 OpenSSH 的 `ssh-keygen -Y sign -f KEY -n MultiAgentZeta-ROLE ROLE.json` 簽署原始檔案，將 ROLE 換成實際角色。每份 JSON 含 role、subject、reviewer（平台數字 ID）、issued、expires（UTC 日期，開頭含、結尾不含）及 decisions。政策沿用安全例外最長 30 日。工具以 10 秒為本機驗簽逾時政策。禁止自審、重複金鑰、重複欄位與過期簽章。
+每個角色使用同名的 ROLE.json 和 ROLE.json.sig。簽署前核對原始碼、掃描證據、發布範圍和對應摘要。覆核者使用 OpenSSH 的 `ssh-keygen -Y sign -f KEY -n MultiAgentZeta-ROLE ROLE.json` 簽署原始檔案，將 ROLE 換成實際角色。每份 JSON 含 role、subject、reviewer（平台數字 ID）、issued、expires（UTC 日期，開頭含、結尾不含）及 decisions。政策沿用安全例外最長 30 日。工具以 10 秒為本機驗簽與每次本機 Git 版本、工作樹查詢的逾時政策。禁止自審、重複金鑰、重複欄位與過期簽章。
 
 distribution 使用 independent-review.json 的 distribution_subject，綁定編譯器、建置腳本、來源與公告鎖定資料。decisions 以三個套件名稱為鍵，每筆含 id（公告）、reason（核對理由）及 result（fixed 或 blocked）。任何套件缺件、來源版本不合、編譯證據不符或簽章錯誤都會阻擋。公開 PR 執行器不配置正式核准檔案。核准後在可信控制區重跑本頁的重建及雙重稽核。GitHub 必要檢查及程式碼審查仍需通過。

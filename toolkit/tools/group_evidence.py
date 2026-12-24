@@ -9,6 +9,7 @@ import json
 import tokenize
 from pathlib import Path
 import sys
+import subprocess
 
 REPO = Path(__file__).resolve().parents[2]
 if __name__ == '__main__':
@@ -118,6 +119,9 @@ def collect(paths, *, full=False):
 def for_release(paths, *, full=False):
     evidence = collect(paths, full=full)
     head = env_tests._head()
+    if full:
+        evidence['revision'] = subprocess.check_output(
+            ['git', 'rev-parse', 'HEAD'], cwd=REPO, timeout=10).decode('ascii').strip()
     if any(run['head'] != head for run in evidence['runs'].values()):
         raise ValueError('environment evidence is from another revision')
     return evidence

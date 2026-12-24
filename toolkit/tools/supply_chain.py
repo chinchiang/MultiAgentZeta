@@ -573,8 +573,9 @@ def decide(records, approvals, *, compiler=None, fixed=None):
         for finding in record['findings']:
             key = (record['target'], finding['id'], finding['package'], finding['version'])
             level = finding['severity']
-            if level == 'CRITICAL' and record is compiler and fixed and key[1:] in fixed:
-                finding['verified_fixed'] = fixed[key[1:]]
+            finding.pop('verified_fixed', None)
+            if record is compiler and (receipt := independent_review.approved_hit(fixed, level, *key[1:])):
+                finding['verified_fixed'] = receipt
             elif level == 'HIGH' and key in approvals:
                 finding['exception'] = approvals[key]
             elif level not in ('MEDIUM', 'LOW'):

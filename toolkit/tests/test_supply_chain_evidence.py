@@ -116,3 +116,31 @@ class Evidence(unittest.TestCase):
                                 dict(service, rebuilt_binary={'sha256': 'other'})):
                     with self.assertRaises(ValueError):
                         supply_chain.verify_linked(self.out, 'runtime', changed, builder)
+
+    def test_signed_distribution_receipt_applies_only_to_the_verified_linked_result(self):
+        from unittest.mock import patch
+        from toolkit import transport
+
+        self.write('inventory.json', dict(components=[
+            dict(kind='service_image', component='rest', source='repo/rest:1', runtime_id='runtime')], cargo=[]))
+        self.write('rest.cdx.json', dict(bomFormat='CycloneDX', components=[{}],
+                   metadata=dict(component=dict(type='container', name='repo/rest', version='runtime'))))
+        hit = dict(VulnerabilityID='CVE-2023-45853', PkgName='zlib1g-dev', InstalledVersion='1', Severity='CRITICAL')
+        result = dict(Type='debian', Vulnerabilities=[hit])
+
+        def linked(out, runtime, fixed):
+            fixed[('CVE-2023-45853', 'zlib1g-dev', '1')] = {'reviewer': 2}
+            return [result]
+
+        with patch.object(supply_chain, 'static_results', linked):
+            self.write('rest-advisories.json', {})
+            supply_chain.check(self.out, True)
+            row = transport.read_json(self.out / 'advisory-summary.json')['rest']
+            self.assertEqual(row['verified_fixed'][0]['reviewer'], 2)
+            self.assertEqual(row['advisories'], {'CRITICAL': 1})
+            self.write('rest-advisories.json', {'Results': [result]})
+            with self.assertRaisesRegex(ValueError, 'unresolved advisories'):
+                supply_chain.check(self.out, True)
+            row = transport.read_json(self.out / 'advisory-summary.json')['rest']
+            self.assertEqual(len(row['blockers']), 1)
+            self.assertEqual(row['advisories'], {'CRITICAL': 2})
