@@ -72,7 +72,7 @@ done
 
 1. 先在隔離環境審查工具與工作流程。使用乾淨且經審查的 PR 簽出目錄、唯讀 GitHub 權限與唯讀控制檔。禁止在帶有控制權限的環境自動執行未審查 PR。CI 只提供證據和兩份空白草稿。
 2. 執行 `.venv/bin/python -I toolkit/tools/release_readiness.py --pr 208 --out scratch/ready-208`，替換 PR 編號並選新目錄。工具核對主分支、提交、合併提交、最新執行與嘗試、必要工作、產物摘要、來源檔及稽核來源證明。每次下載限時 90 秒，依政策每份封存檔上限 32 MiB、解壓後 64 MiB、128 個檔案。僅允許稽核與正式驗收失敗時繼續蒐集診斷資料。
-3. 檢視 release-readiness.json、release-readiness.md、release-blockers.json、advisory-dispositions.json。退出碼 2 表示證據被拒，1 表示阻擋，0 表示通過本次檢查。每次發布前重跑。失敗的 CI、缺少 PR 核准與保留範圍仍各自阻擋。離線正式驗收可另傳 `--requirements` 指向同一提交的 requirements.json，仍需另行驗證 CI 來源。
+3. 檢視 release-readiness.json、release-readiness.md、release-blockers.json、advisory-dispositions.json。退出碼 2 表示證據被拒，1 表示阻擋，0 表示通過本次檢查。每次發布前重跑。失敗的 CI、缺少 PR 核准與保留範圍仍各自阻擋。離線正式驗收可在 `toolkit/tools/acceptance_run.py --mode release` 加 `--requirements`，指向同一提交的 requirements.json，仍需另行驗證 CI 來源；`release_readiness.py` 沒有這個參數。
 4. 控制區的 baseline-observations.json 記錄 revision、scope、approvers、max_days、risk_approvers、proposals（逐筆 entry、author、major、revision），以及 confirmed、required_gaps、previous、current、explained 清單。fixed 與 passed 各以指紋對應完整提交。兩者對同一指紋記錄相同修復提交才移除，跨版本保留已核實的修復與回歸對照，重現即阻擋。保留歷次觀察與事件供後續比較。無已知缺口可提供空的 proposals。依《v0.1 最小範圍》，基準線（`TK-GAT-004`～`TK-GAT-006`）、E2 擁有權（`TK-ENV-010`）與多專案 Wilson 信賴區間（`TK-VAL-010`～`TK-VAL-012`）皆屬 v0.1 可延後項目：預設 `--scope v0.1` 僅忠實記錄於 `deferred_controls` 而不阻擋 v0.1 發布；需要完整跨版本閘門時改用 `--scope full` 一併納入阻擋。每筆簽章置於 baselines/摘要/，重大例外另由控制區在 exceptions/摘要.json 提供 subject、approved、approver、expires。無正式授權不得代填。
 
 ## 控制區的事前登錄與版本比對

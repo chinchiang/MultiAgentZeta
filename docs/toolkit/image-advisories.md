@@ -16,7 +16,7 @@
 | db | 17.11.0.006 | 17.12.0.012 | Alpine 3.23.8 | 34 → 3 |
 | auth | v2.197.0 | v2.200.0 | Alpine 3.25.1 | 21 → 2 |
 
-- [Docker 官方 Kong 映像](https://github.com/docker-library/official-images/blob/master/library/kong)改由 public.ecr.aws/docker/library/kong 取得。[Ubuntu 24.04](https://ubuntu.com/about/release-cycle)仍在常規支援期。作業系統公告比對範圍不涵蓋全部 Kong 和 Lua 程式碼。
+- [Docker 官方 Kong 映像](https://github.com/docker-library/official-images/blob/master/library/kong)先改由 public.ecr.aws/docker/library/kong 取得，後依 #207 改為 registry-1.docker.io/library/kong:3.9.5（以支援矩陣為準）。[Ubuntu 24.04](https://ubuntu.com/about/release-cycle)仍在常規支援期。作業系統公告比對範圍不涵蓋全部 Kong 和 Lua 程式碼。
 - db 已無 /usr/local/bin/gosu，執行路徑查無 gosu。APK 與 SBOM 皆列 su-exec 0.3-r0。先前 gosu 的 28 筆 Go 標準庫公告未再命中。PostgreSQL 保留主版本 17。
 - auth 的 Go 標準庫為 1.27.5。前次的 Unknown 未再命中。公告消失時仍保存原始證據，不據此推論每個功能都安全。
 - 三者重掃無 Critical，原有 57 筆 High 中 52 筆未再命中。下列 5 筆均阻擋發布，沒有核准例外。PostgREST 與獨立 BusyBox 建置映像尚缺完整覆蓋，維持未評估。
@@ -50,12 +50,16 @@ CLI 2.122.0 的內建標籤用來辨認服務。控制區按服務限制儲存�
 
 ## 處置判斷
 
+以下是換版前（Kong 2.8.x、PostgREST 16.5、獨立 BusyBox 1.37.0 建置映像）的歷史紀錄；現行映像以[支援矩陣](../../toolkit/support-matrix.json)與整合稽核結果為準。
+
 - Kong 2.8.1 改為同一登錄庫的 2.8.5-alpine。原 Git 2.36.2-r0 的[兩筆 Critical](https://github.blog/open-source/git/git-security-vulnerabilities-announced-2/) 已隨套件移除。覆核新映像時比對 APK 安裝清單、SBOM 和重掃結果。另有 14 筆 High 未再命中，1 筆持續命中，1 筆新增。Alpine 3.18.9 [已超出常規支援期](https://alpinelinux.org/releases/)，Trivy 標示 EOSL。需要改用仍受維護的基底，重新驗證閘道設定、健康檢查、身分驗證與重置。
 - auth 的 Go 套件定位於 `/usr/local/bin/auth`，處理測試登入。優先核對實際啟用的驗證、HTTP 與資料庫路徑。db 的 Go 標準庫定位於 `/usr/local/bin/gosu`，不能據此推斷 PostgreSQL 服務使用相關功能。需取得上游建置與函式引用證據，或換用重建映像。Alpine 套件按各映像分支的修補版處理。
 - 兩次共用的 auth、db 摘要和公告鍵相同。沒有取得發行方額外回補證明、可排除的執行路徑證明或獨立例外核准。全部仍命中的 57 筆 High 與 1 筆 Unknown 均阻擋發布。修補欄依命中時的分支列示，舊分支的版本門檻不能直接套用於新分支。未再命中只表示這組套件與公告的變化。
 - 依[供應鏈政策](supply-chain-policy.md)重新比對每次換版。先處理支援期限及無修補版的元件，更新後保留新舊摘要、映像清單和 E1 結果。未核准任何例外。
 
 ## 逐筆比對
+
+以下是換版前（Kong 2.8.x、PostgREST 16.5、獨立 BusyBox 1.37.0 建置映像）的歷史紀錄；現行映像以[支援矩陣](../../toolkit/support-matrix.json)與整合稽核結果為準。
 
 | 映像 | 嚴重度 | 公告 | 套件 | 原版 → 現版 | 公告修補版 | 重掃 | 依據或待核對功能 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -135,6 +139,8 @@ CLI 2.122.0 的內建標籤用來辨認服務。控制區按服務限制儲存�
 | kong | HIGH | CVE-2024-56406 | perl | — → 5.36.2-r0 | 5.36.2-r1 | 新增阻擋 | Perl 字元轉換，須換受維護基底 |
 
 ## 兩個沒有 Trivy 結果的映像
+
+以下是換版前（Kong 2.8.x、PostgREST 16.5、獨立 BusyBox 1.37.0 建置映像）的歷史紀錄；現行映像以[支援矩陣](../../toolkit/support-matrix.json)與整合稽核結果為準。
 
 **PostgREST** 的 `/bin/postgrest --version` 回報 16.5。SBOM 只有 Nix 的 openssl-static-x86_64-unknown-linux-musl 3.6.3，缺少應用程式及完整靜態相依清單。[專案公開公告](https://github.com/PostgREST/postgrest/security/advisories)查詢回傳空陣列。[OpenSSL 3.6 公告](https://openssl-library.org/news/vulnerabilities-3.6/) 中有下列涵蓋 3.6.3 的版本區間。這些是版本候選，尚無法確認實際連結或回補。須取得建置清單與修補證明並重掃，保留阻擋。
 

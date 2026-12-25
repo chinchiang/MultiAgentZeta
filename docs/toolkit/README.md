@@ -1,6 +1,6 @@
 # 測試工具包設計文件
 
-本目錄是「多代理 AI 輔助程式開發測試工具包」的設計文件組合；原型程式在 repo 根目錄的 `toolkit/`，受測樣本在 `samples/`。術語以 repo 根目錄的 [`GLOSSARY.md`](../../GLOSSARY.md) 為準；拆分決定見 [`docs/adr/0001-split-architecture-document.md`](../adr/0001-split-architecture-document.md)，實作語言見 [`docs/adr/0002-implementation-languages-python-rust.md`](../adr/0002-implementation-languages-python-rust.md)，Python 與 Rust 的銜接方式見 [`docs/adr/0003-python-rust-json-stdio-boundary.md`](../adr/0003-python-rust-json-stdio-boundary.md)。
+本目錄是「多代理 AI 輔助程式開發測試工具包」的設計文件組合；原型程式在 repo 根目錄的 `toolkit/`，受測樣本在 `samples/`。術語以 repo 根目錄的 [`GLOSSARY.md`](../../GLOSSARY.md) 為準；拆分決定見 [`docs/adr/0001-split-architecture-document.md`](../adr/0001-split-architecture-document.md)，實作語言見 [`docs/adr/0002-implementation-languages-python-rust.md`](../adr/0002-implementation-languages-python-rust.md)，Python 與 Rust 的銜接方式見 [`docs/adr/0003-python-rust-json-stdio-boundary.md`](../adr/0003-python-rust-json-stdio-boundary.md)；先驗證元件再使用、回歸與發布分開判定、憑證依用途分離分別見 [`0004`](../adr/0004-supply-chain-verification.md)、[`0005`](../adr/0005-release-acceptance.md) 與 [`0006`](../adr/0006-credential-lifecycle.md)。
 
 ## 閱讀順序
 
@@ -14,6 +14,19 @@
 | [`design-notes.md`](design-notes.md) 設計說明 | 為什麼這樣設計 | 研究證據、設計取捨、模型候選與查證狀態、技術棧與里程碑、已知限制、參考資料 [R] | 規範性條文 |
 | [`review-log.md`](review-log.md) 審查處置紀錄 | 審查與修訂歷史 | 審查輸入 [S]、審查意見與裁定、修訂紀錄、取消的宣稱、舊版章節對照、尚待查證的事實 | — |
 | [`v0.1-scope.md`](v0.1-scope.md) 《v0.1 最小範圍》 | 原型 v0.1 做什麼 | 依規格條文 v0.1 欄位整理的一頁清單 | 條文內容（只引用編號） |
+
+本目錄另有操作文件，不帶共用版本號，條文仍以規格為準：
+
+| 文件 | 用途 |
+| :--- | :--- |
+| [`v0.1-rtm.md`](v0.1-rtm.md) | 需求追蹤矩陣，由 `toolkit/tools/rtm.py` 產生 |
+| [`security-baseline.md`](security-baseline.md) | v0.1 安全基線的操作索引：安裝、啟動、執行與清理各階段的證據 |
+| [`trust-boundaries.md`](trust-boundaries.md) | 信任邊界與須隨報告交付的部署限制 |
+| [`permission-matrix.md`](permission-matrix.md) | 各元件允許的用途與憑證 |
+| [`supply-chain-policy.md`](supply-chain-policy.md) | 供應鏈證據的取得、判讀與回復 |
+| [`image-advisories.md`](image-advisories.md) | E1 映像的公告核對紀錄 |
+| [`compiler-review.tsv`](compiler-review.tsv) | PostgREST 編譯環境公告的逐筆核對表，由 `toolkit/tools/compiler_review.py` 重算 |
+| [`release-checklist.md`](release-checklist.md) | v0.1 發布候選的逐項證據檢查表 |
 
 `tools/build.py` 依 `spec.md` 的條文區塊與 `tools/groups.json` 產生驗收群組表、附錄 A 與 `v0.1-scope.md`（見下方檢查清單第 3、4 步）。
 

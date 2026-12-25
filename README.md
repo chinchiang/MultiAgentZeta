@@ -18,10 +18,10 @@
 ### 執行與驗收邊界
 
 - **執行位置**　行為者從宿主機控制區送出請求，觀測者另以資料庫唯讀角色查證。獨立動態測試執行區仍屬後續設計。配方有建置命令時，才使用來源唯讀、停用網路且限制資源的建置容器。
-- **網路與預算**　E1 使用內部網路，宿主機透過回送入口存取。模型適配器在控制區另核對允許的供應商與主機。允許模型端點不會開放 E1 對外連線。執行受請求數、時間及模型費用限制。
+- **網路與預算**　E1 使用內部網路，宿主機透過回送入口存取；入口只放行與執行工具同一使用者的連線，因為資料庫仍用 CLI 固定的預設密碼。每次準備環境另產生這次執行的 JWT secret 與 secret API key，啟動後核對；啟動與每次重置後，另核對判定讀取的資料表是一般資料表、沒有規則，也沒有可能干擾觀測的事件觸發器或 `pg_catalog` 物件（詳見[〈定義：E1 隔離〉](docs/toolkit/spec.md#定義e1-隔離)）。模型適配器在控制區另核對允許的供應商與主機。允許模型端點不會開放 E1 對外連線。執行受請求數、時間及模型費用限制。
 - **中止與續跑**　中止時停止派送、登出並清理環境。使用 `--resume` 時核對輸入，沿用已有明確結果的案例，剩餘案例在新環境執行。報告列出未驗證項目、證據缺口與清理結果。
 - **人工覆核**　覆核紀錄採用平台帳號。放寬預設的項目若尚無第二人決定，仍以單人核准生效並列入定期覆核。第二人退回後不再套用。
-- **供應鏈**　[支援矩陣](toolkit/support-matrix.json)記錄預期版本、來源、摘要及變更紀錄。E1 啟動前核對來源與摘要，啟動後核對容器映像 ID。AG-17 檢查固定內容與變更紀錄，無法據此判定映像沒有已知弱點或產物已有簽章。[供應鏈稽核](.github/workflows/supply-chain.yml)以同一份執行映像封存檔核對兩套掃描結果。既有 CI 分別執行[文件與快速測試](.github/workflows/docs-check.yml)及[環境測試](.github/workflows/env-tests.yml)，純文件 PR 不會觸發後者。
+- **供應鏈**　[支援矩陣](toolkit/support-matrix.json)記錄預期版本、來源、摘要及變更紀錄。E1 啟動前核對來源與摘要，啟動後核對容器映像 ID。AG-17 檢查固定內容與變更紀錄，無法據此判定映像沒有已知弱點或產物已有簽章。[供應鏈稽核](.github/workflows/supply-chain.yml)以同一份執行映像封存檔核對兩套掃描結果。既有 CI 分別執行[文件與快速測試](.github/workflows/docs-check.yml)及[環境測試](.github/workflows/env-tests.yml)（含發布驗收工作 release-acceptance）；後者只在改到 `toolkit/`、`samples/`、`rust/`、`rust-toolchain.toml` 或 env-tests.yml 時觸發，純文件 PR 不會觸發。
 
 ## 工具包供應鏈
 
@@ -32,11 +32,11 @@
 | 路徑 | 內容 |
 | :--- | :--- |
 | `docs/toolkit/` | 設計文件：規格 `spec.md`、設計說明 `design-notes.md`、審查處置紀錄 `review-log.md`、《v0.1 最小範圍》。維護規則見 [`docs/toolkit/README.md`](docs/toolkit/README.md) |
-| `docs/adr/` | 架構決策紀錄（文件拆分、實作語言 Python 與 Rust、Python 與 Rust 的銜接方式） |
+| `docs/adr/` | 架構決策紀錄（文件拆分、實作語言 Python 與 Rust、Python 與 Rust 的銜接方式、先驗證元件再使用、回歸與發布分開判定、憑證依用途分離） |
 | `docs/agents/` | 議題追蹤器、分流標籤與領域文件的使用約定 |
 | `toolkit/` | 原型程式、結構檔案（`schemas/`）、模型登錄表（`model-registry.json`）、政策範本、快速測試與環境測試（`tests/`） |
 | `rust/` | 零 `unsafe` Rust 元件工作區（`maz-secrets`，見 ADR-0003） |
-| `samples/` | 受測樣本：`object-authz` 的有漏洞版、修補版、合法行為版、寬鬆更新政策版，以及各自只讓拒絕案例一項驗證不成立的兩個版本（拒絕訊息洩漏內容、回應 403 但有副作用） |
+| `samples/` | 受測樣本：`object-authz` 的有漏洞版、修補版、合法行為版、寬鬆更新政策版，以及各自只讓拒絕案例一項驗證不成立的兩個版本（拒絕訊息洩漏內容、回應 403 但有副作用），另有有界回饋（v0.2）用的未涵蓋候選版（`uncovered-candidate`） |
 | `GLOSSARY.md` | 核心術語；文件與議題一律用這裡的說法 |
 | `CODING_STANDARDS.md` | 程式與文件的審查標準 |
 
@@ -60,6 +60,7 @@ bash toolkit/tools/install.sh
 # 選用的命令列入口
 # .venv/bin/python -I -m pip install --no-build-isolation --no-deps -e .
 # 只支援從簽出的倉庫做可編輯安裝（-e）：工具包還會讀取套件以外的內容（CI 設定、樣本、rust/target 下的 maz-secrets）
+# install.sh 會刪除並重建既有的 .venv；鎖定檔另含快速測試用的 markdown-it-py（只做 -e . 不會安裝它）
 
 # 建置 Rust 元件（Cargo.lock 照原樣使用）
 cargo build --locked --manifest-path rust/Cargo.toml
@@ -85,7 +86,7 @@ toolkit/tools/run-env-tests.sh --status NAME                       # 查進度�
 .venv/bin/python -I toolkit/tools/scan_secrets.py PROJECT_DIR
 ```
 
-可單獨執行，不呼叫模型或 Docker。JSON 輸出到標準輸出，若要保留請寫到受測目錄之外。指紋每次重新加鹽，僅限當次比對。結束碼 0 表示掃描範圍內沒有命中，1 表示命中，2 表示掃描失敗、不完整或沒有可掃描檔案。`.git` 和 `node_modules` 不在範圍內。檔案路徑只能提示可能公開，請另以發布清單核實。
+可單獨執行，不呼叫模型或 Docker。JSON 輸出到標準輸出，若要保留請寫到受測目錄之外。指紋每次重新加鹽，僅限當次比對。結束碼 0 表示掃描範圍內沒有命中，1 表示命中，2 表示掃描失敗、不完整或沒有可掃描檔案；掃描不完整時，即使有命中也回傳 2。`.git` 和 `node_modules` 不在範圍內。檔案路徑只能提示可能公開，請另以發布清單核實。
 
 ## 執行一次掃描
 
@@ -144,9 +145,9 @@ export MAZ_SUPABASE_BIN="$(toolkit/tools/fetch-supabase-cli.sh)"
 
 ## 內附樣本的驗收
 
-`toolkit/tools/acceptance_run.py` 與 `toolkit/tests/acceptance_set.py run` 預設採 `--mode regression`，只判斷已評估群組。發布時加 `--mode release`，要求整體通過、獨立覆核完成且沒有待處理或未評估項目。目前樣本無法涵蓋全部要求，發布驗收預期回傳 1。兩個模式都保留評估紀錄。發布驗收需在專用主機設定 `MAZ_ENV_TESTS=1` 並執行 `toolkit/tests/acceptance_set.py run --mode release --env-log scratch/logs/NAME.log`。該套件會額外執行 17 組控制測試，跳過或未執行的案例會阻擋驗收。涵蓋 23 組的部分案例仍不足以證明每條要求都通過。
+`toolkit/tools/acceptance_run.py` 與 `toolkit/tests/acceptance_set.py run` 預設採 `--mode regression`，只判斷已評估群組。發布時加 `--mode release`，要求整體通過、獨立覆核完成且沒有待處理或未評估項目。目前樣本無法涵蓋全部要求，發布判定也一律列出尚未完成的 v0.1b 真實模型驗收（`live_model_acceptance`），所以發布驗收必定回傳 1。兩個模式都保留評估紀錄。發布驗收需在專用主機設定 `MAZ_ENV_TESTS=1` 並執行 `toolkit/tests/acceptance_set.py run --mode release --env-log scratch/logs/NAME.log`。該套件會額外執行 17 組控制測試，跳過或未執行的案例會阻擋驗收。涵蓋 23 組的部分案例仍不足以證明每條要求都通過。
 
-倉庫自己的樣本（`samples/object-authz`）有一組基準答案與七次執行。下面兩個指令是樣本維護者用的，放在 `toolkit/tests/` 而不是工具目錄：它會以樣本負責人的身分確認清單項目並簽發測試授權，這是工具包自己不做的事。
+倉庫自己的樣本（`samples/object-authz`）有 v0.1 基準答案（`ground-truth.json`，七次執行，其中一次是故障注入的無法判定執行）；v0.2 另有 `ground-truth-v0.2.json` 的兩次執行。下面兩個指令是樣本維護者用的，放在 `toolkit/tests/` 而不是工具目錄：它會以樣本負責人的身分確認清單項目並簽發測試授權，這是工具包自己不做的事。
 
 - **一次跑完七次掃描並評估**（需要 Docker 與 Supabase CLI，要跑七個堆疊的時間）：
 
@@ -190,6 +191,6 @@ AWS_REGION=ap-southeast-1 MAZ_LIVE_MODEL_TESTS=1 scratch/bedrock/bin/python -I t
 
 檢查依序呼叫 STS GetCallerIdentity、Bedrock ListFoundationModels 和 InvokeModel。只接受新加坡區域目錄中唯一啟用且支援隨需文字推論的 Anthropic Claude Opus 4.8，無法確認時停止。成功須取得結構化結果與用量。SDK 的連線和讀取逾時分別為 5 秒與 50 秒。這是獨立的整合測試，尚未核實定價、資料保留條件與掃描總時限，因此未加入一般掃描的 `--model` 清單。
 
-[候選簽署流程](.github/workflows/candidate.yml)須先經獨立審查部署在受保護的 main。確認基準答案覆核、發布證據與最新提交均已核准後，從 main 以 `gh workflow run candidate.yml --ref main -f pr=207 -f sha="$(gh pr view 207 --json headRefOid --jq .headRefOid)"` 啟動。流程核對來源、基底、核准、合併狀態、三版快速測試、E1、發布驗收和 audit，以及對應執行次數的唯一產物。簽署工作只接收摘要和候選資料。驗章會重新下載比對，並限制 GitHub 託管執行器、工作流程與 main 版本。只有 verify 實際成功且提交與基底仍相符時才可採用。跳過、缺件、重跑後證據過期或僅有本機雜湊均不算通過。
+[候選簽署流程](.github/workflows/candidate.yml)須先經獨立審查部署在受保護的 main。確認基準答案覆核、發布證據與最新提交均已核准後，從 main 以 `gh workflow run candidate.yml --ref main -f pr=PR編號 -f sha="$(gh pr view PR編號 --json headRefOid --jq .headRefOid)"` 啟動。流程核對來源、基底、核准、合併狀態、三版快速測試、E1、發布驗收和 audit，以及對應執行次數的唯一產物。簽署工作只接收摘要和候選資料。驗章會重新下載比對，並限制 GitHub 託管執行器、工作流程與 main 版本。只有 verify 實際成功且提交與基底仍相符時才可採用。跳過、缺件、重跑後證據過期或僅有本機雜湊均不算通過。
 
 候選證明記錄通過檢查的 PR 建置產物及工作編號。它不證明可重現建置，也不取代合併至 main 後的來源證明。人工覆核內容仍須另外查驗。

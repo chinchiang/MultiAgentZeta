@@ -35,7 +35,7 @@ bash toolkit/tools/supply-chain.sh scratch/audit-001 --images
 
 ## 更新與回復
 
-1. Dependabot 每週檢查 GitHub Actions 和 Rust。維護者每週在只安裝鎖定套件的虛擬環境執行 `.venv/bin/python -I -m pip list --outdated --only-binary=:all:`，同步查核支援矩陣中映像與工具的上游公告。收到 Critical 或停止支援通知即暫停相關發布並優先處理。
+1. Dependabot 每週檢查 GitHub Actions、Rust（`rust/`）、Python（pip，倉庫根目錄）與重建用的 Go 模組（`toolkit/rebuild/`）；它提出的 Python 與 Go 更新仍須依第 2 步同步雜湊鎖定檔與重建鎖定值。維護者每週在只安裝鎖定套件的虛擬環境執行 `.venv/bin/python -I -m pip list --outdated --only-binary=:all:`，同步查核支援矩陣中映像與工具的上游公告。收到 Critical 或停止支援通知即暫停相關發布並優先處理。
 2. 用 PR 更新。Python 同步宣告及 lock，逐項核對上游 wheel 雜湊與支援的 Python 版本。Rust 審查 Cargo.lock 來源、校驗碼與新增建置腳本。映像以供應商版本、平台及摘要核對，動作核對官方提交完整 SHA。同步更新 `toolkit/support-matrix.json` 的固定內容、測試紀錄與回復方式，遵守文件版本規則。禁止自動合併。
 3. 在新環境重跑鎖定安裝、快速測試、文件檢查與完整供應鏈檢查。映像改動另跑 E1 相容測試。比對前後清單、缺口和公告，將執行連結與回復目標附在 PR。
 4. 發生回歸時停止部署，保留失敗證據。在修復分支用 `git revert <更新提交>` 一併還原鎖定檔、設定及矩陣，依規則另升文件版本，再走相同檢查與審查。前版若已撤回或無法通過現行門檻，維持停發並向前修補。
@@ -58,7 +58,7 @@ approved = 2026-01-01
 expires = 2026-01-15
 ```
 
-程式只檢查欄位與帳號字串。儲存庫管理者須保護 main、要求獨立審查、更新後撤銷舊核准，並核對核准者與 PR 實際身分。把 supply-chain 的 audit 設為必要檢查前先處理既有阻擋項，否則所有未解決它們的 PR 都會受阻。政策、工作流程和檢查器的變更同樣需要審查。
+程式只檢查欄位與帳號字串。儲存庫管理者須保護 main、要求獨立審查、更新後撤銷舊核准，並核對核准者與 PR 實際身分。main 規則已要求 supply-chain 的 audit 通過；有既有阻擋項時，所有未解決它們的 PR 都無法合併。政策、工作流程和檢查器的變更同樣需要審查。
 
 ## 來源證明
 
@@ -67,7 +67,7 @@ PR、main 推送、每日排程與手動執行都跑 audit。失敗時盡可能�
 ```sh
 gh attestation verify maz-secrets --repo chinchiang/MultiAgentZeta \
   --signer-workflow chinchiang/MultiAgentZeta/.github/workflows/supply-chain.yml \
-  --source-ref refs/heads/main --source-digest "$EXPECTED_COMMIT"
+  --source-ref refs/heads/main --source-digest "$EXPECTED_COMMIT" --deny-self-hosted-runners
 ```
 
 ## Sprint 3 候選版本的驗收限制

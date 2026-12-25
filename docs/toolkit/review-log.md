@@ -1,6 +1,6 @@
 # 多代理 AI 輔助程式開發測試工具包：審查處置紀錄
 
-> **版本**：v1.4.224（四份文件共用版本號）
+> **版本**：v1.4.225（四份文件共用版本號）
 > **修訂日期**：2026-12-26（臺灣時間）
 > **文件狀態**：架構設計草案，非已實作或已驗證的聲明。
 > **文件組合**：規格 [`spec.md`](spec.md)、設計說明 [`design-notes.md`](design-notes.md)、審查處置紀錄 [`review-log.md`](review-log.md)、《v0.1 最小範圍》 [`v0.1-scope.md`](v0.1-scope.md)
@@ -289,6 +289,7 @@
 | v1.4.222 | 2026-12-25 | 規格、設計說明與審查紀錄：E1 每輪自行產生 JWT secret 與 secret API key 並於啟動後核對（〈定義：E1 隔離〉堆疊憑證），宿主機入口只放行執行工具的同一使用者，新增判定所讀的資料庫物件檢查（一般資料表、無 rule、無 login 或非 supabase_admin 事件觸發器、pg_catalog 無非系統物件），資料庫預設密碼列為隔離未涵蓋範圍；TK-EVD-002 的 Markdown 跳脫擴及反斜線、方括號與驚嘆號，以鎖定的 CommonMark 渲染器驗收；supply_chain.py 把 pyproject 的 test extra 標為測試用依賴（markdown-it-py 4.4.0、mdurl 0.1.2）。 |
 | v1.4.223 | 2026-12-25 | 收斂 v0.1 發布門檻與規格範圍：acceptance.release_blockers 與 release_readiness 區分 scope=v0.1 與 scope=full，預設 v0.1 僅以 v0.1 必做項目阻擋（含基準答案覆核、逐條獨立覆核與 v0.1b 真實模型），將 E2 擁有權、基準線與多專案信賴區間忠實記錄於 deferred_controls，並統一兩處對 baseline 的判定。改動 release-checklist.md；其餘四份只更新檔頭。 |
 | v1.4.224 | 2026-12-26 | 補齊支援矩陣與供應鏈工具核對：support-matrix.json 納入 syft 1.58.0 與 gitleaks 8.30.1（含壓縮檔與執行檔 SHA-256 及變更紀錄）及 python_versions；supply-chain.sh 統一自支援矩陣讀取三套掃描工具並同步核對壓縮檔與解壓後執行檔摘要；修正 forward.py 讀取 /proc/net/tcp 未關閉檔案的 ResourceWarning。四份文件只更新檔頭與修訂紀錄。 |
+| v1.4.225 | 2026-12-26 | 文件與現況同步：規格的原型執行流程圖補上支援矩陣外版本、威脅清單、本機專案機密掃描與報告後寫回跨輪狀態，部署圖補上映像守門、建置身分的 docker exec 與只放行同一使用者的回送入口，有界回饋圖補上單輪上限停止，〈定義：工作階段〉改指「原型執行流程」圖；GLOSSARY 的 E1 隔離與觀測者身分、ADR-0002（python_versions）與 ADR-0006（堆疊憑證）、本檔的 ADR 連結與操作文件表、安全基線、信任邊界、權限表、發布檢查表（--requirements 屬 acceptance_run.py）與映像公告紀錄的歷史標示一併更新；README 與 SECURITY.md 同步 E1 行為、Dependabot 範圍、main 規則、驗章旗標與樣本說明。 |
 
 ## 5. 已取消的宣稱
 
