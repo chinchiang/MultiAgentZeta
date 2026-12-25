@@ -13,10 +13,14 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: candidate-${{ inputs.pr }}
+  cancel-in-progress: false
+
 jobs:
   prepare:
     if: github.repository == 'chinchiang/MultiAgentZeta' && github.ref == 'refs/heads/main' && github.ref_protected
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -40,7 +44,7 @@ jobs:
   sign:
     needs: prepare
     if: github.repository == 'chinchiang/MultiAgentZeta' && github.ref == 'refs/heads/main' && github.ref_protected
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -57,7 +61,8 @@ jobs:
 
   verify:
     needs: [prepare, sign]
-    runs-on: ubuntu-24.04
+    if: github.repository == 'chinchiang/MultiAgentZeta' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read

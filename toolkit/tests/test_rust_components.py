@@ -117,7 +117,16 @@ class RustSecretsParityTests(unittest.TestCase):
 
     def test_the_inputs_v1_missed_are_masked_alike(self):
         # #109 and the review of 2026-12-07: what the Python scanner masks and maz-secrets v1 did not
-        self.assert_same(['\u017fecret_x: \'abcdefghijklmn\'', '_postgres://user:hunter2pass@db\'', 'sk-proj-' + 'a' * 16,
+        import base64
+        b64 = lambda s: base64.urlsafe_b64encode(s.encode()).decode().rstrip('=')  # noqa: E731
+        ws_jwt = f'{b64(" { \"alg\": \"HS256\" } ")}.{b64("{ \"role\": \"service_role\" }")}.sig0123456789'
+        self.assert_same([
+            '{"API_KEY": "my_secret_value_123"}',
+            "{'DB_PASSWORD': 'another_secret_456'}",
+            f'auth={ws_jwt}',
+            'github_pat_11ABCDEFG0123456789_abcdefghijklmnop',
+            'xgithub_pat_11ABCDEFG0123456789_abcdefghijklmnop',
+            '\u017fecret_x: \'abcdefghijklmn\'', '_postgres://user:hunter2pass@db\'', 'sk-proj-' + 'a' * 16,
                           '-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END nothing\n-----BEGIN RSA PRIVATE KEY-----',
                           'PASSWORD = \'abcdefghijklmnop\u3000', 'API_KEY=\u2028"abcdefghijklmnop"', *JWT_EDGE_CASES])
 

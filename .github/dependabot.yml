@@ -8,3 +8,11 @@ updates:
     directory: /rust
     schedule:
       interval: weekly
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: gomod
+    directory: /toolkit/rebuild
+    schedule:
+      interval: weekly

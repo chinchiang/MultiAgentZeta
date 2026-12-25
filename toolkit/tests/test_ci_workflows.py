@@ -68,6 +68,10 @@ class EnvTestsTriggerOnRustChanges(unittest.TestCase):
             self.assertIn('persist-credentials: false', (WORKFLOWS / name).read_text())
         self.assertIn('  audit:', supply)
         self.assertNotIn('continue-on-error:', supply)
+        self.assertIn("github.repository == 'chinchiang/MultiAgentZeta' && github.ref_protected", supply)
+        self.assertEqual(concurrency('supply-chain.yml'),
+                         ('${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}',
+                          "${{ github.event_name == 'pull_request' }}"))
         self.assertIn('env_tests.py --ci-groups', env)
 
     def test_rtm_check_fails_on_missing_or_stale_markdown(self):

@@ -12,6 +12,7 @@ mounted and no variable of this process is passed in. The container is removed w
 The record is free of command output except for the last lines of each command, which are untrusted text.
 """
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -183,6 +184,9 @@ def run(project_dir, name, image, commands, limit):
     the first command that did not. `removed` says whether the container is gone."""
     record = {'image': image, 'user': USER, 'network': 'none', 'limits': dict(limit),
               'not_covered': list(NOT_COVERED), 'commands': [], 'problem': None, 'removed': False}
+    if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+', name):
+        record.update(problem=f'invalid sandbox container name: {name!r}', removed=True)
+        return record
     if ',' in str(project_dir):
         record.update(problem='the source path holds a comma and cannot be mounted', removed=True)
         return record
@@ -216,5 +220,5 @@ def run(project_dir, name, image, commands, limit):
     finally:
         _docker(['kill', name])
         _docker(['rm', '-f', name])
-        code, listed = _docker(['ps', '-a', '--filter', f'name=^{name}$', '--format', '{{.Names}}'])
+        code, listed = _docker(['ps', '-a', '--filter', f'name=^{re.escape(name)}$', '--format', '{{.Names}}'])
         record['removed'] = code == 0 and not listed

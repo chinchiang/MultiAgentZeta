@@ -45,7 +45,12 @@ def check_allowlist(entry, allowlist):
         endpoint = entry.get('endpoint')
         parsed = urlparse(endpoint) if isinstance(endpoint, str) else None
         if parsed is None or parsed.scheme != 'local':
+            scheme = parsed.scheme.lower() if parsed is not None and parsed.scheme else ''
             host = parsed.hostname if parsed is not None else None
+            if parsed is None or parsed.username is not None or parsed.password is not None:
+                return False, 'endpoint URL must not contain userinfo (TK-RTE-005)'
+            if scheme != 'https' and not (scheme == 'http' and host in ('127.0.0.1', '::1', 'localhost')):
+                return False, f'endpoint scheme {scheme!r} is not allowed (TK-RTE-005)'
             allowed = {h.strip().lower() for h in allowed_hosts if isinstance(h, str) and h.strip()}
             if not host or host.lower() not in allowed:
                 return False, f'endpoint host {host!r} is not in network_allowlist (TK-RTE-005)'

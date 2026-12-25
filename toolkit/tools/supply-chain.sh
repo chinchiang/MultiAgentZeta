@@ -27,12 +27,12 @@ git ls-files --others --exclude-standard -z -- toolkit rust docs .github SECURIT
 tar -cf - --null -T "$work/tracked" | tar -xf - -C "$work/source"
 git rev-parse HEAD > "$out/base-commit"
 (cd "$work/source" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$out/source.sha256"
-# Syft recognizes requirements.txt. Keep all conditional dependencies in the inventory.
-sed -nE 's/^([a-zA-Z0-9_.-]+==[0-9.]+).*/\1/p' toolkit/requirements.lock > "$work/source/requirements.txt"
+# Syft recognizes requirements.txt. Keep all locked dependencies (including bedrock.lock) in the inventory.
+sed -nE 's/^([a-zA-Z0-9_.-]+==[0-9.]+).*/\1/p' toolkit/requirements.lock toolkit/bedrock.lock | sort -u > "$work/source/requirements.txt"
 root=$PWD
 .venv/bin/python -I toolkit/tools/supply_chain_evidence.py inventory "$out" > "$work/images"
 export SYFT_CHECK_FOR_APP_UPDATE=false
-export TRIVY_CACHE_DIR="${TRIVY_CACHE_DIR:-$HOME/.cache/trivy}"
+export TRIVY_CACHE_DIR="$work/maz-cache"
 cd "$work"
 blocked=0
 ./gitleaks dir source --redact=100 --no-banner --exit-code 10 --report-format json --report-path "$out/secrets.json" || {

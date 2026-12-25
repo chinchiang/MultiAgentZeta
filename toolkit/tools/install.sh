@@ -6,6 +6,7 @@ python_bin=${PYTHON:-python3}
 "$python_bin" -I -c 'import platform, sys
 if sys.implementation.name != "cpython" or sys.version_info[:2] not in ((3,12),(3,13),(3,14)) or (sys.platform, platform.machine()) != ("linux","x86_64"):
     sys.exit("requires Linux x86_64 CPython 3.12–3.14")'
+rm -rf .venv
 "$python_bin" -I -m venv --without-pip .venv
 .venv/bin/python -I - <<'PY'
 import hashlib

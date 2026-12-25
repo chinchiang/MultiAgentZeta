@@ -673,10 +673,15 @@ def vendor_fixes():
     ffi = []
     url = 'https://api.github.com/repos/libffi/libffi/security-advisories?per_page=100'
     seen = set()
+    gh_headers = {'Accept': 'application/vnd.github+json', 'User-Agent': 'MultiAgentZeta-supply-chain'}
+    token = os.environ.get('GITHUB_TOKEN') or os.environ.get('GH_TOKEN')
+    if token:
+        gh_headers['Authorization'] = f'Bearer {token}'
     for _ in range(10):
         require(url not in seen, 'repeated libffi cursor')
         seen.add(url)
-        with urllib.request.urlopen(url, timeout=45) as response:
+        req = urllib.request.Request(url, headers=gh_headers)
+        with urllib.request.urlopen(req, timeout=45) as response:
             rows = transport.loads_bounded(transport.read_bounded(response, 8 * 1024 * 1024))
             link = response.headers.get('Link', '')
         require(isinstance(rows, list), 'invalid advisory page')

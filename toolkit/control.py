@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -67,9 +68,18 @@ def write(path, doc, source_root, what='record'):
     what names the record in errors."""
     path = outside_source(path, source_root, what)
     path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(path.name + '.partial')  # written whole, then renamed: never half a record
-    partial.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    os.replace(partial, path)
+    # Unique temp file in the same directory, then atomic rename: never half a record and no concurrent clobber.
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f'.{path.name}.', suffix='.partial')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(json.dumps(doc, ensure_ascii=False, indent=2) + '\n')
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     return file_digest(path)
 
 

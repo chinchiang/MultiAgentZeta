@@ -12,6 +12,7 @@ import socketserver
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from toolkit import transport
@@ -57,7 +58,64 @@ def digest_reference(image, digest):
     return image.rsplit(':', 1)[0] + '@' + digest
 
 
-def pinned_request(method, path, body, images, verify_start=None):
+def _inside(path, directory):
+    return path == directory or directory in path.parents
+
+
+def _enforce_host_config(request, *, host_limits=None, project_dir=None):
+    """TK-SBX-001, TK-SBX-002, TK-SBX-003, TK-SBX-005. Enforce container isolation and resource limits at creation time,
+    before `supabase start` runs untrusted migrations and seed scripts."""
+    host = request.get('HostConfig')
+    if host is not None and not isinstance(host, dict):
+        raise ValueError('invalid container HostConfig')
+    if host is not None:
+        if host.get('Privileged'):
+            raise ValueError('privileged containers are not allowed')
+        if host.get('CapAdd'):
+            raise ValueError('added Linux capabilities are not allowed')
+        if host.get('Devices'):
+            raise ValueError('host device mounts are not allowed')
+        if host.get('PidMode'):
+            raise ValueError('custom PidMode is not allowed')
+        ipc_mode = host.get('IpcMode')
+        if isinstance(ipc_mode, str) and (ipc_mode == 'host' or ipc_mode.startswith('container:')):
+            raise ValueError('shared IpcMode is not allowed')
+        root = Path(project_dir).resolve() if project_dir is not None else None
+        toolkit_dir = Path(__file__).resolve().parent
+        for bind in host.get('Binds') or ():
+            if not isinstance(bind, str):
+                raise ValueError('invalid bind mount specification')
+            src, _, rest = bind.partition(':')
+            dst = rest.partition(':')[0]
+            if src.endswith('docker.sock') or dst.endswith('docker.sock'):
+                raise ValueError('mounting the Docker control socket is not allowed')
+            if root is not None and src.startswith('/'):
+                resolved = Path(src).resolve()
+                if resolved.name == 'docker.sock' or not _inside(resolved, root) or _inside(resolved, toolkit_dir) or _inside(toolkit_dir, resolved):
+                    raise ValueError('bind mount outside the project under test is not allowed')
+        for mount in host.get('Mounts') or ():
+            if not isinstance(mount, dict):
+                raise ValueError('invalid mount specification')
+            src = str(mount.get('Source', ''))
+            dst = str(mount.get('Target', ''))
+            kind = mount.get('Type')
+            if src.endswith('docker.sock') or dst.endswith('docker.sock'):
+                raise ValueError('mounting the Docker control socket is not allowed')
+            if kind == 'bind' and root is not None:
+                if not src:
+                    raise ValueError('bind mount without source is not allowed')
+                resolved = Path(src).resolve()
+                if resolved.name == 'docker.sock' or not _inside(resolved, root) or _inside(resolved, toolkit_dir) or _inside(toolkit_dir, resolved):
+                    raise ValueError('bind mount outside the project under test is not allowed')
+    if host_limits is not None:
+        host = request.setdefault('HostConfig', {})
+        host['NanoCpus'] = int(host_limits['cpus'] * 10**9)
+        host['Memory'] = host_limits['memory_mb'] * 2**20
+        host['MemorySwap'] = host['Memory']
+        host['PidsLimit'] = host_limits['pids']
+
+
+def pinned_request(method, path, body, images, verify_start=None, *, host_limits=None, project_dir=None):
     """TK-SUP-002. Replace a mutable tag with the local image ID verified before startup."""
     endpoint = re.sub(r'^/v[0-9.]+/', '/', unquote(urlsplit(path).path)).rstrip('/')
     derived = any(tag.endswith('.invalid/supabase/kong:2.8.1') for tag in images)
@@ -80,6 +138,7 @@ def pinned_request(method, path, body, images, verify_start=None):
                 raise ValueError('container image outside the support matrix')
             if image == KONG_CLI_TAG or image.endswith('.invalid/supabase/kong:2.8.1'):
                 _configure_kong(request, derived=derived)
+            _enforce_host_config(request, host_limits=host_limits, project_dir=project_dir)
             request['Image'] = images[image]
             return json.dumps(request).encode()
     return body
@@ -141,7 +200,8 @@ class _Request(BaseHTTPRequestHandler):
         self.close_connection = True
         try:
             body = self.read_body()
-            body = pinned_request(self.command, self.path, body, self.server.images, self.server.verify_start)
+            body = pinned_request(self.command, self.path, body, self.server.images, self.server.verify_start,
+                                  host_limits=self.server.host_limits, project_dir=self.server.project_dir)
         except AbsentService:
             # Return Docker's missing-container status without forwarding a start.
             self.send_error(404, 'No such container')
@@ -181,13 +241,15 @@ class _Request(BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def guard(images, verify_start):
+def guard(images, verify_start, *, host_limits=None, project_dir=None):
     with tempfile.TemporaryDirectory() as directory:
         path = directory + '/docker.sock'
         with socketserver.ThreadingUnixStreamServer(path, _Request) as server:
             server.daemon_threads = True
             server.images = images
             server.verify_start = verify_start
+            server.host_limits = host_limits
+            server.project_dir = project_dir
             server.denied = False
             thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
             thread.start()

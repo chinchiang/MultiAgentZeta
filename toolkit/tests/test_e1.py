@@ -860,6 +860,54 @@ class IsolationProblems(unittest.TestCase):
             with self.subTest(containers=containers):
                 self.assertTrue(e1.isolation_problems({'Internal': True}, containers, 'maz_e1_p', self.PROJECT, self.TOOLKIT))
 
+    def test_extra_capabilities_devices_pid_ipc_and_symlink_mounts_are_problems(self):
+        for field, value, needle in (
+            ('CapAdd', ['SYS_ADMIN'], 'capabilities'),
+            ('Devices', [{'PathOnHost': '/dev/kvm'}], 'devices'),
+            ('PidMode', 'host', 'PidMode'),
+            ('IpcMode', 'host', 'IpcMode'),
+        ):
+            with self.subTest(field=field):
+                found = self.problems(HostConfig={field: value})
+                self.assertTrue(any(needle in p for p in found), found)
+        with tempfile.TemporaryDirectory() as d:
+            proj = Path(d) / 'proj'
+            proj.mkdir()
+            outside = Path(d) / 'secret.txt'
+            outside.write_text('secret')
+            link = proj / 'link.txt'
+            link.symlink_to(outside)
+            net, containers = isolated_stack('p', Mounts=[{'Type': 'bind', 'Source': str(link), 'Destination': '/x'}])
+            found = e1.isolation_problems(net, containers, 'maz_e1_p', proj, self.TOOLKIT)
+            self.assertTrue(any('outside the project' in p for p in found), found)
+
+    def test_source_digest_and_clear_refuse_symlinks_and_bad_project_id(self):
+        with tempfile.TemporaryDirectory() as d:
+            proj = Path(d) / 'proj'
+            (proj / 'supabase').mkdir(parents=True)
+            outside = Path(d) / 'outside.txt'
+            outside.write_text('outside')
+            (proj / 'bad_link').symlink_to(outside)
+            with self.assertRaisesRegex(ValueError, 'symlink'):
+                e1.source_digest(proj)
+            (proj / 'bad_link').unlink()
+            (proj / 'supabase' / 'config.toml').write_text('project_id = "../evil"\n')
+            with self.assertRaisesRegex(RuntimeError, 'project_id'):
+                e1.clear(proj)
+
+    def test_read_status_rejects_non_loopback_api_url(self):
+        import subprocess
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            proj = Path(d) / 'proj'
+            (proj / 'supabase').mkdir(parents=True)
+            (proj / 'supabase' / 'config.toml').write_text('project_id = "ok"\n[api]\nport = 54321\n')
+            env = e1.Environment(proj, 'ok', {}, 'supabase')
+            bad = subprocess.CompletedProcess([], 0, '{"API_URL": "http://169.254.169.254:54321", "ANON_KEY": "k"}', '')
+            with mock.patch.object(e1, '_run', return_value=bad):
+                with self.assertRaisesRegex(e1._Stop, 'does not target the local E1 relay'):
+                    e1._read_status(env)
+
 
 class Relays(unittest.TestCase):
     """〈定義：E1 隔離〉 宿主機入口: toolkit.forward.Relay, against a server on the loopback interface."""
@@ -1957,7 +2005,7 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
             if 'psql' in cmd:
                 return 1, '', 'ERROR:  relation "pg_extension" does not exist'
             if cmd[1:2] == ['status']:
-                return 0, '{"API_URL": "http://127.0.0.1:1", "ANON_KEY": "k"}', ''
+                return 0, '{"API_URL": "http://127.0.0.1:54321", "ANON_KEY": "k"}', ''
             return self.inspected(cmd) or (0, '', '')
         self.run_commands(answer)
         result = e1.prepare(failing_copy(self.tmp.name), matrix=self.matrix)
@@ -1968,7 +2016,7 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
     def start_with(self, **changes):
         def answer(cmd):
             if cmd[1:2] == ['status']:
-                return 0, '{"API_URL": "http://127.0.0.1:1", "ANON_KEY": "k"}', ''
+                return 0, '{"API_URL": "http://127.0.0.1:54321", "ANON_KEY": "k"}', ''
             return self.inspected(cmd, **changes) or (0, '', '')
         self.run_commands(answer)
         return e1.prepare(failing_copy(self.tmp.name), matrix=self.matrix)
@@ -2000,7 +2048,7 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
             if cmd[:2] == ['docker', 'update']:
                 return 1, '', 'Error response from daemon: Cannot update container'
             if cmd[1:2] == ['status']:
-                return 0, '{"API_URL": "http://127.0.0.1:1", "ANON_KEY": "k"}', ''
+                return 0, '{"API_URL": "http://127.0.0.1:54321", "ANON_KEY": "k"}', ''
             return self.inspected(cmd) or (0, '', '')
         self.run_commands(answer)
         result = e1.prepare(failing_copy(self.tmp.name), matrix=self.matrix)
@@ -2018,7 +2066,7 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
     def test_isolation_that_cannot_be_inspected_blocks_service_init(self):
         def answer(cmd):
             if cmd[1:2] == ['status']:
-                return 0, '{"API_URL": "http://127.0.0.1:1", "ANON_KEY": "k"}', ''
+                return 0, '{"API_URL": "http://127.0.0.1:54321", "ANON_KEY": "k"}', ''
             return 0, '', ''  # docker inspect prints nothing
         self.run_commands(answer)
         result = e1.prepare(failing_copy(self.tmp.name), matrix=self.matrix)

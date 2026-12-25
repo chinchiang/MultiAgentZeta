@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   audit:
     # Policy limit includes locked rebuilds, direct and SBOM advisory scans.
@@ -45,6 +49,8 @@ jobs:
 
       - name: Build and check dependencies and pinned images
         id: build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           bash toolkit/tools/supply-chain.sh "$RUNNER_TEMP/evidence" --images
           echo "digest=sha256:$(sha256sum "$RUNNER_TEMP/evidence/audit/maz-secrets" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -77,7 +83,7 @@ jobs:
   provenance:
     timeout-minutes: 10
     needs: audit
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'chinchiang/MultiAgentZeta' && github.ref_protected
     runs-on: ubuntu-26.04
     permissions:
       contents: read

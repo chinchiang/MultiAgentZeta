@@ -174,7 +174,7 @@ class _RestAdapter:
         if answer.outcome != 'answered':
             raise ProbeUndetermined(f'the probe got no final content: {answer.outcome}')
         try:
-            parsed = json.loads(answer.content)
+            parsed = transport.loads_bounded(answer.content)
             structured = isinstance(parsed, dict) and parsed.get('ok') is True
         except (ValueError, RecursionError):
             structured = False

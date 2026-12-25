@@ -25,12 +25,14 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import quote, urlsplit
 
 from toolkit import declaration_map, forward, image_guard, kong_image, sandbox, transport
 
@@ -333,17 +335,35 @@ def load_recipe(project_dir):
 def source_digest(project_dir):
     """Digest of a sample project's source, for pinning in source_build.source_digest.
 
-    Covers every file except the BuildRecipe itself and dot-directories, which
+    Covers every regular file except the BuildRecipe itself and dot-directories, which
     hold tool state (the Supabase CLI writes supabase/.temp and supabase/.branches).
+    Refuses symlinks so untrusted source cannot point outside the project or at device files.
     """
     root = Path(project_dir)
+    files = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        current = Path(dirpath)
+        kept_dirs = []
+        for d in sorted(dirnames):
+            if d.startswith('.'):
+                continue
+            p = current / d
+            if stat.S_ISLNK(p.lstat().st_mode):
+                raise ValueError(f'symlink in project source: {p.relative_to(root).as_posix()}')
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+        for name in sorted(filenames):
+            p = current / name
+            rel = p.relative_to(root)
+            if rel.as_posix() == RECIPE_FILE:
+                continue
+            st = p.lstat()
+            if stat.S_ISLNK(st.st_mode):
+                raise ValueError(f'symlink in project source: {rel.as_posix()}')
+            if stat.S_ISREG(st.st_mode):
+                files.append((rel, p))
     h = hashlib.sha256()
-    for path in sorted(root.rglob('*')):
-        rel = path.relative_to(root)
-        if not path.is_file() or rel.as_posix() == RECIPE_FILE:
-            continue
-        if any(part.startswith('.') for part in rel.parts[:-1]):
-            continue
+    for rel, path in sorted(files, key=lambda item: item[0]):
         h.update(rel.as_posix().encode('utf-8') + b'\n')
         h.update(hashlib.sha256(path.read_bytes()).digest())
     return 'sha256:' + h.hexdigest()
@@ -374,14 +394,30 @@ def _trusted_tool(name, matrix):
 
 def _check_source(project_dir, recipe, matrix):
     sb = recipe['source_build']
-    pinned, actual = sb['source_digest'], source_digest(project_dir)
+    try:
+        pinned, actual = sb['source_digest'], source_digest(project_dir)
+    except (OSError, ValueError) as e:
+        raise _Stop(Blocked('source_build', f'cannot compute source_digest: {e}')) from e
     if pinned != actual:
         raise _Stop(Blocked('source_build',
                             f'source_digest does not match the confirmed recipe (pinned {pinned}, found {actual})'))
     if not isinstance(sb['tools'], list) or not sb['tools']:
         raise _Stop(Blocked('source_build', 'tools must list the tools the recipe needs'))
     tools = {name: _trusted_tool(name, matrix) for name in sb['tools']}
-    missing = [f for f in sb['lockfiles'] if not (Path(project_dir) / f).is_file()]
+    root = Path(project_dir).resolve()
+    missing = []
+    for f in sb['lockfiles']:
+        if not isinstance(f, str) or Path(f).is_absolute() or '..' in Path(f).parts:
+            missing.append(f)
+            continue
+        candidate = root / f
+        try:
+            st = candidate.lstat()
+        except OSError:
+            missing.append(f)
+            continue
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or not _inside(candidate.resolve(), root):
+            missing.append(f)
     if missing:
         raise _Stop(Blocked('source_build', f'lockfiles not found: {missing}'))
     return tools
@@ -434,7 +470,7 @@ def _build(project_dir, recipe, matrix):
     if not sb['build_commands']:
         return None
     pinned = matrix['build_images'][sb['build_image']]
-    record = sandbox.run(project_dir, f'maz_build_{_project_config(project_dir)["project_id"]}',
+    record = sandbox.run(project_dir, f'maz_build_{_project_id(project_dir)}',
                          build_runtime(pinned), sb['build_commands'],
                          sandbox.limits(sb['resources'])[0])
     output = '\n'.join(f'[build command {i}] exit {c["exit_code"]}, limit {c["limit"]}\n{c["output"]}'
@@ -548,6 +584,7 @@ def _local_docker_env(guard_socket=None):
     child = transport.docker_env()
     if child['DOCKER_HOST'] != transport.LOCAL_DOCKER or child.get('DOCKER_CONTEXT'):
         raise _CommandFailed('E1 image verification requires the default local Docker socket')
+    child.pop('SSH_AUTH_SOCK', None)
     if guard_socket:
         child['DOCKER_HOST'] = guard_socket
     return child
@@ -709,7 +746,8 @@ def _guarded_cli(env, command):
     aliases = {env.image_registry + "/" + CLI_CACHE[name]: value for name, value in env.image_ids.items()}
 
     try:
-        with image_guard.guard(aliases, lambda container: _verified_start(env, container)) as guard:
+        with image_guard.guard(aliases, lambda container: _verified_start(env, container),
+                               host_limits=STACK_LIMITS, project_dir=env.project_dir) as guard:
             result = _run(command, registry=env.image_registry, docker_host='unix://' + guard.server_address)
             if guard.denied:
                 raise _CommandFailed(f'CLI image guard: {guard.denied}')
@@ -845,6 +883,15 @@ def isolation_problems(network, containers, env_network, project_dir, toolkit_di
         settings = c.get('NetworkSettings') if isinstance(c.get('NetworkSettings'), dict) else {}
         if host.get('Privileged') is not False:
             problems.append(f'{name}: runs privileged')
+        if host.get('CapAdd'):
+            problems.append(f'{name}: adds Linux capabilities {host.get("CapAdd")}')
+        if host.get('Devices'):
+            problems.append(f'{name}: mounts host devices {host.get("Devices")}')
+        if host.get('PidMode'):
+            problems.append(f'{name}: uses custom PidMode {host.get("PidMode")!r}')
+        ipc_mode = host.get('IpcMode')
+        if isinstance(ipc_mode, str) and (ipc_mode == 'host' or ipc_mode.startswith('container:')):
+            problems.append(f'{name}: uses shared IpcMode {ipc_mode!r}')
         unlimited = sorted(k for k, v in expected.items() if host.get(k) != v)
         if unlimited:
             problems.append(f'{name}: resource limits not in force: {unlimited}')
@@ -858,6 +905,8 @@ def isolation_problems(network, containers, env_network, project_dir, toolkit_di
         if not isinstance(mounts, list):
             problems.append(f'{name}: mounts could not be read')
             continue
+        proj_root = Path(project_dir).resolve()
+        tool_root = Path(toolkit_dir).resolve()
         for m in mounts:
             m = m if isinstance(m, dict) else {}
             source, kind = str(m.get('Source', '')), m.get('Type')
@@ -866,8 +915,13 @@ def isolation_problems(network, containers, env_network, project_dir, toolkit_di
             elif kind in ('volume', 'tmpfs'):
                 continue
             else:
-                path = Path(source)
-                if not source or not _inside(path, project_dir) or _inside(path, toolkit_dir) or _inside(toolkit_dir, path):
+                try:
+                    path = Path(source).resolve() if source else None
+                except (OSError, ValueError):
+                    path = None
+                if path is not None and path.name == 'docker.sock':
+                    problems.append(f'{name}: mounts the Docker control socket')
+                elif path is None or not _inside(path, proj_root) or _inside(path, tool_root) or _inside(tool_root, path):
                     problems.append(f'{name}: mounts {source or "an unknown source"} from the host, '
                                     'outside the project under test')
     return problems
@@ -909,6 +963,12 @@ def _read_status(env):
                                       ('publishable', status.get('PUBLISHABLE_KEY'))) if k}
     if not env.api_url or not env.anon_key:
         raise _Stop(Blocked('service_init', 'stack status lacks the API URL or anon key'))
+    parsed = urlsplit(env.api_url)
+    expected_port = env.relays[0].port if env.relays else None
+    if (parsed.scheme != 'http' or parsed.hostname != '127.0.0.1' or parsed.port is None
+            or (expected_port is not None and parsed.port != expected_port)):
+        raise _Stop(Blocked('service_init',
+                            f'stack status API_URL {env.api_url!r} does not target the local E1 relay'))
 
 
 def _seeded_markers(env):
@@ -1055,7 +1115,10 @@ def _check_health(env):
         raise _Stop(Blocked('health', f'services not available: {down}'))
     results = []
     for op in env.recipe['health']['legit_operations']:
-        status, rows = _http('GET', f"{env.api_url}/rest/v1/{op['read']}?select=title&title=eq.{op['marker']}",
+        table = str(op.get('read', ''))
+        if not re.fullmatch(r'[a-z_][a-z0-9_]*', table):
+            raise _Stop(Blocked('health', f'invalid health check table name {table!r}'))
+        status, rows = _http('GET', f"{env.api_url}/rest/v1/{table}?select=title&title=eq.{quote(str(op['marker']), safe='')}",
                              _headers(env, op['identity']))
         ok = status == 200 and rows == [{'title': op['marker']}]
         results.append({'identity': op['identity'], 'read': op['read'], 'marker': op['marker'], 'ok': ok})
@@ -1461,7 +1524,9 @@ def clear(project_dir, matrix=None):
     another run holds the host's E1 lock (#117): then nothing is removed."""
     project_dir = Path(project_dir).resolve()
     try:
-        project_id = _project_config(project_dir)['project_id']
+        project_id = _project_id(project_dir)
+    except _Stop as stop:
+        raise RuntimeError(f'the project id cannot be read: {stop.blocked.reason}') from stop
     except (OSError, KeyError, tomllib.TOMLDecodeError) as e:
         raise RuntimeError(f'the project id cannot be read: {type(e).__name__}') from e
     taken = _take_host()

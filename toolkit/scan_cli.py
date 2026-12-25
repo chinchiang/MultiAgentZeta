@@ -6,6 +6,7 @@ import os
 import re
 import signal
 import socket
+import stat
 from pathlib import Path
 
 from toolkit import candidate_declarations, control, e1, environment, journal as run_journal, report, scan, scan_common, transport
@@ -39,7 +40,8 @@ def _seal(directory, created):
     _write_new(directory, SEAL, json.dumps({'sealed_at': scan_common._now(),
                                             'files': digests}, indent=2) + '\n', created)
     for name in (*names, SEAL):
-        (directory / name).chmod(0o444)
+        path = directory / name
+        path.chmod(stat.S_IMODE(path.stat().st_mode) & ~0o222)
 
 
 def _restore_feedback_state(done, err):

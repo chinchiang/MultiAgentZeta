@@ -127,6 +127,14 @@ class Run(unittest.TestCase):
                 self.assertNotIn(forbidden, text)
         self.assertEqual([run[i + 1] for i, a in enumerate(run) if a == '--env'], ['HOME=/work'])  # nothing of this process
 
+    def test_invalid_container_name_is_rejected_without_calling_docker(self):
+        docker = Docker()
+        with mock.patch.object(sandbox, '_docker', docker.docker), mock.patch.object(sandbox, '_exec', docker.exec):
+            rec = sandbox.run(Path('/work/sample'), 'bad$name.*', 'registry/busybox@sha256:' + 'a' * 64, ['make'], self.LIMIT)
+        self.assertIn('invalid sandbox container name', rec['problem'])
+        self.assertTrue(rec['removed'])
+        self.assertEqual(docker.commands, [])
+
     def test_unconfirmed_controllers_stop_before_any_build_or_removal(self):
         for reply in [(1, 'true true true'), (None, 'timeout'), (0, 'true true'),
                       (0, 'true false true'), (0, 'false true true'), (0, 'true true false')]:

@@ -599,6 +599,21 @@ class CommandLine(unittest.TestCase):
         self.assertIn('does not exist', done.stderr)
         self.assertEqual(self.written(), [])
 
+    def test_seal_respects_restrictive_umask_and_removes_write_bits(self):
+        import os
+        import stat
+        m, world = passing_read()
+        old_umask = os.umask(0o077)
+        try:
+            code, _, err, _ = self.run_main(m, world=world)
+        finally:
+            os.umask(old_umask)
+        self.assertEqual((code, err), (0, ''))
+        for name in (scan_cli.REPORT_JSON, scan_cli.REPORT_MARKDOWN, scan_cli.SEAL):
+            mode = stat.S_IMODE((self.out / name).stat().st_mode)
+            self.assertEqual(mode & 0o222, 0, f'{name} should be read-only: {oct(mode)}')
+            self.assertEqual(mode & 0o077, 0, f'{name} must not widen permissions beyond umask: {oct(mode)}')
+
 
 @needs_env
 class CommandLineEnv(unittest.TestCase):

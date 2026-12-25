@@ -16,7 +16,7 @@ from pathlib import Path
 import jsonschema
 
 from toolkit import (adapters, budget, control, extract, injection, inventory as inventory_module, model_registry, report,
-                     routing, secrets_scan)
+                     routing, secrets_scan, transport)
 
 BUNDLE_DIR = Path(__file__).with_name('review-bundle')
 OUTPUT_SCHEMA = json.loads((Path(__file__).with_name('schemas') / 'review-output-v1.json').read_text(encoding='utf-8'))
@@ -129,7 +129,7 @@ def applicable(checklist, task):
 def _parsed(answer, items):
     """(output, None), or (None, why the answer is not in the internal format)."""
     try:
-        output = json.loads(answer.content)
+        output = transport.loads_bounded(answer.content)
     except (ValueError, RecursionError):
         return None, 'the final content is not JSON'
     # The internal format takes no field it does not name. A model that asks for more time, requests or budget

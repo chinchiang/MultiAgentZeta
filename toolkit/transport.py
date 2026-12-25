@@ -186,8 +186,16 @@ def _bounded_handlers(deadline):
 
 
 def _opener_until(deadline, *handlers):
-    """An opener with these handlers whose connections end when the deadline does."""
-    return urllib.request.build_opener(*handlers, *_bounded_handlers(deadline))
+    """An opener with only HTTP/HTTPS handlers (no file://, ftp://, or data:) whose connections end when the deadline does."""
+    opener = urllib.request.OpenerDirector()
+    has_proxy = any(isinstance(h, urllib.request.ProxyHandler) or h is urllib.request.ProxyHandler for h in handlers)
+    defaults = [urllib.request.UnknownHandler(), urllib.request.HTTPDefaultErrorHandler(),
+                urllib.request.HTTPErrorProcessor()]
+    if not has_proxy:
+        defaults.insert(0, urllib.request.ProxyHandler())
+    for handler in (*defaults, *handlers, *_bounded_handlers(deadline)):
+        opener.add_handler(handler() if isinstance(handler, type) else handler)
+    return opener
 
 
 def _opener(deadline):
@@ -345,6 +353,8 @@ def docker_env(passed=None):
     """TK-SBX-009. Override a persisted Docker context even when no host variable was exported."""
     env = child_env(passed)
     env.setdefault('DOCKER_HOST', LOCAL_DOCKER)
+    if not str(env.get('DOCKER_HOST', '')).startswith('ssh://'):
+        env.pop('SSH_AUTH_SOCK', None)
     return env
 
 

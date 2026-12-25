@@ -174,3 +174,36 @@ class ImageGuard(unittest.TestCase):
                 actual[index] = replacement
             with patch.object(e1, '_run', return_value=CompletedProcess([], 0, ' '.join(actual))):
                 self.assertEqual(e1._verified_start(env, job), replacement is None)
+
+    def test_container_create_injects_limits_and_rejects_unsafe_host_config(self):
+        import tempfile
+        from pathlib import Path
+        images = {'repo:tag': 'sha256:' + '1' * 64}
+        with tempfile.TemporaryDirectory() as d:
+            proj = Path(d) / 'proj'
+            proj.mkdir()
+            (proj / 'ok.sql').write_text('-- ok\n')
+            body = json.dumps({'Image': 'repo:tag', 'HostConfig': {'Binds': [f'{proj}/ok.sql:/in:ro']}}).encode()
+            created = json.loads(image_guard.pinned_request(
+                'POST', '/v1.50/containers/create', body, images,
+                host_limits=e1.STACK_LIMITS, project_dir=proj))
+            hc = created['HostConfig']
+            self.assertEqual(hc['NanoCpus'], e1.STACK_LIMITS['cpus'] * 10**9)
+            self.assertEqual(hc['Memory'], e1.STACK_LIMITS['memory_mb'] * 2**20)
+            self.assertEqual(hc['MemorySwap'], hc['Memory'])
+            self.assertEqual(hc['PidsLimit'], e1.STACK_LIMITS['pids'])
+            for bad_hc in (
+                {'Privileged': True},
+                {'CapAdd': ['SYS_ADMIN']},
+                {'Devices': [{'PathOnHost': '/dev/sda'}]},
+                {'PidMode': 'host'},
+                {'IpcMode': 'host'},
+                {'Binds': ['/var/run/docker.sock:/var/run/docker.sock']},
+                {'Binds': [f'{d}:/escape:ro']},
+                {'Mounts': [{'Type': 'bind', 'Source': '/etc/passwd', 'Target': '/etc/passwd'}]},
+            ):
+                with self.subTest(bad_hc=bad_hc), self.assertRaises(ValueError):
+                    image_guard.pinned_request(
+                        'POST', '/v1.50/containers/create',
+                        json.dumps({'Image': 'repo:tag', 'HostConfig': bad_hc}).encode(),
+                        images, host_limits=e1.STACK_LIMITS, project_dir=proj)

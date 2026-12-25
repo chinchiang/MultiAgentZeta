@@ -30,7 +30,7 @@ from pathlib import Path
 from toolkit import control
 
 MIN_SALT_BYTES = 16  # minimum length of a project-level secret salt in the control zone
-RULE_VERSION = 'secret-rules-v4'  # v3: unquoted .env-style assigned secrets; v4: Supabase access tokens (sbp_)
+RULE_VERSION = 'secret-rules-v5'  # v3: unquoted .env; v4: sbp_; v5: quoted-key assigned_secret, general JWT, github_pat_
 VALIDITY = 'assumed_valid'  # TK-SEC-006: never verified, so never taken as expired
 TIME_LIMIT = 10.0  # seconds one scan may take before its result is not used (TK-SEC-002)
 FILE_LIMIT = 2 * 1024 * 1024  # bytes of one file that are scanned; a larger file is listed as not scanned
@@ -40,7 +40,7 @@ FILE_LIMIT = 2 * 1024 * 1024  # bytes of one file that are scanned; a larger fil
 # boundary before it and went unmasked.
 _B = r'(?<![A-Za-z0-9_])'
 _E = r'(?![A-Za-z0-9_])'
-_JWT = r'eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{10,}'
+_JWT = r'(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}'
 # (type, pattern, the group that is the secret). Order matters only where two rules could match one place.
 RULES = (
     ('private_key', re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----', re.S), 0),
@@ -48,13 +48,13 @@ RULES = (
     ('supabase_access_token', re.compile(_B + r'sbp_[A-Za-z0-9_]{20,}'), 0),  # a personal access token (#182)
     ('openai_key', re.compile(_B + r'sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}'), 0),
     ('google_api_key', re.compile(_B + r'AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])'), 0),
-    ('github_token', re.compile(_B + r'gh[pousr]_[A-Za-z0-9]{20,}'), 0),
+    ('github_token', re.compile(_B + r'(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,})'), 0),
     ('aws_access_key', re.compile(_B + r'AKIA[0-9A-Z]{16}' + _E), 0),
     ('jwt', re.compile(_JWT), 0),  # typed further by its payload, see _jwt_type
     ('connection_password', re.compile(_B + r'(?i:[a-z][a-z0-9+.-]*)://[^\s:/@\'"]+:([^\s@/\'"]{4,})@'), 1),
     ('assigned_secret', re.compile(
         r'(?i)' + _B + r'[A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|SERVICE_ROLE_KEY)[A-Z0-9_]*'
-        r'''\s*[:=]\s*["']([^"'\s<>]{12,})["']'''), 1),
+        r'''["']?\s*[:=]\s*["']([^"'\s<>]{12,})["']'''), 1),
     ('assigned_secret_unquoted', re.compile(
         r'(?i)' + _B + r'[A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|SERVICE_ROLE_KEY)[A-Z0-9_]*'
         r'''[ \t]*=[ \t]*([^\s"'<>()\[\]{}$,;#]{12,})(?=[ \t]*(?:#|\r|\n|$))'''), 1),
@@ -69,13 +69,12 @@ RULES = (
 # goes on after that stretch. Their small patterns are the classes of RULES, with the same flags.
 _PEM_HEAD = re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----')
 _PEM_TAIL = re.compile(r'-----END [A-Z ]*PRIVATE KEY-----')
-_JWT_WHOLE = re.compile(_JWT)
-_TOKEN_RUN = re.compile(r'[A-Za-z0-9_-]*')
+_TOKEN_PART = re.compile(r'[A-Za-z0-9_-]+')
 _SCHEME = re.compile(_B + r'(?i:[a-z][a-z0-9+.-]*)')  # the earliest start of a scheme, to the end of its stretch
 _CREDENTIALS = re.compile(r'://[^\s:/@\'"]+:([^\s@/\'"]{4,})@')
 _NAME = re.compile(r'(?i)' + _B + r'[A-Z0-9_]+')  # a whole name: _B allows no start inside one
 _KEYWORD = re.compile(r'(?i)SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|SERVICE_ROLE_KEY')
-_ASSIGNED = re.compile(r'''\s*[:=]\s*["']([^"'\s<>]{12,})["']''')
+_ASSIGNED = re.compile(r'''["']?\s*[:=]\s*["']([^"'\s<>]{12,})["']''')
 # assigned_secret_unquoted in three parts. Its value class holds '=' and every name character, so in
 # "SECRET=SECRET=…SECRET= x" each name reads the same value to the same end again (#171).
 _EQUALS = re.compile(r'[ \t]*=[ \t]*')
@@ -102,16 +101,22 @@ def _private_keys(text):
 
 
 def _jwts(text):
-    """(start, end, match) of RULES jwt. Its first part runs to the end of a stretch of token characters, the
-    same end for every "eyJ" in that stretch: when one fails, the later ones fail too."""
-    at = 0
-    while (start := text.find('eyJ', at)) != -1:
-        m = _JWT_WHOLE.match(text, start)
-        if m:
-            yield start, m.end(), m.group(0)
-            at = m.end()
-        else:
-            at = max(start + 1, _TOKEN_RUN.match(text, start).end())
+    """(start, end, match) of RULES jwt: three base64url segments separated by dots, not preceded by a token
+    character. Each maximal token run is visited at most three times, so the scan is linear in the text length."""
+    at, n = 0, len(text)
+    while (m1 := _TOKEN_PART.search(text, at)) is not None:
+        s1, e1 = m1.start(), m1.end()
+        if e1 - s1 >= 8 and e1 < n and text[e1] == '.':
+            m2 = _TOKEN_PART.match(text, e1 + 1)
+            if m2 and m2.end() - m2.start() >= 8 and m2.end() < n and text[m2.end()] == '.':
+                m3 = _TOKEN_PART.match(text, m2.end() + 1)
+                if m3 and m3.end() - m3.start() >= 10:
+                    yield s1, m3.end(), text[s1:m3.end()]
+                    at = m3.end()
+                    continue
+            at = e1 + 1
+            continue
+        at = e1 + 1 if e1 < n and text[e1] == '.' else e1
 
 
 def _connection_passwords(text):

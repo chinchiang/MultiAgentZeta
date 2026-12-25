@@ -148,6 +148,9 @@ def auth(cache, work):
            'GOPROXY': 'https://proxy.golang.org|direct', 'GIT_TERMINAL_PROMPT': '0'}
     def go(*args):
         subprocess.run(['go', *args], env=env, cwd=source, check=True, timeout=1200)
+    # Verify cached module digests before compiling or executing any Go code from GOPATH.
+    go('mod', 'download')
+    go('mod', 'verify')
     # An assembly include in gnark-crypto leaks the absolute module cache path even with -trimpath.
     check = fork / 'maz_fork_test.go'
     with check.open('xb') as stream:
@@ -160,7 +163,6 @@ def auth(cache, work):
     metadata = subprocess.check_output(['go', 'version', '-m', str(work / 'auth')], env=env, cwd=source,
                                        text=True, timeout=30)
     check_embedded_fork(metadata)
-    go('mod', 'verify')
     if any((source / file).read_bytes() != (LOCK / file).read_bytes() for file in ('go.mod', 'go.sum')):
         raise ValueError('Go lock changed')
     if os.environ.get('GITHUB_ACTIONS') == 'true':

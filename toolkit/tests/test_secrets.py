@@ -125,7 +125,7 @@ class TheScanner(unittest.TestCase):
         self.assertRegex(masked, r'^key = "<SECRET:supabase_secret:fp=[0-9a-f]{16}>"$')
         self.assertNotIn(IN_SOURCE, masked)
         self.assertNotIn(IN_SOURCE, everything(hits))
-        self.assertEqual((hits[0]['type'], hits[0]['line'], hits[0]['rule_version']), ('supabase_secret', 1, 'secret-rules-v4'))
+        self.assertEqual((hits[0]['type'], hits[0]['line'], hits[0]['rule_version']), ('supabase_secret', 1, 'secret-rules-v5'))
 
     def test_the_fingerprint_is_stable_for_a_project_and_depends_on_its_salt(self):
         # TK-SEC-005: a hash keyed with the project's salt
@@ -400,7 +400,7 @@ class NoValueIsKept(unittest.TestCase):
         from toolkit.tests.test_model_review_path import files, sample_inventory, REQUIREMENTS
         adapter = adapters.Replay(recorded())
         got = model_review.review(sample_inventory(), files(), REQUIREMENTS, adapter, data_context='public_approved_sample')
-        self.assertEqual(got['secrets']['rule_version'], 'secret-rules-v4')
+        self.assertEqual(got['secrets']['rule_version'], 'secret-rules-v5')
         self.assertTrue(all(t['secrets']['sent'] for t in got['tasks']))
 
     def test_scan_uses_control_zone_salt_not_manifest_id_and_blocks_when_missing(self):
@@ -504,8 +504,25 @@ class SecretsNextToNonAsciiText(unittest.TestCase):
                 self.assertEqual(SCANNER.scan(text), [])
 
     def test_the_rule_version_says_the_rules_changed(self):
-        self.assertEqual(secrets_scan.RULE_VERSION, 'secret-rules-v4')
-        self.assertEqual({h['rule_version'] for h in SCANNER.scan(NEXT_TO_CHINESE['aws_access_key'])}, {'secret-rules-v4'})
+        self.assertEqual(secrets_scan.RULE_VERSION, 'secret-rules-v5')
+        self.assertEqual({h['rule_version'] for h in SCANNER.scan(NEXT_TO_CHINESE['aws_access_key'])}, {'secret-rules-v5'})
+
+    def test_v5_catches_quoted_json_keys_whitespace_jwts_and_github_pat(self):
+        import base64
+        b64 = lambda s: base64.urlsafe_b64encode(s.encode()).decode().rstrip('=')  # noqa: E731
+        ws_jwt = f'{b64(" { \"alg\": \"HS256\" } ")}.{b64("{ \"role\": \"service_role\" }")}.sig0123456789'
+        self.assertFalse(ws_jwt.startswith('eyJ'))
+        json_text = '{"API_KEY": "my_secret_value_123", \'DB_PASSWORD\': \'another_secret_456\'}'
+        pat = 'github_pat_11ABCDEFG0123456789_abcdefghijklmnop'
+        for label, text, expected_types in (
+                ('json/dict quoted keys', json_text, ['assigned_secret', 'assigned_secret']),
+                ('whitespace service_role jwt', f'token={ws_jwt}', ['supabase_service_role_jwt']),
+                ('github fine-grained pat', f'tok={pat}', ['github_token'])):
+            with self.subTest(label):
+                masked, hits = SCANNER.mask(text)
+                self.assertEqual([h['type'] for h in hits], expected_types)
+                self.assertEqual(SCANNER.scan(masked), [])
+                self.assertEqual(hits, by_the_patterns(SCANNER, text))
 
 
 def assert_blocked_at_preflight(test, result, adapter, reason):
@@ -557,7 +574,7 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
         result, adapter = scripted_planted_run(self, IN_SOURCE)
         self.assertEqual(report.validate(result.report), [])
         reviewed = result.report['model_review']
-        self.assertEqual(reviewed['secrets']['rule_version'], 'maz-secrets-rules-v4')
+        self.assertEqual(reviewed['secrets']['rule_version'], 'maz-secrets-rules-v5')
         self.assertEqual(reviewed['secrets']['scanner'],
                          {'name': 'maz-secrets', 'binary_sha256': rust_bridge.file_sha256(binary)})
         self.assertTrue(all(t['secrets']['sent'] for t in reviewed['tasks']))
@@ -572,7 +589,7 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
         # It answers the check of its rules at preflight (an empty text), then fails on everything else with a
         # status that is not TOO_DEEP: a failure of any kind, in the middle of a run
         fake.write_text('#!/bin/sh\nrequest=$(cat)\ncase "$request" in\n'
-                        '  *\'"text": ""\'*) echo \'{"rule_version": "maz-secrets-rules-v4", "hits": []}\';;\n'
+                        '  *\'"text": ""\'*) echo \'{"rule_version": "maz-secrets-rules-v5", "hits": []}\';;\n'
                         f'  *) touch {marker}; exit 9;;\nesac\n')
         fake.chmod(0o755)
         with unittest.mock.patch.dict('os.environ', {'MAZ_MAZ_SECRETS_BIN': str(fake)}):
@@ -598,11 +615,11 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
         with unittest.mock.patch.dict('os.environ', {'MAZ_MAZ_SECRETS_BIN': str(self.stale())}):
             result, adapter = scripted_planted_run(self, IN_SOURCE)
         assert_blocked_at_preflight(self, result, adapter, "applies the rules 'maz-secrets-rules-v2'")
-        self.assertIn('maz-secrets-rules-v4', next(s for s in result.report['stages'] if s['stage'] == 'preflight')['reason'])
+        self.assertIn('maz-secrets-rules-v5', next(s for s in result.report['stages'] if s['stage'] == 'preflight')['reason'])
 
     def test_the_bridge_takes_no_answer_from_an_executable_with_other_rules(self):
         from toolkit import rust_bridge
-        for rules in ('maz-secrets-rules-v3', 'maz-secrets-rules-v5', ''):
+        for rules in ('maz-secrets-rules-v4', 'maz-secrets-rules-v6', ''):
             scanner = rust_bridge.RustScanner(b'x' * 32, binary=self.stale(rules))
             for call in (lambda: scanner.scan('t'), lambda: scanner.mask('t'), lambda: scanner.mask_batch(['t']), scanner.check):
                 with self.subTest(rules=rules), self.assertRaisesRegex(secrets_scan.ScanFailed, 'applies the rules'):

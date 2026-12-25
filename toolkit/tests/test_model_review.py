@@ -231,6 +231,14 @@ class SliceGuards(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'task kind'):
                     model_review.slice_of(bad_task, inv)
 
+    def test_parsed_rejects_json_nested_past_transport_limit(self):
+        from toolkit import adapters, transport
+        depth = transport.MAX_JSON_DEPTH + 10
+        deep_json = '[' * depth + ']' * depth
+        output, reason = model_review._parsed(adapters.Answer('answered', content=deep_json), [])
+        self.assertIsNone(output)
+        self.assertEqual(reason, 'the final content is not JSON')
+
 
 if __name__ == '__main__':
     unittest.main()

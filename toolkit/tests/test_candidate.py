@@ -21,8 +21,10 @@ class Candidate(unittest.TestCase):
         self.assertNotIn('pull_request', text)
         before, rest = text.split('  sign:')
         signer, after = rest.split('  verify:')
-        for block in (before, signer):
+        for block in (before, signer, after):
             self.assertIn("github.ref == 'refs/heads/main' && github.ref_protected", block)
+        self.assertNotIn('ubuntu-24.04', text)
+        self.assertIn('concurrency:', text)
         self.assertNotIn(': write', before + after)
         self.assertNotIn('run:', signer)
         self.assertNotIn('checkout', signer)

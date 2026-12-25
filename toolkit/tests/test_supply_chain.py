@@ -500,3 +500,60 @@ class RebuildChecks(unittest.TestCase):
             else:
                 with self.assertRaises(ValueError):
                     sc.identify_fork(item, record, changed)
+
+    def test_supply_chain_scripts_and_dependabot_hygiene(self):
+        sh = (sc.ROOT / 'toolkit/tools/supply-chain.sh').read_text()
+        self.assertIn('export TRIVY_CACHE_DIR="$work/maz-cache"', sh)
+        self.assertIn('--cache "$work/maz-cache"', sh)
+        self.assertIn('toolkit/bedrock.lock', sh)
+        install = (sc.ROOT / 'toolkit/tools/install.sh').read_text()
+        self.assertLess(install.index('rm -rf .venv'), install.index('-m venv --without-pip .venv'))
+        fetch = (sc.ROOT / 'toolkit/tools/fetch-supabase-cli.sh').read_text()
+        self.assertIn('umask 077', fetch)
+        self.assertIn("--proto '=https'", fetch)
+        self.assertIn('--max-time', fetch)
+        rebuild_src = (sc.ROOT / 'toolkit/tools/rebuild_services.py').read_text()
+        self.assertLess(rebuild_src.index("go('mod', 'verify')"), rebuild_src.index("go('build'"))
+        self.assertLess(rebuild_src.index("go('mod', 'verify')"), rebuild_src.index("'go', 'test'"))
+        dep = (sc.ROOT / '.github/dependabot.yml').read_text()
+        for ecosystem in ('github-actions', 'cargo', 'pip', 'gomod'):
+            self.assertIn(f'package-ecosystem: {ecosystem}', dep)
+
+    def test_vendor_fixes_sends_github_token_when_present(self):
+        import io
+        import os
+        from unittest.mock import patch
+        baseline = sc.transport.read_json(sc.rebuild.LOCK / 'native-fixes.json')
+        pg_html = ''.join(f'<tr><td>{cve}</td><td>15</td><td>{ver}</td></tr>'
+                          for cve, ver in baseline['postgresql'].items())
+        ffi_rows = [{'ghsa_id': ghsa, 'withdrawn_at': None,
+                     'vulnerabilities': [{'package': {'name': 'libffi'},
+                                          'patched_versions': ver,
+                                          'vulnerable_version_range': f'< {ver}'}]}
+                    for ghsa, ver in baseline['libffi'].items()]
+        seen_headers = []
+
+        class FakeResp(io.BytesIO):
+            def __init__(self, body, headers=None):
+                super().__init__(body)
+                self.headers = headers or {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            if isinstance(req, sc.urllib.request.Request):
+                seen_headers.append(dict(req.header_items()))
+                return FakeResp(json.dumps(ffi_rows).encode())
+            return FakeResp(pg_html.encode())
+
+        with patch.dict(os.environ, {'GITHUB_TOKEN': 'test-token-123'}), \
+                patch.object(sc.urllib.request, 'urlopen', side_effect=fake_urlopen):
+            fixes = sc.vendor_fixes()
+        self.assertEqual(fixes['postgresql'], baseline['postgresql'])
+        self.assertEqual(fixes['libffi'], baseline['libffi'])
+        self.assertEqual(len(seen_headers), 1)
+        self.assertEqual(seen_headers[0].get('Authorization'), 'Bearer test-token-123')
