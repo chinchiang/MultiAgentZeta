@@ -26,10 +26,15 @@ def _proc_address(ip, port, width):
     return ''.join(f'{w:08X}' for w in struct.unpack(f'={width // 4}I', raw)) + f':{port:04X}'
 
 
+def _read_proc(path):
+    with open(path, encoding='ascii') as stream:
+        return stream.read()
+
+
 def peer_uid(peer, listening, read=None):
     """The owner (uid) of the socket a connection to `listening` (ip, port) came from at `peer` (ip, port), as
     the kernel lists it; None when no listed socket matches."""
-    read = read or (lambda path: open(path, encoding='ascii').read())
+    read = read or _read_proc
     for path in PROC_NET:
         width = 16 if path.endswith('6') else 4
         local, remote = _proc_address(*peer, width), _proc_address(*listening, width)

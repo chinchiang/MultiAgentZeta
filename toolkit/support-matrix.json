@@ -1,12 +1,29 @@
 {
   "_說明": "支援矩陣（TK-SCP-001）。版本在原型啟動前固定；執行時偵測到矩陣外版本即標示不支援。",
   "matrix_version": "1",
+  "python_versions": {
+    "implementation": "CPython",
+    "platform": "linux-x86_64",
+    "versions": ["3.12", "3.13", "3.14"]
+  },
   "tools": {
     "trivy": {
       "version": "0.77.0",
       "source": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz",
       "archive_sha256": "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6",
       "binary_sha256": "ced1c210b96d6c27142c6d08b2abcd5a818cc3248c9d98deb23e8f93ed39ac37"
+    },
+    "syft": {
+      "version": "1.58.0",
+      "source": "https://github.com/anchore/syft/releases/download/v1.58.0/syft_1.58.0_linux_amd64.tar.gz",
+      "archive_sha256": "8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8",
+      "binary_sha256": "13015b73402eaea5fb8eb3d681b8f7e687a1eb430d9a29e98cdb53c5d47affbc"
+    },
+    "gitleaks": {
+      "version": "8.30.1",
+      "source": "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz",
+      "archive_sha256": "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
+      "binary_sha256": "88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509"
     },
     "supabase-cli": {
       "version": "2.122.0",
@@ -152,6 +169,7 @@
     {"date": "2026-12-23", "components": ["db", "auth", "rest", "kong"], "verified_tags": {"db": "public.ecr.aws/supabase/postgres:17.12.0.012", "auth": "public.ecr.aws/supabase/gotrue:v2.200.0", "rest": "public.ecr.aws/supabase/postgrest:v16.5", "kong": "public.ecr.aws/docker/library/kong:3.9.5-ubuntu"}, "pinned": {"db": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626", "auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e", "rest": "sha256:1347d7552b88f17832912c06afbf7c43209af6eeeb60834b04aae12c9bd9d5cc", "kong": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683"}, "test_record": "PR 208, public ECR GET manifests by tag. SHA-256 of each returned index matched the service digest on Linux amd64. E1 s1-full passed the reset and service checks with those digests.", "rollback": "Restore the service pins, verified tag record and CLI mapping together. Recheck tag manifests and run E1 before use."},
     {"date": "2026-12-23", "components": ["db", "auth", "rest", "kong"], "verified_tags": {"db": "ghcr.io/supabase/postgres:17.12.0.012", "auth": "ghcr.io/supabase/gotrue:v2.200.0", "rest": "ghcr.io/supabase/postgrest:v16.8", "kong": "registry-1.docker.io/library/kong:3.9.5"}, "pinned": {"db": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626", "auth": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e", "rest": "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe", "kong": "sha256:f39e2df1b00f104c8c430f423e6753b669a901da7bb420803524dafdf6594683"}, "test_record": "PR #208 integration of #207 at 774524a. Registry manifest GET by tag and SHA-256 matched all four indices on 2026-12-23. Derived image acceptance requires E1 and audit on the same revision.", "rollback": "Restore the matching runtime inputs, image guard, audit and support matrix together and reverify all gates."},
     {"date": "2026-12-24", "components": ["rest"], "pinned": {"rest": "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe"}, "test_record": "PR #208. Rebuilt 16.8-maz.3 with Debian zlib and Linux UAPI headers. Match the locked executable, native archive hashes, derived configuration and E1 service identity. Retain scanner findings pending review.", "rollback": "Restore the rebuild sources, builder evidence, binary, layer and runtime ID together. Reassess all compiler findings before release."},
-    {"date": "2026-12-25", "components": ["kind:python_package"], "pinned": {"kind:python_package": "sha256:a94ea476e7c6580c84d1112b3246716a63e6c4a9b59a43606142361131ddc5f3"}, "test_record": "2026-12-25 added the test-only markdown-it-py 4.4.0 and mdurl 0.1.2 py3-none-any wheels (PyPI and OSV list no advisory for either version). Linux x86_64 CPython 3.14.4: clean bash toolkit/tools/install.sh, pip check passed, fast tests passed. CPython 3.12 and 3.13 rely on the docs-check matrix.", "rollback": "Remove the two entries from toolkit/requirements.lock and the test extra from pyproject.toml together, drop MarkdownEscapingRendered from toolkit/tests/test_report.py, and recreate the virtual environment."}
+    {"date": "2026-12-25", "components": ["kind:python_package"], "pinned": {"kind:python_package": "sha256:a94ea476e7c6580c84d1112b3246716a63e6c4a9b59a43606142361131ddc5f3"}, "test_record": "2026-12-25 added the test-only markdown-it-py 4.4.0 and mdurl 0.1.2 py3-none-any wheels (PyPI and OSV list no advisory for either version). Linux x86_64 CPython 3.14.4: clean bash toolkit/tools/install.sh, pip check passed, fast tests passed. CPython 3.12 and 3.13 rely on the docs-check matrix.", "rollback": "Remove the two entries from toolkit/requirements.lock and the test extra from pyproject.toml together, drop MarkdownEscapingRendered from toolkit/tests/test_report.py, and recreate the virtual environment."},
+    {"date": "2026-12-26", "components": ["syft", "gitleaks"], "pinned": {"syft": "sha256:13015b73402eaea5fb8eb3d681b8f7e687a1eb430d9a29e98cdb53c5d47affbc", "gitleaks": "sha256:88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509"}, "test_record": "2026-12-26 moved syft 1.58.0 and gitleaks 8.30.1 pins from supply-chain.sh into support-matrix.json with verified archive and extracted binary SHA-256 digests; supply-chain.sh reads all three scanner pins from support-matrix.json and checks both digests.", "rollback": "Revert toolkit/support-matrix.json and toolkit/tools/supply-chain.sh together."}
   ]
 }

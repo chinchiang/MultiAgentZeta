@@ -9,17 +9,23 @@ out=$(realpath "$out")
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 fetch_tool() {
-    local tool=$1 url=$2 digest=$3
+    local tool=$1 url digest bin_digest
+    read -r url digest bin_digest < <(python3 -I -c '
+import json, sys
+pin = json.load(open("toolkit/support-matrix.json"))["tools"][sys.argv[1]]
+print(pin["source"], pin["archive_sha256"], pin["binary_sha256"])
+' "$tool")
     # Policy limit of five minutes per scanner archive download.
     curl --fail --silent --show-error --location --proto '=https' --max-time 300 "$url" -o "$work/$tool.tgz"
     printf '%s  %s\n' "$digest" "$work/$tool.tgz" | sha256sum --check -
     tar -xOzf "$work/$tool.tgz" "$tool" > "$work/$tool"
+    printf '%s  %s\n' "$bin_digest" "$work/$tool" | sha256sum --check -
     chmod 700 "$work/$tool"
     printf '%s  %s\n' "$digest" "$url" >> "$out/tools.sha256"
 }
-fetch_tool trivy https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
-fetch_tool syft https://github.com/anchore/syft/releases/download/v1.58.0/syft_1.58.0_linux_amd64.tar.gz 8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8
-fetch_tool gitleaks https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+fetch_tool trivy
+fetch_tool syft
+fetch_tool gitleaks
 mkdir "$work/source"
 git ls-files -z > "$work/tracked"
 # Include new project sources in local pre-commit checks, never ignored environments or scratch outputs.

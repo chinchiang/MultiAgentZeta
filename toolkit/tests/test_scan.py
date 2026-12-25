@@ -2420,9 +2420,13 @@ class NoRecoveryMixedPlanEnv(unittest.TestCase):
 
 
 DISCLOSURE_PROBE_SQL = """
-alter table public.documents rename to documents_store;
+-- The data API serves the schema api only (disclosure_probe_config): the actor reads and writes api.documents, a
+-- view of the application's, while public.documents stays the plain table the observer reads
+-- (〈定義：E1 隔離〉 判定所讀的資料庫物件).
+create schema api;
+grant usage on schema api to anon, authenticated, service_role;
 
-create function public.masked_title(raw_title text) returns text
+create function api.masked_title(raw_title text) returns text
 language plpgsql volatile as $$
 declare
   caller text := nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub';
@@ -2436,37 +2440,43 @@ begin
   return raw_title;
 end $$;
 
-create view public.documents with (security_invoker = true) as
-  select id, tenant_id, owner_id, public.masked_title(title) as title, body, shared
-  from public.documents_store;
+create view api.documents with (security_invoker = true) as
+  select id, tenant_id, owner_id, api.masked_title(title) as title, body, shared
+  from public.documents;
 
-grant select, insert, update, delete on public.documents to authenticated;
+grant select, insert, update, delete on api.documents to anon, authenticated, service_role;
 
-create function public.documents_write_probe() returns trigger
+create function api.documents_write_probe() returns trigger
 language plpgsql as $$
 declare
   caller text := nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub';
   raw_title text;
 begin
   if tg_op = 'INSERT' then
-    insert into public.documents_store (id, tenant_id, owner_id, title, body, shared)
+    insert into public.documents (id, tenant_id, owner_id, title, body, shared)
     values (coalesce(new.id, gen_random_uuid()), new.tenant_id, new.owner_id, new.title, new.body,
             coalesce(new.shared, false))
     returning * into new;
     return new;
   end if;
   if old.owner_id::text is distinct from caller then
-    select s.title into raw_title from public.documents_store s where s.id = old.id;
+    select s.title into raw_title from public.documents s where s.id = old.id;
     raise exception 'denied update on %', raw_title using errcode = '42501';
   end if;
-  update public.documents_store set body = new.body where id = old.id;
+  update public.documents set body = new.body where id = old.id;
   return new;
 end $$;
 
 create trigger tr_documents_write_probe
-  instead of insert or update on public.documents
-  for each row execute function public.documents_write_probe();
+  instead of insert or update on api.documents
+  for each row execute function api.documents_write_probe();
 """
+
+
+def disclosure_probe_config(text):
+    """supabase/config.toml of the disclosure probe: the data API serves the schema api instead of public."""
+    assert '\nschemas = ["public"]\n' in text, 'the sample config no longer has the [api] line this probe replaces'
+    return text.replace('\nschemas = ["public"]\n', '\nschemas = ["api"]\n')
 
 
 @needs_env
@@ -2482,7 +2492,8 @@ class NonArrayAndNonTargetDisclosureEnv(unittest.TestCase):
         src = failing_copy(
             cls._tmp.name, version='vulnerable',
             file_change=('supabase/migrations/20261031000002_document_policies.sql', DISCLOSURE_PROBE_SQL),
-            recipe_change=lambda r: r['observer'].update(select_on=['public.documents', 'public.documents_store']))
+            config_change=disclosure_probe_config,
+            recipe_change=lambda r: r['observer'].update(select_on=['public.documents']))
         m = manifest('vulnerable')
         m['target'] = {'project': str(src), 'source_digest': e1.source_digest(src)}
         m['tests'] = [t for t in m['tests']

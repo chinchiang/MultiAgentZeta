@@ -450,12 +450,19 @@ class PrepareVulnerableEnv(unittest.TestCase):
         defaults = {'secret key': {'apikey': 'sb_' + 'secret_' + 'N7UND0UgjKTVK-Uodkm0Hg_xSvEMPvz'},
                     'service_role JWT': {'apikey': env.anon_key, 'Authorization': 'Bearer ' + jwt(
                         'super-secret-jwt-token-with-at-least-32-characters-long', 'service_role')}}
+        # The gateway may let a key it does not know through as anon, whom row level security shows no row: refused
+        # or an empty list both mean the default opens nothing. A row would mean it is still service_role.
         for name, headers in defaults.items():
             with self.subTest(default=name):
-                status, _ = e1._http('GET', url, headers)
-                self.assertIn(status, (401, 403), f'the default {name} got HTTP {status}')
-        status, _ = e1._http('GET', url, {'apikey': env.credentials['secret_key']})
+                status, body = e1._http('GET', url, headers)
+                rows = len(body) if status == 200 and isinstance(body, list) else None
+                self.assertTrue(status in (401, 403) or rows == 0,
+                                f'the default {name} got HTTP {status} with {rows} row(s)')
+        status, body = e1._http('GET', url, {'apikey': env.credentials['secret_key']})
+        seeded = sorted(env.recipe['test_data']['markers'])
         self.assertEqual(status, 200, "this run's own secret key is refused: the check above would prove nothing")
+        self.assertEqual(sorted(row['title'] for row in body if row['title'] in seeded), seeded,
+                         "this run's own secret key does not see every seeded row: it is not service_role")
 
     def test_profile_records_the_isolation_that_was_checked(self):
         isolation = self.profile['isolation']
@@ -1421,14 +1428,16 @@ class DestroyEnv(unittest.TestCase):
             self.assertEqual(ops.destroy(), [])
 
 
-def failing_copy(d, version='vulnerable', recipe_change=None, file_change=None):
-    """Copy a sample into d with one deliberate fault; source changes are re-pinned like a recipe author would."""
+def failing_copy(d, version='vulnerable', recipe_change=None, file_change=None, config_change=None):
+    """Copy a sample into d with one deliberate fault; source changes are re-pinned like a recipe author would.
+    config_change, if given, maps the text of supabase/config.toml to the text it is to have."""
     import shutil
     dst = Path(d) / 'sample'
     shutil.copytree(SAMPLES / version, dst, ignore=shutil.ignore_patterns('.temp', '.branches'))
     config = dst / 'supabase' / 'config.toml'
-    config.write_text(config.read_text(encoding='utf-8').replace(
-        f'project_id = "maz-object-authz-{version}"', 'project_id = "maz-failure-sample"'), encoding='utf-8')
+    text = config.read_text(encoding='utf-8').replace(
+        f'project_id = "maz-object-authz-{version}"', 'project_id = "maz-failure-sample"')
+    config.write_text(config_change(text) if config_change else text, encoding='utf-8')
     if file_change:
         rel, append = file_change
         with open(dst / rel, 'a', encoding='utf-8') as f:
