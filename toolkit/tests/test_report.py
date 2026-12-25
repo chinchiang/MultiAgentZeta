@@ -2502,7 +2502,61 @@ class TheFeedbackRecord(unittest.TestCase):
         self.assertEqual(self.problems(lambda fb: fb.update(**some, stop_reason='max_new_declarations_reached',
                                                             truncated=1)), [])
 
-    def test_markdown_inline_neutralizes_external_image_syntax(self):
+
+
+class MarkdownEscapingRendered(unittest.TestCase):
+    """TK-EVD-002: free text escaped by _inline and _cell, rendered by a CommonMark renderer (markdown-it-py, pinned
+    in requirements.lock for this test), makes no image, link, raw HTML or comment, and still reads as it was written."""
+
+    ATTACKS = (
+        '![t](https://attacker.example/p.png)',
+        '\\![t](https://attacker.example/p.png)',  # a backslash before the escape: `\\` would be a literal backslash
+        '\\\\![t](https://attacker.example/p.png)',
+        '&#33;[t](https://attacker.example/p.png)',  # `!` as an entity
+        '[t](https://attacker.example/)',
+        '\\[t](https://attacker.example/)',
+        '[t][r]',
+        '![t][r]',
+        '<https://attacker.example/>',
+        '<img src=https://attacker.example/p.png>',
+        '<!-- the rest of the report is hidden',
+        '[r]: https://attacker.example/p.png',  # a link reference definition, when the text starts a line
+    )
+    # A definition the attacks above could refer to, as another text of the same report could make it.
+    DEFINITION = '[r]: https://attacker.example/p.png'
+
+    def setUp(self):
+        from markdown_it import MarkdownIt  # pinned in toolkit/requirements.lock; a missing package fails, not skips
         from toolkit import report_markdown
-        escaped = report_markdown._inline('claim ![tracker](https://attacker.example/p.png)')
-        self.assertEqual(escaped, 'claim \\![tracker](https://attacker.example/p.png)')
+        self.md = MarkdownIt('commonmark').enable('table')
+        self.inline, self.cell = report_markdown._inline, report_markdown._cell
+
+    def assert_inert(self, html, text):
+        for made in ('<img', '<a ', '<!--', 'attacker.example/p.png"', 'href='):
+            self.assertNotIn(made, html, f'{text!r} rendered as {html!r}')
+
+    def visible(self, html):
+        import html as html_module
+        return html_module.unescape(re.sub(r'<[^>]+>', '', html)).strip()
+
+    def test_prose(self):
+        for text in self.ATTACKS:
+            with self.subTest(text=text):
+                html = self.md.render(f'{self.inline(self.DEFINITION)}\n\n{self.inline(text)}\n')
+                self.assert_inert(html, text)
+                self.assertEqual(self.visible(html), f'{self.DEFINITION}\n{text}')
+
+    def test_mid_sentence(self):
+        for text in self.ATTACKS:
+            with self.subTest(text=text):
+                html = self.md.render(f'- **說明**：{self.inline(text)}（完）\n')
+                self.assert_inert(html, text)
+                self.assertEqual(self.visible(html), f'說明：{text}（完）')
+
+    def test_table_cell(self):
+        for text in self.ATTACKS + ('a | b', '\\| b'):
+            with self.subTest(text=text):
+                html = self.md.render(f'| 欄 | 說明 |\n| --- | --- |\n| x | {self.cell(text)} |\n')
+                self.assert_inert(html, text)
+                self.assertIn('<td>', html)
+                self.assertEqual(self.visible(html).split('\n')[-1], text)

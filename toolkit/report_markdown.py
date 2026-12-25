@@ -90,10 +90,16 @@ from toolkit.report import (
 # Every text of a report that a person or a file outside the toolkit wrote (a ScanManifest, a BuildRecipe, a
 # control-zone record, the platform) goes through one of these before it reaches the Markdown (TK-EVD-002).
 
+# One pass, so no escape is escaped again: the backslash is escaped too, or `\![x](url)` would come out as `\\![x](url)`,
+# a literal backslash followed by an image. Brackets and `!` are escaped wherever they are, which leaves no image, link
+# or link reference definition (`[r]: url`) to the text, and `<`, `>`, `&` leave no raw HTML, autolink or entity.
+_INLINE_ESCAPES = str.maketrans({'\\': '\\\\', '[': '\\[', ']': '\\]', '!': '\\!',
+                                 '&': '&amp;', '<': '&lt;', '>': '&gt;'})
+
+
 def _inline(text):
-    """Single-line escaped text safe in Markdown prose (no line break, no raw HTML, and no external image syntax, TK-EVD-002)."""
-    return (' '.join(str(text).split())
-            .replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('![', '\\!['))
+    """Single-line escaped text safe in Markdown prose: no line break, no raw HTML, no image and no link (TK-EVD-002)."""
+    return ' '.join(str(text).split()).translate(_INLINE_ESCAPES)
 
 
 def _code(text):

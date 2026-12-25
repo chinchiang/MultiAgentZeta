@@ -148,13 +148,14 @@ def inventory(found, crates, artifact):
     """Distinguish alternative locked wheels from a hash of an actual file."""
     project = tomllib.loads((ROOT / 'pyproject.toml').read_text())
     direct = set(project['project']['dependencies'] + project['build-system']['requires'])
+    test_only = set(project['project'].get('optional-dependencies', {}).get('test', []))
     for line in (ROOT / 'toolkit/requirements.lock').read_text().splitlines():
         line = line.strip()
         if line and not line.startswith('#'):
             require(acceptance.LOCKED.match(line) or re.fullmatch(r'--hash=sha256:[0-9a-f]{64}(?: +\\)?', line),
                     'unsupported lock entry')
     locked = {c['component'] + '==' + c['version'] for c in found if c['kind'] == 'python_package'}
-    require(direct <= locked, 'declared dependency missing or inconsistent with lock')
+    require(direct | test_only <= locked, 'declared dependency missing or inconsistent with lock')
     items = []
     for c in found:
         kind, name, version = c['kind'], c['component'], c['version']
@@ -165,7 +166,9 @@ def inventory(found, crates, artifact):
         item = component(typ, name, version, ref, actual, category=kind, source=c['source'], pin=digest)
         if kind == 'python_package':
             item['purl'] = f'pkg:pypi/{name}@{version}'
-            scope = 'optional' if c['source'].endswith('bedrock.lock') else 'installer' if name == 'pip' else 'direct' if f'{name}=={version}' in direct else 'transitive'
+            pin = f'{name}=={version}'
+            scope = ('optional' if c['source'].endswith('bedrock.lock') else 'installer' if name == 'pip'
+                     else 'direct' if pin in direct else 'test' if pin in test_only else 'transitive')
             item['properties'].append({'name': 'maz:dependency', 'value': scope})
         items.append(item)
     for crate in crates:

@@ -117,6 +117,7 @@ class Environment:
     image_sources: dict = field(default_factory=dict)  # approved pull references, separate from CLI lookup keys
     image_ids: dict = field(default_factory=dict)  # immutable IDs verified before the CLI starts services
     holds_host: bool = False  # this environment holds the host's E1 lock until it is destroyed
+    credentials: dict = field(default_factory=dict)  # 〈定義：E1 隔離〉 堆疊憑證: this run's own; control area only
 
     @property
     def network(self):
@@ -590,13 +591,16 @@ def _local_docker_env(guard_socket=None):
     return child
 
 
-def _run(cmd, timeout=COMMAND_SECONDS, stdin=None, *, docker_host=None, registry=None):
+def _run(cmd, timeout=COMMAND_SECONDS, stdin=None, *, docker_host=None, registry=None, credentials=None):
     """A command in a session of its own (#118): a Ctrl-C at the terminal reaches the toolkit, which decides
-    what to do, and not the command, which would stop halfway."""
+    what to do, and not the command, which would stop halfway. credentials: the run's stack credentials, for a
+    Supabase CLI command (〈定義：E1 隔離〉 堆疊憑證); they are passed by name, past the child environment's filter,
+    which would drop them for looking like credentials."""
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=stdin,
                               env=_local_docker_env(docker_host) | (
-                                  {'SUPABASE_INTERNAL_IMAGE_REGISTRY': registry} if registry else {}),
+                                  {'SUPABASE_INTERNAL_IMAGE_REGISTRY': registry} if registry else {}) | {
+                                  CREDENTIAL_ENV[k]: v for k, v in (credentials or {}).items()},
                               start_new_session=True)
     except (subprocess.TimeoutExpired, OSError, UnicodeDecodeError) as e:
         raise _CommandFailed(f'{Path(cmd[0]).name} {cmd[1] if len(cmd) > 1 else ""}: {type(e).__name__}') from e
@@ -604,6 +608,33 @@ def _run(cmd, timeout=COMMAND_SECONDS, stdin=None, *, docker_host=None, registry
 
 def _tail(text, lines=40):
     return '\n'.join(text.strip().splitlines()[-lines:])
+
+
+# 〈定義：E1 隔離〉 堆疊憑證 (TK-ENV-008, TK-IDN-005): the pinned CLI starts every local stack with the same, publicly
+# known JWT secret and secret API key, and anyone who has them is service_role on the stack. Each run makes its own,
+# hands them to every CLI command by these variables (CLI 2.122.0 reads auth.jwt_secret and auth.secret_key from them
+# when the project's config does not set them), and checks after start that the stack uses them. The database
+# password cannot be set this way: the CLI keeps its fixed default; the relays admit only this user's processes.
+CREDENTIAL_ENV = {'jwt_secret': 'SUPABASE_AUTH_JWT_SECRET', 'secret_key': 'SUPABASE_AUTH_SECRET_KEY'}
+CREDENTIAL_STATUS = {'jwt_secret': 'JWT_SECRET', 'secret_key': 'SECRET_KEY'}  # where `supabase status` shows each
+_KEY_CHARACTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+
+
+def new_credentials():
+    """This run's stack credentials: a JWT secret, and a secret API key of the CLI's own shape
+    (sb_secret_, 22 characters, an underscore, 8 characters)."""
+    def pick(n):
+        return ''.join(secrets.choice(_KEY_CHARACTERS) for _ in range(n))
+    return {'jwt_secret': secrets.token_hex(32), 'secret_key': f'sb_secret_{pick(22)}_{pick(8)}'}
+
+
+def _said(env, text, lines=40):
+    """The tail of what a CLI command printed, without this run's stack credentials: `supabase start` and
+    `supabase status` print them, and the tail goes into a Blocked detail and so into the report."""
+    tail = _tail(text, lines)
+    for value in env.credentials.values():
+        tail = tail.replace(value, '[stack credential]')
+    return tail
 
 
 def _http(method, url, headers=None, body=None, timeout=15):
@@ -748,7 +779,8 @@ def _guarded_cli(env, command):
     try:
         with image_guard.guard(aliases, lambda container: _verified_start(env, container),
                                host_limits=STACK_LIMITS, project_dir=env.project_dir) as guard:
-            result = _run(command, registry=env.image_registry, docker_host='unix://' + guard.server_address)
+            result = _run(command, registry=env.image_registry, docker_host='unix://' + guard.server_address,
+                          credentials=env.credentials)
             if guard.denied:
                 raise _CommandFailed(f'CLI image guard: {guard.denied}')
             return result
@@ -769,7 +801,7 @@ def _start(env, matrix):
     r = _guarded_cli(env, [env.cli, 'start', '--exclude', EXCLUDED_SERVICES, '--workdir', str(env.project_dir), '--network-id', env.network])
     if r.returncode:
         raise _Stop(Blocked('service_init', 'the stack failed to start (migrations and seed are applied at start)',
-                            _tail(r.stdout + r.stderr)))
+                            _said(env, r.stdout + r.stderr)))
     _running_services(env, matrix, 'service_init')
     _read_status(env)
     _limit_stack(env)
@@ -778,6 +810,83 @@ def _start(env, matrix):
     missing = [e for e in si['extensions'] if e not in have]
     if missing:
         raise _Stop(Blocked('service_init', f'required extensions missing: {missing}'))
+    env.isolation['limits'] += _check_judged_relations(env, 'service_init')
+
+
+# 〈定義：E1 隔離〉 判定所讀的資料庫物件: the migrations are the application's, and run as postgres, which may
+# create event triggers. What the observer reads must be the stored rows themselves, read with the database's own
+# functions: a view or a rule would run the application's SQL when the observer reads, an event trigger on login
+# would run it when the observer logs in, and a function, operator or cast added to pg_catalog would stand in for
+# the ones its digests use. The values are the recipe's table names, plain identifiers (sql_value_problem).
+JUDGED_SQL = """set search_path = pg_catalog, pg_temp;
+select json_build_object(
+  'relations', (select json_agg(json_build_array(n.name, c.relkind,
+      (select count(*) from pg_rewrite r where r.ev_class = c.oid),
+      (select coalesce(json_agg(t.tgname order by t.tgname), '[]') from pg_trigger t
+        where t.tgrelid = c.oid and not t.tgisinternal)) order by n.name)
+    from (values {names}) as n(name) left join pg_class c on c.oid = to_regclass(n.name)),
+  'event_triggers', (select coalesce(json_agg(json_build_array(e.evtname, e.evtevent, pg_get_userbyid(e.evtowner))
+      order by e.evtname), '[]') from pg_event_trigger e
+    where e.evtevent = 'login' or e.evtowner <> (select oid from pg_roles where rolname = 'supabase_admin')),
+  'catalog', (select coalesce(json_agg(x order by x), '[]') from (
+      select 'function ' || p.oid::regprocedure::text as x from pg_proc p
+        where p.pronamespace = 'pg_catalog'::regnamespace and p.oid >= 16384
+          and not exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid
+                          and d.deptype = 'e')
+      union all
+      select 'operator ' || o.oid::regoperator::text from pg_operator o
+        where o.oprnamespace = 'pg_catalog'::regnamespace and o.oid >= 16384
+          and not exists (select 1 from pg_depend d where d.classid = 'pg_operator'::regclass and d.objid = o.oid
+                          and d.deptype = 'e')
+      union all
+      select 'cast ' || format_type(k.castsource, null) || ' as ' || format_type(k.casttarget, null) from pg_cast k
+        where k.oid >= 16384 and k.castsource < 16384 and k.casttarget < 16384
+          and not exists (select 1 from pg_depend d where d.classid = 'pg_cast'::regclass and d.objid = k.oid
+                          and d.deptype = 'e')) as found));"""
+
+
+def judged_tables(recipe):
+    """The tables whose rows decide a verdict: the observer's documents table and every table the observer may
+    read (recipe observer.select_on), schema-qualified."""
+    named = (recipe.get('observer') or {}).get('select_on') or []
+    return sorted({'public.documents'} | {t if '.' in t else f'public.{t}' for t in named})
+
+
+def judged_problems(found):
+    """(problems, notes) for what JUDGED_SQL found: a problem blocks the run; a note goes into the isolation
+    record's limits. A trigger on a judged table is a note, not a problem: it runs on writes, whose effect the
+    observer reads as it is, and an application may have one (the side-effect-on-denial sample does)."""
+    problems, notes = [], []
+    for name, kind, rules, triggers in found['relations']:
+        if kind is None:
+            problems.append(f'{name} does not exist')
+        elif kind != 'r':
+            problems.append(f'{name} is not a plain table (relkind {kind!r}): reading it would run the application\'s SQL')
+        elif rules:
+            problems.append(f'{name} has {rules} rule(s): reading or writing it would run the application\'s SQL')
+        if triggers:
+            notes.append(f'triggers on the judged table {name}: {", ".join(triggers)}; they run on writes, whose '
+                         'effect the observer reads as stored')
+    for name, event, owner in found['event_triggers']:
+        problems.append(f'event trigger {name} ({event}, owned by {owner}) could run the application\'s SQL '
+                        'when the toolkit or the observer acts on the database')
+    problems += [f'{x} in pg_catalog is not the database\'s own' for x in found['catalog']]
+    return problems, notes
+
+
+def _check_judged_relations(env, step):
+    """〈定義：E1 隔離〉 判定所讀的資料庫物件, after start and after each reset. Returns the notes for the isolation
+    record's limits; raises _Stop when what the observer would read is not the stored rows."""
+    names = ', '.join(f"('{t}')" for t in judged_tables(env.recipe))
+    try:
+        found = json.loads(_psql(env, JUDGED_SQL.format(names=names)).strip().splitlines()[-1])
+        problems, notes = judged_problems(found)
+    except (_CommandFailed, ValueError, IndexError, KeyError, TypeError):
+        raise _Stop(Blocked(step, 'cannot check the database objects the observer reads')) from None
+    if problems:
+        raise _Stop(Blocked(step, 'what the observer would read is not only the stored rows; it was stopped',
+                            '\n'.join(problems)))
+    return notes
 
 
 LOOPBACK_OPTION = 'com.docker.network.bridge.host_binding_ipv4'
@@ -789,6 +898,8 @@ ISOLATION_LIMITS = (
     'no disk limit is set on the stack containers: the CLI that starts them offers none (TK-SBX-003)',
     "the observer's queries run inside the db container, which belongs to the application under test: the "
     "observer's password is handed to the process of each query there (TK-IDN-005)",
+    "the stack's database keeps the pinned CLI's fixed default password, which cannot be set per run: the host "
+    "entry admits only processes of the user the toolkit runs as, who can reach the stack anyway (TK-ENV-008)",
 )
 
 
@@ -951,11 +1062,19 @@ def _check_isolation(env):
 
 
 def _read_status(env):
-    r = _run([env.cli, 'status', '-o', 'json', '--workdir', str(env.project_dir)], timeout=120)
+    r = _run([env.cli, 'status', '-o', 'json', '--workdir', str(env.project_dir)], timeout=120,
+             credentials=env.credentials)
     try:
         status = json.loads(r.stdout[r.stdout.index('{'):])
     except ValueError:
-        raise _Stop(Blocked('service_init', 'cannot read the stack status', _tail(r.stdout + r.stderr)))
+        raise _Stop(Blocked('service_init', 'cannot read the stack status', _said(env, r.stdout + r.stderr)))
+    # 〈定義：E1 隔離〉 堆疊憑證: a project's config or env file that sets them wins over this run's; never the values
+    unused = [name for name, shown in CREDENTIAL_STATUS.items()
+              if env.credentials and status.get(shown) != env.credentials[name]]
+    if unused:
+        raise _Stop(Blocked('service_init', f'the stack does not use the {" and ".join(unused)} made for this run '
+                                            '(the project\'s supabase/config.toml or env file sets its own); a stack '
+                                            'whose credentials others may know is not used'))
     env.api_url = status.get('API_URL', '')
     env.anon_key = status.get('ANON_KEY') or status.get('PUBLISHABLE_KEY', '')
     # Public API keys in both formats (TK-DYN-004): legacy anon JWT and sb_publishable_.
@@ -1156,7 +1275,8 @@ def _check_service_versions(env, services, step):
         pin = services[name]
         if (pin.get('cli_cache') != key or pin['image'].split('/')[-1].split(':')[0] != key.split('/')[-1].split(':')[0]):
             raise _Stop(Blocked(step, f'invalid CLI cache mapping for {key}'))
-    result = _run([env.cli, 'services', '--workdir', str(env.project_dir), '-o', 'json'], timeout=60)
+    result = _run([env.cli, 'services', '--workdir', str(env.project_dir), '-o', 'json'], timeout=60,
+                  credentials=env.credentials)
     try:
         rows = json.loads(result.stdout)
     except (ValueError, RecursionError):
@@ -1380,7 +1500,7 @@ def prepare(project_dir, matrix=None):
         measure['initialization']['attempts'] += 1
         _check_migrations(project_dir, recipe)
         pending = Environment(project_dir, _project_id(project_dir), recipe, tools['supabase-cli'],
-                              measure=measure, build=build, holds_host=True)
+                              measure=measure, build=build, holds_host=True, credentials=new_credentials())
         # A rejected image must not trigger 'supabase stop' against an existing project.
         pending.image_ids = _step('service_init', _service_images, pending, matrix, 'service_init')
         env = pending
@@ -1439,7 +1559,7 @@ def _reset(env, matrix):
     r = _guarded_cli(env, [env.cli, 'db', 'reset', '--workdir', str(env.project_dir), '--network-id', env.network])
     if r.returncode:
         raise _Stop(Blocked('snapshot_reset', 'reset failed; environment isolated, later cases stop',
-                            _tail(r.stdout + r.stderr)))
+                            _said(env, r.stdout + r.stderr)))
     _running_services(env, matrix, 'snapshot_reset')
     expected = sorted(env.recipe['test_data']['markers'])
     found = _seeded_markers(env)
@@ -1448,6 +1568,7 @@ def _reset(env, matrix):
                                               'environment isolated'))
     _limit_stack(env)  # a container the reset made anew has no limit yet
     env.isolation = _check_isolation(env)  # the reset restarts containers: what was checked is checked again
+    env.isolation['limits'] += _check_judged_relations(env, 'snapshot_reset')  # the reset re-ran the migrations
     env.tokens.clear()
     _create_observer(env)
     _check_auth(env)
@@ -1464,9 +1585,9 @@ def _stop_stack(env):
         for cmd, timeout in (([env.cli, 'stop', '--no-backup', '--workdir', str(env.project_dir)], 300),
                              (['docker', 'network', 'rm', env.network], 60)):
             try:
-                r = _run(cmd, timeout=timeout)
+                r = _run(cmd, timeout=timeout, credentials=env.credentials if cmd[0] == env.cli else None)
                 if r.returncode:
-                    said.append(f'{Path(cmd[0]).name} {cmd[1]}: exit {r.returncode}: {_tail(r.stdout + r.stderr, 5)}')
+                    said.append(f'{Path(cmd[0]).name} {cmd[1]}: exit {r.returncode}: {_said(env, r.stdout + r.stderr, 5)}')
             except _CommandFailed as e:
                 said.append(str(e))
     finally:

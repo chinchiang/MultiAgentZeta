@@ -96,7 +96,7 @@ def attach_tracker(supply, path):
         if row['category'] == 'kernel_headers' and row['blocking'])))
 
 
-def evaluate(directory, snapshot):
+def evaluate(directory, snapshot, *, scope='v0.1'):
     revision = snapshot['revision']
     record, evidence, audit = ci.bind(directory, revision)
     packet = ci.read(directory / 'requirements/independent-review.json')
@@ -106,9 +106,7 @@ def evaluate(directory, snapshot):
     ci.require(packet == expected, 'wrong acceptance packet')
     for role, draft in expected['drafts'].items():
         ci.require(ci.read(directory / 'requirements' / (role + '.draft.json')) == draft, 'wrong draft')
-    reasons = acceptance.release_blockers(record, evidence=evidence)
-    if record['baseline']['decision'] != 'no_regression':
-        reasons.append('baseline')
+    reasons = acceptance.release_blockers(record, evidence=evidence, scope=scope)
     supply = evaluate_supply(audit, now)
     reasons.extend(supply['blockers'])
     if not snapshot['reviewed']:
@@ -122,11 +120,12 @@ def evaluate(directory, snapshot):
         reasons.append('release_cases')
     # Controller review can resolve the independent decision only. It cannot
     # rewrite a failed GitHub job, missing external controls or candidate gate.
+    deferred = list(acceptance.V01_DEFERRED_SCOPES) if scope == 'v0.1' else []
     return dict(status='blocked' if reasons else 'ready', checked_at=now.isoformat(), ci=snapshot,
                 independent_review=record['independent_review'], baseline=record['baseline'],
-                confidence=record['confidence'],
-                blockers=sorted(set(reasons)), remaining=supply['remaining'],
-                scope='local_replay_e1', deferred=['e2_ownership', 'ground_truth_review', 'live_model_acceptance'],
+                confidence=record['confidence'], deferred_controls=record['deferred_controls'],
+                gate_scope=scope, blockers=sorted(set(reasons)), remaining=supply['remaining'],
+                scope='local_replay_e1', deferred=deferred,
                 groups=record['groups'], acceptance_set=record['set']), supply
 
 
@@ -158,12 +157,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pr', required=True, type=int)
     parser.add_argument('--out', required=True, type=Path)
+    parser.add_argument('--scope', choices=('v0.1', 'full'), default='v0.1',
+                        help='v0.1 enforces mandatory v0.1 controls only; full also blocks on post-v0.1 controls')
     parser.add_argument('--debian-tracker', type=Path, help='Debian tracker JSON for diagnostic version comparisons')
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory() as tmp:
             snapshot = ci.collect(args.pr, Path(tmp))
-            report, supply = evaluate(Path(tmp), snapshot)
+            report, supply = evaluate(Path(tmp), snapshot, scope=args.scope)
         if args.debian_tracker:
             attach_tracker(supply, args.debian_tracker)
         write_reports(args.out, report, supply)

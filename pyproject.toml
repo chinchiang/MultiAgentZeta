@@ -17,6 +17,13 @@ dependencies = [
     "jsonschema==4.26.0",
 ]
 
+[project.optional-dependencies]
+# Only the fast tests use it: the Markdown escaping test renders reports (TK-EVD-002). Pinned with hashes in
+# toolkit/requirements.lock, which install.sh installs whole.
+test = [
+    "markdown-it-py==4.4.0",
+]
+
 [project.scripts]
 maz-secrets-scan = "toolkit.tools.scan_secrets:cli_main"
 maz-scan = "toolkit.scan_cli:cli_main"

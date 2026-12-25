@@ -1,6 +1,6 @@
 # 多代理 AI 輔助程式開發測試工具包：審查處置紀錄
 
-> **版本**：v1.4.221（四份文件共用版本號）
+> **版本**：v1.4.223（四份文件共用版本號）
 > **修訂日期**：2026-12-25（臺灣時間）
 > **文件狀態**：架構設計草案，非已實作或已驗證的聲明。
 > **文件組合**：規格 [`spec.md`](spec.md)、設計說明 [`design-notes.md`](design-notes.md)、審查處置紀錄 [`review-log.md`](review-log.md)、《v0.1 最小範圍》 [`v0.1-scope.md`](v0.1-scope.md)
@@ -286,6 +286,8 @@
 | v1.4.219 | 2026-12-24 | 更新發布檢查表與審查處置紀錄。分離草稿及正式判定、保留跨提交移除紀錄與群組案例，補測失敗的稽核工作。 |
 | v1.4.220 | 2026-12-24 | 更新發布檢查表與追蹤矩陣。加入控制區事前登錄、分組信賴區間與各發行版公告版本比對，重驗 PostgREST 編譯證據。 |
 | v1.4.221 | 2026-12-25 | P0-1～P0-4 與 P1 安全及供應鏈強化：機密掃描升至 secret-rules-v5／maz-secrets-rules-v5（帶引號鍵名、一般三段式 JWT、github_pat_）；candidate.yml 對齊 ubuntu-26.04 並補齊 concurrency 與 verify 保護條件，supply-chain.yml 簽署工作補上倉庫與受保護分支檢核；image_guard 建立容器時強制 HostConfig 資源上限與隔離檢核；E1 拒絕來源符號連結與異常 project_id／lockfile／API_URL，啟動後補檢真實路徑與 CapAdd／Devices／PidMode／IpcMode；資料路由強制協定與禁止 userinfo；非 ssh:// Docker 與 E1 移除 SSH_AUTH_SOCK；封裝傳輸移除非 HTTP(S) 處理器並統一模型輸出 JSON 深度上限；supply-chain.sh 統一 Trivy DB 快取並納入 bedrock.lock，rebuild_services.py 先行 go mod verify，install.sh 先清空 .venv，fetch-supabase-cli.sh 強化 HTTPS 與 umask，vendor_fixes 支援 GITHUB_TOKEN，dependabot.yml 補齊 pip 與 gomod。改動 spec.md、ADR-0003、v0.1-rtm.md、工作流程與供應鏈工具；其餘三份只更新檔頭。 |
+| v1.4.222 | 2026-12-25 | 規格、設計說明與審查紀錄：E1 每輪自行產生 JWT secret 與 secret API key 並於啟動後核對（〈定義：E1 隔離〉堆疊憑證），宿主機入口只放行執行工具的同一使用者，新增判定所讀的資料庫物件檢查（一般資料表、無 rule、無 login 或非 supabase_admin 事件觸發器、pg_catalog 無非系統物件），資料庫預設密碼列為隔離未涵蓋範圍；TK-EVD-002 的 Markdown 跳脫擴及反斜線、方括號與驚嘆號，以鎖定的 CommonMark 渲染器驗收；supply_chain.py 把 pyproject 的 test extra 標為測試用依賴（markdown-it-py 4.4.0、mdurl 0.1.2）。 |
+| v1.4.223 | 2026-12-25 | 收斂 v0.1 發布門檻與規格範圍：acceptance.release_blockers 與 release_readiness 區分 scope=v0.1 與 scope=full，預設 v0.1 僅以 v0.1 必做項目阻擋（含基準答案覆核、逐條獨立覆核與 v0.1b 真實模型），將 E2 擁有權、基準線與多專案信賴區間忠實記錄於 deferred_controls，並統一兩處對 baseline 的判定。改動 release-checklist.md；其餘四份只更新檔頭。 |
 
 ## 5. 已取消的宣稱
 

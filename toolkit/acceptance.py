@@ -525,8 +525,20 @@ def release_ready(record):
                     for g in record['groups']))
 
 
-def release_blockers(record, *, evidence=None):
-    """TK-VAL-004. A finite regression set cannot certify the full scope of v0.1."""
+V01_DEFERRED_SCOPES = ('e2_ownership', 'baseline', 'confidence_interval')
+
+
+def release_blockers(record, *, evidence=None, scope='v0.1'):
+    """TK-VAL-004. A finite regression set cannot certify the full scope of v0.1.
+
+    scope='v0.1' enforces v0.1 mandatory requirements (141 items including ground-truth review,
+    independent acceptance and v0.1b live model acceptance) and records v0.1-deferred controls
+    (E2 ownership, baseline ledger, multi-project Wilson confidence intervals; see v0.1-scope.md)
+    under record['deferred_controls'] without blocking v0.1 on deferred scopes.
+    scope='full' additionally blocks on those post-v0.1 controls.
+    """
+    if scope not in ('v0.1', 'full'):
+        raise ValueError(f'unknown release gate scope: {scope!r}')
     from toolkit.tools import rtm
     reasons = list(record['open_items'])
     if not release_ready(record):
@@ -566,15 +578,24 @@ def release_blockers(record, *, evidence=None):
     except errors:
         baseline = {'decision': 'blocked', 'reasons': ['invalid_baseline']}
     record['baseline'] = baseline
-    # Reserved scopes need external evidence even when every E1 method passed.
     from toolkit import confidence
     record['confidence'] = confidence.status(revision)
-    if record['confidence']['result'] != 'passed':
-        reasons.append('confidence_interval')
-    reasons.extend(['e2_ownership', 'live_model_acceptance'])
-    for scope in record['not_evaluated']:
-        if scope['scope'] == 'other_groups' and 'controls_commit' in record:
-            scope['reason'] = '尚缺 E2 遠端擁有權與真實模型。逐條覆核、基準線及事前登錄的信賴區間評估另列。'
+    # Record v0.1-deferred controls explicitly (TK-SCP-006, TK-EVD-014); enforce them only in scope='full'.
+    record['deferred_controls'] = {
+        'e2_ownership': 'not_evaluated',
+        'baseline': baseline['decision'],
+        'confidence_interval': record['confidence']['result'],
+    }
+    reasons.append('live_model_acceptance')  # v0.1b mandatory (60 requirements)
+    if scope == 'full':
+        if baseline['decision'] != 'no_regression':
+            reasons.append('baseline')
+        if record['confidence']['result'] != 'passed':
+            reasons.append('confidence_interval')
+        reasons.append('e2_ownership')
+    for scope_note in record['not_evaluated']:
+        if scope_note['scope'] == 'other_groups' and 'controls_commit' in record:
+            scope_note['reason'] = '尚缺 v0.1b 真實模型驗收與獨立逐條覆核；v0.1 可延後之 E2、基準線及信賴區間另列於 deferred_controls。'
     reasons.extend(row['id'] for row in rows if row['status'] != 'traced_both')
     if not rows or not rtm.current(rows):
         reasons.append('rtm_out_of_date')

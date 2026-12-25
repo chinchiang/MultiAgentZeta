@@ -22,9 +22,11 @@ class ObservationFailed(Exception):
 
 # Time limit of one observer query; env.observer['timeout_seconds'] overrides it (self-validation, TK-VAL-001).
 QUERY_TIMEOUT_SECONDS = 60
-# The project's migrations run as superuser in the database the observer reads, so they may define functions and
-# operators of their own, e.g. public.||(text, uuid), which an exact type match prefers over the built-in one.
-# The session sees pg_catalog only, and psql reads no startup file (#111).
+# The project's migrations run as postgres in the database the observer reads. postgres is not a superuser in the
+# pinned image, but they may define functions and operators of their own, e.g. public.||(text, uuid), which an
+# exact type match prefers over the built-in one. The session sees pg_catalog only, and psql reads no startup file
+# (#111); what else they could put in the observer's way is checked by e1 after start and each reset
+# (〈定義：E1 隔離〉 判定所讀的資料庫物件).
 SESSION_OPTIONS = '-c search_path=pg_catalog'
 
 

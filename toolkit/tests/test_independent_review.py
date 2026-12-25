@@ -165,7 +165,12 @@ class Reviews(unittest.TestCase):
             reasons = acceptance.release_blockers(record, evidence=evidence)
             self.assertNotIn('independent_acceptance', reasons)
             self.assertEqual(record['baseline']['decision'], 'blocked')
-            self.assertTrue({'live_model_acceptance', 'e2_ownership', 'partial'} <= set(reasons))
+            self.assertTrue({'live_model_acceptance', 'partial'} <= set(reasons))
+            for deferred in ('e2_ownership', 'baseline', 'confidence_interval'):
+                self.assertNotIn(deferred, reasons)
+                self.assertIn(deferred, record['deferred_controls'])
+            full_reasons = acceptance.release_blockers(record, evidence=evidence, scope='full')
+            self.assertTrue({'e2_ownership', 'baseline', 'confidence_interval', 'live_model_acceptance'} <= set(full_reasons))
             self.assertEqual(record['independent_review']['receipt']['decision'], review.digest(transport.read_json(path)))
             clock.now.return_value.date.return_value = dt.date(2026, 12, 29)
             self.assertIn('independent_acceptance', acceptance.release_blockers(record, evidence=evidence))

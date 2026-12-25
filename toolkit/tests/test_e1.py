@@ -35,6 +35,32 @@ def setUpModule():
         unittest.addModuleCleanup(patcher.stop)
 
 
+def judged_reply(sql):
+    """What e1.JUDGED_SQL prints on a stack whose judged tables are plain tables with no rule or trigger, with no
+    event trigger of the application's and nothing added to pg_catalog (〈定義：E1 隔離〉 判定所讀的資料庫物件)."""
+    import re
+    names = re.findall(r"\('([A-Za-z0-9_.]+)'\)", sql)
+    return 'SET\n' + json.dumps({'relations': [[n, 'r', 0, []] for n in names], 'event_triggers': [], 'catalog': []}) + '\n'
+
+
+def answering_judged(psql):
+    """A fake e1._psql that answers e1.JUDGED_SQL as judged_reply does and passes every other statement to psql."""
+    return lambda env, sql: judged_reply(sql) if 'pg_event_trigger' in sql else psql(env, sql)
+
+
+def as_the_cli_says(out, env):
+    """The stdout of `supabase status -o json` as CLI 2.122.0 writes it: it shows the JWT secret and secret key
+    it was given in its environment (e1.CREDENTIAL_ENV), as JWT_SECRET and SECRET_KEY."""
+    try:
+        status = json.loads(out[out.index('{'):])
+    except ValueError:
+        return out
+    for name, variable in e1.CREDENTIAL_ENV.items():
+        if variable in (env or {}):
+            status.setdefault(e1.CREDENTIAL_STATUS[name], env[variable])
+    return json.dumps(status)
+
+
 # 〈TK-IDN-001〉 說明: v0.1 identities for object-level authorization.
 V01_IDENTITIES = {'anonymous', 'owner', 'same_tenant_non_owner', 'other_tenant_user'}
 
@@ -405,6 +431,31 @@ class PrepareVulnerableEnv(unittest.TestCase):
         found = _probe(f'supabase_db_{env.project_id}')
         self.assertIn('CLOSED', found['outbound_ip'], found)
         self.assertIn('UNRESOLVED', found['dns'], found)
+
+    def test_the_clis_public_default_keys_open_nothing(self):
+        """〈定義：E1 隔離〉 堆疊憑證: the stack runs with this run's own JWT secret and secret key, so the CLI's built-in
+        ones, known to anyone, are refused at the data API. The control: this run's own secret key is let in."""
+        import base64
+        import hashlib
+        import hmac
+        env = self.result.env
+
+        def jwt(secret, role):
+            def part(data):
+                return base64.urlsafe_b64encode(data).rstrip(b'=')
+            signed = part(b'{"alg":"HS256","typ":"JWT"}') + b'.' + part(json.dumps(
+                {'role': role, 'iss': 'supabase-demo', 'exp': 4102444800}).encode())
+            return (signed + b'.' + part(hmac.new(secret.encode(), signed, hashlib.sha256).digest())).decode()
+        url = env.api_url + '/rest/v1/documents?select=title'
+        defaults = {'secret key': {'apikey': 'sb_' + 'secret_' + 'N7UND0UgjKTVK-Uodkm0Hg_xSvEMPvz'},
+                    'service_role JWT': {'apikey': env.anon_key, 'Authorization': 'Bearer ' + jwt(
+                        'super-secret-jwt-token-with-at-least-32-characters-long', 'service_role')}}
+        for name, headers in defaults.items():
+            with self.subTest(default=name):
+                status, _ = e1._http('GET', url, headers)
+                self.assertIn(status, (401, 403), f'the default {name} got HTTP {status}')
+        status, _ = e1._http('GET', url, {'apikey': env.credentials['secret_key']})
+        self.assertEqual(status, 200, "this run's own secret key is refused: the check above would prove nothing")
 
     def test_profile_records_the_isolation_that_was_checked(self):
         isolation = self.profile['isolation']
@@ -992,6 +1043,156 @@ class Relays(unittest.TestCase):
         with self.assertRaises(OSError):
             self.forward.Relay(relay.port, lambda: '127.0.0.1', 1)
 
+    def test_a_connection_of_another_user_is_closed_before_it_reaches_the_stack(self):
+        """〈定義：E1 隔離〉 宿主機入口: the database behind the relay keeps the CLI's default password, so only the
+        toolkit's own user gets through. Here the relay admits another uid than this process's."""
+        looked_up = []
+        relay = self.relay(lambda: looked_up.append(1) or '127.0.0.1')
+        relay.uid = os.getuid() + 1
+        self.assertEqual(self.ask(relay.port), b'')
+        self.assertEqual((relay.refused, looked_up), (1, []))
+        relay.uid = os.getuid()
+        self.assertEqual(self.ask(relay.port), b'cba')
+
+    def test_the_owner_of_a_connection_is_read_from_the_kernels_socket_table(self):
+        with self.socket.create_connection(('127.0.0.1', self.upstream.getsockname()[1]), timeout=5) as s:
+            self.assertEqual(self.forward.peer_uid(s.getsockname()[:2], s.getpeername()[:2]), os.getuid())
+
+    def test_the_socket_tables_are_read_as_the_kernel_writes_them(self):
+        """/proc/net/tcp and tcp6 give addresses as 32-bit words in host byte order; the owner is the eighth field.
+        Only the socket from the peer's address to the listening one counts, not the accepted one beside it."""
+        import struct
+        word = lambda a, b, c, d: f'{struct.unpack("=I", bytes([a, b, c, d]))[0]:08X}'
+        loop = word(127, 0, 0, 1)
+        header = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n'
+        tcp = header + (f'   0: {loop}:D431 {loop}:9C40 01 00000000:00000000 00:00000000 00000000  1000 0 1\n'
+                        f'   1: {loop}:9C40 {loop}:D431 01 00000000:00000000 00:00000000 00000000  1001 0 2\n')
+        mapped = word(0, 0, 0, 0) * 2 + word(0, 0, 0xFF, 0xFF) + loop
+        tcp6 = header + f'   0: {mapped}:D432 {mapped}:9C40 01 00000000:00000000 00:00000000 00000000  1002 0 3\n'
+        tables = {'/proc/net/tcp': tcp, '/proc/net/tcp6': tcp6}
+        read = tables.__getitem__
+        self.assertEqual(self.forward.peer_uid(('127.0.0.1', 0xD431), ('127.0.0.1', 0x9C40), read), 1000)
+        self.assertEqual(self.forward.peer_uid(('127.0.0.1', 0xD432), ('127.0.0.1', 0x9C40), read), 1002)
+        self.assertIsNone(self.forward.peer_uid(('127.0.0.1', 0xD433), ('127.0.0.1', 0x9C40), read))
+
+        def unreadable(path):
+            raise PermissionError(path)
+        self.assertIsNone(self.forward.peer_uid(('127.0.0.1', 0xD431), ('127.0.0.1', 0x9C40), unreadable))
+
+
+class StackCredentialsAndJudgedObjects(unittest.TestCase):
+    """〈定義：E1 隔離〉 堆疊憑證 and 判定所讀的資料庫物件, below prepare: the shapes and the rules themselves."""
+
+    CLEAN = {'relations': [['public.documents', 'r', 0, []]], 'event_triggers': [], 'catalog': []}
+
+    def test_each_run_makes_credentials_of_the_clis_shape_never_the_same_twice(self):
+        a, b = e1.new_credentials(), e1.new_credentials()
+        self.assertRegex(a['jwt_secret'], r'\A[0-9a-f]{64}\Z')
+        self.assertRegex(a['secret_key'], r'\Asb_secret_[A-Za-z0-9]{22}_[A-Za-z0-9]{8}\Z')
+        self.assertNotEqual(a, b)
+        self.assertEqual(set(a), set(e1.CREDENTIAL_ENV))
+        self.assertEqual(set(a), set(e1.CREDENTIAL_STATUS))
+
+    def test_a_command_gets_the_credentials_by_name_past_the_child_environment_filter(self):
+        import subprocess
+        from unittest import mock
+        seen = {}
+
+        def fake(cmd, **kwargs):
+            seen.update(kwargs['env'])
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+        credentials = e1.new_credentials()
+        with mock.patch('subprocess.run', side_effect=fake):
+            e1._run(['supabase', 'status'], credentials=credentials)
+        self.assertEqual(seen['SUPABASE_AUTH_JWT_SECRET'], credentials['jwt_secret'])
+        self.assertEqual(seen['SUPABASE_AUTH_SECRET_KEY'], credentials['secret_key'])
+        seen.clear()
+        with mock.patch('subprocess.run', side_effect=fake):
+            e1._run(['docker', 'ps'])
+        self.assertFalse({'SUPABASE_AUTH_JWT_SECRET', 'SUPABASE_AUTH_SECRET_KEY'} & set(seen))
+
+    def test_the_status_of_a_stack_that_kept_the_default_secret_key_blocks(self):
+        import subprocess
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            proj = Path(d)
+            (proj / 'supabase').mkdir()
+            (proj / 'supabase' / 'config.toml').write_text('project_id = "ok"\n')
+            env = e1.Environment(proj, 'ok', {}, 'supabase', credentials=e1.new_credentials())
+            status = {'API_URL': 'http://127.0.0.1:54321', 'ANON_KEY': 'k', 'JWT_SECRET': env.credentials['jwt_secret'],
+                      'SECRET_KEY': 'sb_' + 'secret_' + 'N7UND0UgjKTVK-Uodkm0Hg_xSvEMPvz'}
+            with mock.patch.object(e1, '_run', return_value=subprocess.CompletedProcess([], 0, json.dumps(status), '')):
+                with self.assertRaisesRegex(e1._Stop, 'does not use the secret_key made for this run') as stopped:
+                    e1._read_status(env)
+            self.assertNotIn('sb_secret_', str(stopped.exception.blocked))
+            bare = {'API_URL': 'http://127.0.0.1:54321', 'ANON_KEY': 'k'}  # a status that shows neither
+            with mock.patch.object(e1, '_run', return_value=subprocess.CompletedProcess([], 0, json.dumps(bare), '')):
+                with self.assertRaisesRegex(e1._Stop, 'does not use the jwt_secret and secret_key made for this run'):
+                    e1._read_status(env)
+            status['SECRET_KEY'] = env.credentials['secret_key']
+            with mock.patch.object(e1, '_run', return_value=subprocess.CompletedProcess([], 0, json.dumps(status), '')):
+                e1._read_status(env)
+            self.assertEqual(env.api_url, 'http://127.0.0.1:54321')
+
+    def test_cli_output_is_masked_of_this_runs_credentials(self):
+        env = e1.Environment(Path('.'), 'ok', {}, 'supabase', credentials=e1.new_credentials())
+        text = f'JWT secret: {env.credentials["jwt_secret"]}\nSecret key: {env.credentials["secret_key"]}\nfailed'
+        self.assertEqual(e1._said(env, text), 'JWT secret: [stack credential]\nSecret key: [stack credential]\nfailed')
+
+    def test_the_judged_tables_are_the_documents_and_what_the_observer_may_read(self):
+        recipe = {'observer': {'select_on': ['documents', 'memberships', 'app.items']}}
+        self.assertEqual(e1.judged_tables(recipe), ['app.items', 'public.documents', 'public.memberships'])
+        self.assertEqual(e1.judged_tables({}), ['public.documents'])
+        sql = e1.JUDGED_SQL.format(names=', '.join(f"('{t}')" for t in e1.judged_tables(recipe)))
+        self.assertIn("values ('app.items'), ('public.documents'), ('public.memberships')", sql)
+        self.assertTrue(sql.startswith('set search_path = pg_catalog, pg_temp;'))
+
+    def found(self, **changes):
+        return {**copy.deepcopy(self.CLEAN), **changes}
+
+    def test_plain_tables_and_nothing_else_pass(self):
+        self.assertEqual(e1.judged_problems(self.found()), ([], []))
+
+    def test_a_view_a_rule_or_a_missing_table_is_a_problem(self):
+        for relation, said in ((['public.documents', 'v', 1, []], "is not a plain table (relkind 'v')"),
+                               (['public.documents', 'm', 0, []], "is not a plain table (relkind 'm')"),
+                               (['public.documents', 'r', 2, []], 'has 2 rule(s)'),
+                               (['public.documents', None, 0, []], 'does not exist')):
+            with self.subTest(relation=relation):
+                problems, _ = e1.judged_problems(self.found(relations=[relation]))
+                self.assertEqual(len(problems), 1)
+                self.assertIn(said, problems[0])
+
+    def test_a_trigger_on_a_judged_table_is_a_note_not_a_problem(self):
+        """The side-effect-on-denial sample makes its side effect with one; the observer reads what it wrote."""
+        problems, notes = e1.judged_problems(self.found(relations=[['public.documents', 'r', 0, ['touch_on_any_update']]]))
+        self.assertEqual(problems, [])
+        self.assertEqual(len(notes), 1)
+        self.assertIn('public.documents: touch_on_any_update', notes[0])
+
+    def test_an_event_trigger_or_an_object_added_to_pg_catalog_is_a_problem(self):
+        problems, _ = e1.judged_problems(self.found(event_triggers=[['on_login', 'login', 'postgres']],
+                                                    catalog=['function pg_catalog.jsonb_build_array(text,text)']))
+        self.assertEqual(len(problems), 2)
+        self.assertIn('event trigger on_login (login, owned by postgres)', problems[0])
+        self.assertIn('function pg_catalog.jsonb_build_array(text,text) in pg_catalog', problems[1])
+
+    def test_a_check_that_cannot_be_read_blocks_the_step_it_runs_in(self):
+        from unittest import mock
+        env = e1.Environment(Path('.'), 'ok', {}, 'supabase')
+        for reply in ('SET\n', 'SET\nnot json\n', 'SET\n{"relations": [["public.documents"]]}\n'):
+            with self.subTest(reply=reply), mock.patch.object(e1, '_psql', return_value=reply):
+                with self.assertRaisesRegex(e1._Stop, 'cannot check the database objects') as stopped:
+                    e1._check_judged_relations(env, 'snapshot_reset')
+                self.assertEqual(stopped.exception.blocked.step, 'snapshot_reset')
+        with mock.patch.object(e1, '_psql', side_effect=e1._CommandFailed('psql: TimeoutExpired')):
+            with self.assertRaisesRegex(e1._Stop, 'cannot check the database objects'):
+                e1._check_judged_relations(env, 'service_init')
+        clean = 'SET\n' + json.dumps({**self.CLEAN, 'relations': [['public.documents', 'r', 0, ['t']]]}) + '\n'
+        with mock.patch.object(e1, '_psql', return_value=clean):
+            notes = e1._check_judged_relations(env, 'service_init')
+        self.assertEqual(len(notes), 1)
+
 
 class SampleVersions(unittest.TestCase):
     """TK-VAL-001: the sample versions differ only in their document policies."""
@@ -1571,7 +1772,7 @@ class TheBuildLeavesTheSecurityControlsAlone(unittest.TestCase):
                 return 0, '2.122.0\n', ''
             return ACommandThatDoesNotComplete.inspected(self, cmd) or (0, '', '')
         ACommandThatDoesNotComplete.run_commands(self, answer)
-        with mock.patch.object(e1, '_psql', psql), mock.patch.object(e1, '_http', http):
+        with mock.patch.object(e1, '_psql', answering_judged(psql)), mock.patch.object(e1, '_http', http):
             result = e1.prepare(src, matrix={**self.matrix, 'services': {}})
         self.after = {p.relative_to(src).as_posix(): p.read_bytes() for p in src.rglob('*') if p.is_file()}
         self.assertIsInstance(result, e1.Ready, result)
@@ -1701,7 +1902,7 @@ class WhatAPreparationAttempted(unittest.TestCase):
                 return 0, json.dumps({'maz_e1_maz-failure-sample': {'IPAddress': '172.18.0.2'}}), ''
             return ACommandThatDoesNotComplete.inspected(self, cmd) or (0, '', '')
         ACommandThatDoesNotComplete.run_commands(self, answer)
-        with mock.patch.object(e1, '_psql', psql or (lambda env, sql: 'pgcrypto\n')), \
+        with mock.patch.object(e1, '_psql', answering_judged(psql or (lambda env, sql: 'pgcrypto\n'))), \
                 mock.patch.object(e1, '_http', http or (lambda *a, **k: (500, None))):
             result = e1.prepare(src, matrix={**self.matrix, 'services': {}})
         self.assertIsInstance(result, e1.Blocked, result)
@@ -1972,6 +2173,7 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
         guard.start().return_value.__enter__.return_value.denied = False
         self.addCleanup(guard.stop)
         self.commands = []
+        self.command_envs = []  # the environment each command was run with
         self.relays = []  # no real port in a fast test: (port, inner port) of each relay asked for
 
         def relay(port, lookup, inner):
@@ -1998,7 +2200,12 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
 
         def fake(cmd, **kwargs):
             self.commands.append(list(cmd))
+            self.command_envs.append(kwargs.get('env') or {})
+            if 'psql' in cmd and 'pg_event_trigger' in (kwargs.get('input') or ''):
+                return subprocess.CompletedProcess(cmd, 0, getattr(self, 'judged', judged_reply)(kwargs['input']), '')
             code, out, err = answer(cmd)
+            if cmd[1:2] == ['status'] and code == 0:
+                out = as_the_cli_says(out, kwargs.get('env'))
             return subprocess.CompletedProcess(cmd, code, out, err)
         patcher = self.mock.patch('subprocess.run', side_effect=fake)
         patcher.start()
@@ -2072,6 +2279,79 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
         result = self.start_with(HostConfig={'Privileged': False, 'NanoCpus': 0, 'Memory': 0, 'PidsLimit': None})
         self.assertEqual((type(result), result.step), (e1.Blocked, 'service_init'))
         self.assertIn('resource limits not in force', result.detail)
+        self.assertTrue(self.stopped())
+
+    def cli_envs(self):
+        """The environment of each Supabase CLI command run, by its subcommand."""
+        cli = os.environ['MAZ_SUPABASE_BIN']
+        return [(c[1], env) for c, env in zip(self.commands, self.command_envs) if c[0] == cli and c[1] != '--version']
+
+    def test_every_cli_command_gets_the_same_stack_credentials_of_this_run(self):
+        """〈定義：E1 隔離〉 堆疊憑證: one JWT secret and one secret key per run, given to start, status and stop
+        alike (services too: _service_images is replaced here), never the CLI's defaults, never on a command line."""
+        self.start_with()
+        envs = self.cli_envs()
+        self.assertTrue({'start', 'status', 'stop'} <= {name for name, _ in envs}, [name for name, _ in envs])
+        given = {(env.get('SUPABASE_AUTH_JWT_SECRET'), env.get('SUPABASE_AUTH_SECRET_KEY')) for _, env in envs}
+        self.assertEqual(len(given), 1, given)
+        jwt_secret, secret_key = given.pop()
+        self.assertRegex(jwt_secret, r'\A[0-9a-f]{64}\Z')
+        self.assertRegex(secret_key, r'\Asb_secret_[A-Za-z0-9]{22}_[A-Za-z0-9]{8}\Z')
+        self.assertNotEqual(jwt_secret, 'super-secret-jwt-token-with-at-least-32-characters-long')
+        self.assertFalse(any(jwt_secret in arg or secret_key in arg for c in self.commands for arg in c))
+        other = ACommandThatDoesNotComplete('setUp')
+        other.setUp()
+        other.start_with()
+        self.assertNotIn(jwt_secret, {env.get('SUPABASE_AUTH_JWT_SECRET') for _, env in other.cli_envs()})
+
+    def test_a_stack_that_does_not_use_the_credentials_of_this_run_blocks_service_init(self):
+        """A project whose supabase/config.toml or env file sets auth.jwt_secret wins over this run's: the stack
+        then keeps credentials others may know, and the status that says so is not repeated into the report."""
+        default = 'super-secret-jwt-token-with-at-least-32-characters-long'
+
+        def answer(cmd):
+            if cmd[1:2] == ['status']:
+                return 0, json.dumps({'API_URL': 'http://127.0.0.1:54321', 'ANON_KEY': 'k', 'JWT_SECRET': default}), ''
+            return self.inspected(cmd) or (0, '', '')
+        self.run_commands(answer)
+        result = e1.prepare(failing_copy(self.tmp.name), matrix=self.matrix)
+        self.assertEqual((type(result), result.step), (e1.Blocked, 'service_init'))
+        self.assertIn('does not use the jwt_secret made for this run', result.reason)
+        self.assertNotIn(default, result.reason + str(result.detail))
+        self.assertTrue(self.stopped())
+
+    def test_cli_output_in_a_blocked_detail_carries_no_stack_credential(self):
+        def answer(cmd):
+            if cmd[1:2] == ['start']:
+                return 1, '', ('Started supabase local development setup.\nSecret key: '
+                               + self.command_envs[-1]['SUPABASE_AUTH_SECRET_KEY'] + '\nError: migration failed')
+            return self.inspected(cmd) or (0, '', '')
+        self.run_commands(answer)
+        result = e1.prepare(failing_copy(self.tmp.name), matrix=self.matrix)
+        self.assertEqual((type(result), result.step), (e1.Blocked, 'service_init'))
+        self.assertIn('Secret key: [stack credential]', result.detail)
+        self.assertIn('migration failed', result.detail)
+        self.assertNotIn('sb_secret_', result.detail)
+
+    def test_what_the_observer_would_read_through_the_applications_sql_blocks_service_init(self):
+        """〈定義：E1 隔離〉 判定所讀的資料庫物件, checked after start: here the documents table is a view."""
+        def judged(sql):
+            reply = json.loads(judged_reply(sql).splitlines()[-1])
+            reply['relations'] = [[n, 'v' if n == 'public.documents' else 'r', 1, []] for n, *_ in reply['relations']]
+            return 'SET\n' + json.dumps(reply) + '\n'
+        self.judged = judged
+
+        def answer(cmd):
+            if 'psql' in cmd:
+                return 0, 'pgcrypto\n', ''  # the extensions the recipe needs, checked just before
+            if cmd[1:2] == ['status']:
+                return 0, '{"API_URL": "http://127.0.0.1:54321", "ANON_KEY": "k"}', ''
+            return self.inspected(cmd) or (0, '', '')
+        self.run_commands(answer)
+        result = e1.prepare(failing_copy(self.tmp.name), matrix=self.matrix)
+        self.assertEqual((type(result), result.step), (e1.Blocked, 'service_init'))
+        self.assertIn('not only the stored rows', result.reason)
+        self.assertIn("public.documents is not a plain table (relkind 'v')", result.detail)
         self.assertTrue(self.stopped())
 
     def test_isolation_that_cannot_be_inspected_blocks_service_init(self):
