@@ -91,8 +91,9 @@ from toolkit.report import (
 # control-zone record, the platform) goes through one of these before it reaches the Markdown (TK-EVD-002).
 
 def _inline(text):
-    """Single-line escaped text safe in Markdown prose (no line break and no raw HTML, TK-EVD-002)."""
-    return ' '.join(str(text).split()).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    """Single-line escaped text safe in Markdown prose (no line break, no raw HTML, and no external image syntax, TK-EVD-002)."""
+    return (' '.join(str(text).split())
+            .replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('![', '\\!['))
 
 
 def _code(text):

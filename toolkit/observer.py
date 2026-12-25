@@ -13,7 +13,7 @@ import urllib.parse
 
 from toolkit import transport as real_transport
 
-MARKER = re.compile(r'^[A-Z0-9-]{1,64}$')
+MARKER = re.compile(r'\A[A-Z0-9-]{1,64}\Z')
 
 
 class ObservationFailed(Exception):
@@ -120,7 +120,7 @@ def document_row_state(env, marker, transport=real_transport):
     """Template document-row-state-v1: the target row (existence, sharing flag, digest) and a digest
     of the whole documents table, so that changes to other rows are seen as side effects. A column that is NULL
     and the boundary between columns are part of the digests (#111)."""
-    if not MARKER.match(marker):
+    if not isinstance(marker, str) or not MARKER.fullmatch(marker):
         raise ObservationFailed(f'invalid resource marker {marker!r}')
     rows = _query(env, TARGET_ROW_SQL.format(marker=marker), transport)
     table = _query(env, TABLE_SQL, transport)

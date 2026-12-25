@@ -512,8 +512,8 @@ class SecretsNextToNonAsciiText(unittest.TestCase):
         b64 = lambda s: base64.urlsafe_b64encode(s.encode()).decode().rstrip('=')  # noqa: E731
         ws_jwt = f'{b64(" { \"alg\": \"HS256\" } ")}.{b64("{ \"role\": \"service_role\" }")}.sig0123456789'
         self.assertFalse(ws_jwt.startswith('eyJ'))
-        json_text = '{"API_KEY": "my_secret_value_123", \'DB_PASSWORD\': \'another_secret_456\'}'
-        pat = 'github_pat_11ABCDEFG0123456789_abcdefghijklmnop'
+        json_text = '{"API_' + 'KEY": "' + 'my_secret_value_123", \'DB_' + 'PASSWORD\': \'' + 'another_secret_456\'}'
+        pat = 'github_' + 'pat_' + '11ABCDEFG0123456789_' + 'abcdefghijklmnop'
         for label, text, expected_types in (
                 ('json/dict quoted keys', json_text, ['assigned_secret', 'assigned_secret']),
                 ('whitespace service_role jwt', f'token={ws_jwt}', ['supabase_service_role_jwt']),

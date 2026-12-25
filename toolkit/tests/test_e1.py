@@ -908,6 +908,17 @@ class IsolationProblems(unittest.TestCase):
                 with self.assertRaisesRegex(e1._Stop, 'does not target the local E1 relay'):
                     e1._read_status(env)
 
+    def test_create_observer_defaults_unqualified_table_schema_to_public(self):
+        from unittest import mock
+        env = e1.Environment(Path('/tmp'), 'ok', {'observer': {'select_on': ['documents', 'app.items']}}, 'supabase')
+        seen_sql = []
+        with mock.patch.object(e1, '_psql', side_effect=lambda e, sql: seen_sql.append(sql) or ''), \
+                mock.patch.object(e1, '_db_address', return_value='127.0.0.1'):
+            e1._create_observer(env)
+        self.assertIn('grant usage on schema public to maz_observer;', seen_sql[0])
+        self.assertIn('grant usage on schema app to maz_observer;', seen_sql[0])
+        self.assertNotIn('grant usage on schema documents to maz_observer;', seen_sql[0])
+
 
 class Relays(unittest.TestCase):
     """〈定義：E1 隔離〉 宿主機入口: toolkit.forward.Relay, against a server on the loopback interface."""

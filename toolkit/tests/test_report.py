@@ -2501,3 +2501,8 @@ class TheFeedbackRecord(unittest.TestCase):
         self.assertTrue(any('must propose 0 declarations' in p for p in self.problems(lambda fb: fb.update(**some))))
         self.assertEqual(self.problems(lambda fb: fb.update(**some, stop_reason='max_new_declarations_reached',
                                                             truncated=1)), [])
+
+    def test_markdown_inline_neutralizes_external_image_syntax(self):
+        from toolkit import report_markdown
+        escaped = report_markdown._inline('claim ![tracker](https://attacker.example/p.png)')
+        self.assertEqual(escaped, 'claim \\![tracker](https://attacker.example/p.png)')

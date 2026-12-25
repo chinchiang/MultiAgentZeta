@@ -120,3 +120,7 @@ class HowTheObserverAsks(unittest.TestCase):
             self.assertNotIn('||', command[-1])
             self.assertIn('pg_catalog.jsonb_build_array(', command[-1])
             self.assertIn('pg_catalog.md5(', command[-1])
+
+    def test_marker_rejects_trailing_newline(self):
+        with self.assertRaises(observer.ObservationFailed):
+            observer.document_row_state(unreachable_env(), 'MARK-A-ALICE-PRIVATE\n')

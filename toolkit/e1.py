@@ -1003,7 +1003,7 @@ def _create_observer(env):
     # The database logs role DDL, so never interpolate the password into SQL.
     password = secrets.token_urlsafe(24)
     grants = ''.join(f'grant select on {t} to {OBSERVER_ROLE};\n' for t in tables)
-    schemas = sorted({t.split('.')[0] for t in tables})
+    schemas = sorted({t.split('.')[0] if '.' in t else 'public' for t in tables})
     usage = ''.join(f'grant usage on schema {s} to {OBSERVER_ROLE};\n' for s in schemas)
     try:
         _psql(env, f"""

@@ -117,18 +117,22 @@ class RustSecretsParityTests(unittest.TestCase):
 
     def test_the_inputs_v1_missed_are_masked_alike(self):
         # #109 and the review of 2026-12-07: what the Python scanner masks and maz-secrets v1 did not
+        self.assert_same(['\u017fecret_x: \'abcdefghijklmn\'', '_postgres://user:hunter2pass@db\'', 'sk-proj-' + 'a' * 16,
+                          '-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END nothing\n-----BEGIN RSA PRIVATE KEY-----',
+                          'PASSWORD = \'abcdefghijklmnop\u3000', 'API_KEY=\u2028"abcdefghijklmnop"', *JWT_EDGE_CASES])
+
+    def test_v5_quoted_keys_whitespace_jwts_and_github_pat_match_python(self):
         import base64
         b64 = lambda s: base64.urlsafe_b64encode(s.encode()).decode().rstrip('=')  # noqa: E731
         ws_jwt = f'{b64(" { \"alg\": \"HS256\" } ")}.{b64("{ \"role\": \"service_role\" }")}.sig0123456789'
+        pat = 'github_' + 'pat_' + '11ABCDEFG0123456789_' + 'abcdefghijklmnop'
         self.assert_same([
-            '{"API_KEY": "my_secret_value_123"}',
-            "{'DB_PASSWORD': 'another_secret_456'}",
+            '{"API_' + 'KEY": "' + 'my_secret_value_123"}',
+            "{'DB_" + "PASSWORD': '" + "another_secret_456'}",
             f'auth={ws_jwt}',
-            'github_pat_11ABCDEFG0123456789_abcdefghijklmnop',
-            'xgithub_pat_11ABCDEFG0123456789_abcdefghijklmnop',
-            '\u017fecret_x: \'abcdefghijklmn\'', '_postgres://user:hunter2pass@db\'', 'sk-proj-' + 'a' * 16,
-                          '-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END nothing\n-----BEGIN RSA PRIVATE KEY-----',
-                          'PASSWORD = \'abcdefghijklmnop\u3000', 'API_KEY=\u2028"abcdefghijklmnop"', *JWT_EDGE_CASES])
+            pat,
+            'x' + pat,
+        ])
 
     def test_the_review_records_the_scanner_and_the_digest_of_the_binary_that_ran(self):
         # 〈定義：機密掃描與遮罩〉 報告: the condition for maz-secrets on the runtime path that the report can show
