@@ -21,7 +21,7 @@
 - **網路與預算**　E1 使用內部網路，宿主機透過回送入口存取；入口只放行與執行工具同一使用者的連線，因為資料庫仍用 CLI 固定的預設密碼。每次準備環境另產生這次執行的 JWT secret 與 secret API key，啟動後核對；啟動與每次重置後，另核對判定讀取的資料表是一般資料表、沒有規則，也沒有可能干擾觀測的事件觸發器或 `pg_catalog` 物件（詳見[〈定義：E1 隔離〉](docs/toolkit/spec.md#定義e1-隔離)）。模型適配器在控制區另核對允許的供應商與主機。允許模型端點不會開放 E1 對外連線。執行受請求數、時間及模型費用限制。
 - **中止與續跑**　中止時停止派送、登出並清理環境。使用 `--resume` 時核對輸入，沿用已有明確結果的案例，剩餘案例在新環境執行。報告列出未驗證項目、證據缺口與清理結果。
 - **人工覆核**　覆核紀錄採用平台帳號。放寬預設的項目若尚無第二人決定，仍以單人核准生效並列入定期覆核。第二人退回後不再套用。
-- **供應鏈**　[支援矩陣](toolkit/support-matrix.json)記錄預期版本、來源、摘要及變更紀錄。E1 啟動前核對來源與摘要，啟動後核對容器映像 ID。AG-17 檢查固定內容與變更紀錄，無法據此判定映像沒有已知弱點或產物已有簽章。[供應鏈稽核](.github/workflows/supply-chain.yml)以同一份執行映像封存檔核對兩套掃描結果。既有 CI 分別執行[文件與快速測試](.github/workflows/docs-check.yml)及[環境測試](.github/workflows/env-tests.yml)（含發布驗收工作 release-acceptance）；後者只在改到 `toolkit/`、`samples/`、`rust/`、`rust-toolchain.toml` 或 env-tests.yml 時觸發，純文件 PR 不會觸發。
+- **供應鏈**　[支援矩陣](toolkit/support-matrix.json)記錄預期版本、來源、摘要及變更紀錄。E1 啟動前核對來源與摘要，啟動後核對容器映像 ID。AG-17 檢查固定內容與變更紀錄，無法據此判定映像沒有已知弱點或產物已有簽章。[供應鏈稽核](.github/workflows/supply-chain.yml)以同一份執行映像封存檔核對兩套掃描結果。既有 CI 分別執行[文件與快速測試](.github/workflows/docs-check.yml)及[環境測試](.github/workflows/env-tests.yml)（含發布驗收工作 release-acceptance）；後者在 PR 與 main 推送時只有改到 `toolkit/`、`samples/`、`rust/`、`rust-toolchain.toml` 或 env-tests.yml 才觸發，另有每日排程與手動執行；純文件 PR 不會觸發。
 
 ## 工具包供應鏈
 
@@ -135,6 +135,8 @@ export MAZ_SUPABASE_BIN="$(toolkit/tools/fetch-supabase-cli.sh)"
 .venv/bin/python -I toolkit/tools/init_manifest.py --recipe-template \
   --project PROJECT_DIR --sample-id SAMPLE_ID --control-dir scratch/control-example
 ```
+
+判定讀取的資料表（`public.documents` 與 `observer.select_on` 列出的表）須是一般資料表，不能是檢視（view）或帶規則的表；E1 在啟動後與每次重置後都會核對，不符時受阻。
 
 ## 安全檢查
 
