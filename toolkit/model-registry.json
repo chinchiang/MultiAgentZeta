@@ -269,8 +269,8 @@
       ],
       "processing_region": "intranet",
       "retention_policy": "operator_managed",
-      "context_limit": 32768,
-      "max_output_tokens": 8192,
+      "context_limit": 327680,
+      "max_output_tokens": 32768,
       "pricing": {
         "input_per_1m_usd": 0.0,
         "output_per_1m_usd": 0.0,
@@ -296,7 +296,7 @@
       "deprecation": {
         "announced": false,
         "sunset_date": null,
-        "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit and max_output_tokens are conservative values, not published by the service"
+        "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit and max_output_tokens as the service's /model/info gave them on 2026-12-27"
       },
       "provider_origin": "intranet-self-hosted",
       "supports_per_call_cap": true,
@@ -314,8 +314,8 @@
       ],
       "processing_region": "intranet",
       "retention_policy": "operator_managed",
-      "context_limit": 32768,
-      "max_output_tokens": 8192,
+      "context_limit": 262144,
+      "max_output_tokens": 32768,
       "pricing": {
         "input_per_1m_usd": 0.0,
         "output_per_1m_usd": 0.0,
@@ -341,7 +341,7 @@
       "deprecation": {
         "announced": false,
         "sunset_date": null,
-        "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit and max_output_tokens are conservative values, not published by the service; the service rejects the if/then keywords of review-output-v1 (HTTP 400 Grammar error, tested 2026-12-26), so every review task is blocked"
+        "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit as the service's /model/info gave it on 2026-12-27; it gave 262144 for the output too, the whole window the input shares, so max_output_tokens is set as for glm and deepseek, leaving room for the input; the service rejects the if/then keywords of review-output-v1 (HTTP 400 Grammar error, tested 2026-12-26), so every review task is blocked"
       },
       "provider_origin": "intranet-self-hosted",
       "supports_per_call_cap": true,
@@ -358,8 +358,8 @@
       ],
       "processing_region": "intranet",
       "retention_policy": "operator_managed",
-      "context_limit": 32768,
-      "max_output_tokens": 8192,
+      "context_limit": 327680,
+      "max_output_tokens": 32768,
       "pricing": {
         "input_per_1m_usd": 0.0,
         "output_per_1m_usd": 0.0,
@@ -385,7 +385,7 @@
       "deprecation": {
         "announced": false,
         "sunset_date": null,
-        "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit and max_output_tokens are conservative values, not published by the service; the service's proxy silently had its review answered by zai-org/GLM-5.3-Flash, truncated at max_tokens (tested 2026-12-26), so restricted is not allowed until the fallback is known to stay on the intranet"
+        "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit and max_output_tokens as the service's /model/info gave them on 2026-12-27; the service's proxy silently had its review answered by zai-org/GLM-5.3-Flash, truncated at max_tokens (tested 2026-12-26), so restricted is not allowed until the fallback is known to stay on the intranet; with OPENAI_COMPAT_REASONING_EFFORT=low (tested 2026-12-27) the review was again answered by zai-org/GLM-5.3-Flash, this time in full, and the toolkit blocked it as model_mismatch"
       },
       "provider_origin": "intranet-self-hosted",
       "supports_per_call_cap": true,
