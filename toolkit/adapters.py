@@ -20,6 +20,7 @@ from dataclasses import dataclass, replace
 import http.client
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 
@@ -104,6 +105,11 @@ class Replay:
             return Answer('unavailable', detail='no response was recorded for this task')
         return final_content(self.responses[request['task']['id']])
 
+
+# TK-MOD-007 (〈定義：模型審查的最小路徑〉 應答模型, #223): what may follow the registered model id in the name of the
+# model that answered: a date, or a numeric version with or without a v, in ASCII digits ([0-9], not \d, which takes
+# any script's digits). A longer name of the same family (gpt-6.1-sol-mini) is another model.
+ANSWERING_SUFFIX = r'(?:-[0-9]{4}-[0-9]{2}-[0-9]{2}|-v?[0-9]+(?:\.[0-9]+)*)?'
 
 # Bytes of an HTTP error body that are read: set by policy; it only has to tell refusals apart (#214).
 ERROR_BODY_LIMIT = 4096
@@ -201,11 +207,11 @@ class _RestAdapter:
     def _confirmed(self, answer, body):
         """answer, unless the response does not confirm it came from this adapter's model (#222, TK-MOD-007): a
         provider or its proxy may hand the request to another model, whose answer is none of the registered one's.
-        A name confirms it when it begins with the model id, which leaves room for a date or version after it.
+        A name confirms it when it is the model id, or the model id and a date or version (ANSWERING_SUFFIX).
         Every response that was read is checked, whatever it came to (〈定義：模型審查的最小路徑〉 應答模型)."""
         model = body.get(self.MODEL_FIELD) if isinstance(body, dict) else None
         named = isinstance(model, str) and model
-        if named and model.startswith(self.model_id):
+        if named and re.fullmatch(re.escape(self.model_id) + ANSWERING_SUFFIX, model):
             return replace(answer, model=model)
         # whatever the response came to, it is said too; the registered model first, before a long name is cut
         who = f'answered by {model}' if named else 'the response names no model'

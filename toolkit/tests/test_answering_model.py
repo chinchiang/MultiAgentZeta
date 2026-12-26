@@ -40,6 +40,19 @@ class AnOpenAICompatibleService(unittest.TestCase):
         answer = self.review(chat('deepseek-v3.2'))
         self.assertEqual((answer.outcome, answer.model), ('answered', 'deepseek-v3.2'))
 
+    def test_only_a_date_or_a_numeric_version_may_follow_the_model_id(self):
+        """#223: a longer name of the same family is another model."""
+        for named, outcome in (('deepseek', 'answered'), ('deepseek-2026-12-01', 'answered'), ('deepseek-3', 'answered'),
+                               ('deepseek-3.2', 'answered'), ('deepseek-v3.2', 'answered'),
+                               ('deepseek-mini', 'model_mismatch'), ('deepseek-v3.2-mini', 'model_mismatch'),
+                               ('deepseekv3', 'model_mismatch'), ('deepseek-', 'model_mismatch'),
+                               ('deepseek-v', 'model_mismatch'), ('deepseek-3.', 'model_mismatch'),
+                               ('deepseek-2026-12', 'model_mismatch'), ('DeepSeek', 'model_mismatch'),
+                               ('org/deepseek', 'model_mismatch'), ('deepseek-3\n', 'model_mismatch'),
+                               ('deepseek-\u0663', 'model_mismatch'), ('deepseek-\uff13.\uff12', 'model_mismatch')):  # not 0-9
+            with self.subTest(named=named):
+                self.assertEqual(self.review(chat(named)).outcome, outcome)
+
     def test_a_response_that_names_no_model_is_a_model_mismatch(self):
         for named in (None, '', 42):
             with self.subTest(named=named):
@@ -101,7 +114,7 @@ class OpenAIAndClaude(unittest.TestCase):
         for adapter, doc, asked in ((adapters.OpenAIAdapter, self.OPENAI, 'gpt-6.1-sol'),
                                     (adapters.ClaudeAdapter, self.CLAUDE, 'claude-sonnet-5-5')):
             for named, outcome in ((asked + '-2026-12-01', 'answered'), ('other-model', 'model_mismatch'),
-                                   (None, 'model_mismatch')):
+                                   (asked + '-mini', 'model_mismatch'), (None, 'model_mismatch')):
                 with self.subTest(adapter=adapter.__name__, named=named):
                     reply = {**doc, **({'model': named} if named else {})}
                     answer = adapter(asked, api_key='k', opener=Replies(body(reply))).review(REQ)
