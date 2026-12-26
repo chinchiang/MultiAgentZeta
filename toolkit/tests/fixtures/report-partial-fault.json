@@ -122,6 +122,22 @@
         "at": "2026-11-01T09:00:00Z",
         "version": 1
       }
+    },
+    {
+      "id": "S2-TENANT-ISOLATION@documents",
+      "source": "S2",
+      "statement": "租戶間預設完全隔離。",
+      "rule": "deny",
+      "status": "modified",
+      "out_of_scope": false,
+      "confirmation": {
+        "by": "app-owner",
+        "at": "2026-11-01T09:00:00Z",
+        "version": 1,
+        "allowed_tests": ["SHARED-READ-other-tenant"],
+        "expiry": "2026-11-01T10:00:06Z",
+        "expired_during_run": true
+      }
     }
   ],
   "authorization": {"path": "/srv/maz-control/object-authz/authorization.json",
@@ -321,6 +337,25 @@
       "fault": "api-key-missing",
       "case_kind": "denial",
       "evidence": []
+    },
+    {
+      "schema_version": "1",
+      "run_id": "run-20261101-0001",
+      "source_id": "toolkit.scan",
+      "commit": "a89be51",
+      "template_id": "shared-read-v1",
+      "requirement_id": "S2-TENANT-ISOLATION@documents",
+      "requirement_version": 1,
+      "actor_ref": "other_tenant_user",
+      "resource_ref": "MARK-A-ALICE-SHARED-TO-B",
+      "id": "exec-0004",
+      "created_at": "2026-11-01T10:00:06Z",
+      "test_id": "SHARED-READ-other-tenant",
+      "started_at": "2026-11-01T10:00:06Z",
+      "ended_at": "2026-11-01T10:00:06Z",
+      "result": "blocked",
+      "error": "the 合法例外 of confirmation item S2-TENANT-ISOLATION@documents expired at 2026-11-01T10:00:06Z, before the test was sent at 2026-11-01T10:00:06Z: the allowed case it lets run is not sent, and the next run resets the item to pending (〈定義：確認清單〉 到期)",
+      "evidence": []
     }
   ],
   "findings": [
@@ -352,10 +387,10 @@
     "source_id": "toolkit.scan",
     "commit": "a89be51",
     "inventory_source": "sql-rls-v2 extraction of supabase/migrations/*.sql",
-    "denominator": 4,
+    "denominator": 5,
     "executed": 1,
     "valid_judgements": 1,
-    "blocked": 2,
+    "blocked": 3,
     "untested": 0,
     "unsupported": 1,
     "unsupported_items": [
@@ -375,9 +410,9 @@
     },
     "errors": 0,
     "cancelled": 0,
-    "effective_judgement_rate": 0.25,
-    "tool_support_rate": 0.75,
-    "required_test_completion_rate": 0.3333333333333333,
+    "effective_judgement_rate": 0.2,
+    "tool_support_rate": 0.8,
+    "required_test_completion_rate": 0.25,
     "states": {
       "effective_judgement_rate": "measured",
       "tool_support_rate": "measured",
@@ -395,5 +430,5 @@
     "excluded_record_ids": [],
     "rejected_exclusions": []
   },
-  "status_reason": "self-validation: 2 cases were undeterminable (session revoked, API key missing) and are blocked, not counted as passed"
+  "status_reason": "self-validation: 2 cases were undeterminable (session revoked, API key missing) and are blocked, not counted as passed; the 合法例外 of S2-TENANT-ISOLATION@documents expired during the run and its allowed case is blocked"
 }
