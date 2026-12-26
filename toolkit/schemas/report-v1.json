@@ -926,6 +926,10 @@
           "description": "〈定義：測試授權紀錄〉: the extra approval that let the test past the authorization; it is one of authorization.extra_approvals (TK-ENV-001).",
           "$ref": "#/$defs/text"
         },
+        "authorization_checked_at": {
+          "description": "〈定義：測試授權紀錄〉 涵蓋每個測試 (#216): when the authorization was checked again, just before the test was sent (ISO 8601 UTC). A test this run sent has it; validate() requires the time to be in the authorized period and the extra approval it names unexpired then.",
+          "$ref": "#/$defs/text"
+        },
         "fault": {
           "description": "〈定義：故障注入〉 (TK-VAL-001): the fault a self-validation run injected to make the case undeterminable. Such a record is blocked or an execution error, never a verdict (see the allOf of execution_record).",
           "enum": ["session-revoked", "observer-unavailable", "observer-timeout", "api-unreachable", "api-key-missing"]

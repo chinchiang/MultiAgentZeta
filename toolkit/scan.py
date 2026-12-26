@@ -15,8 +15,9 @@ import time
 from pathlib import Path
 
 import toolkit
-from toolkit import (budget, candidate_declarations, capability_record, coverage, e1, environment, extract, feedback,
-                     feedback_state, inventory, item_rule, model_review, observer, report, review, secrets_scan, threats)
+from toolkit import (authorization, budget, candidate_declarations, capability_record, control, coverage, e1,
+                     environment, extract, feedback, feedback_state, inventory, item_rule, model_review, observer,
+                     report, review, secrets_scan, threats)
 from toolkit.scan_common import (
     ABORT_LIMITS,
     ABORT_NOT_COVERED,
@@ -379,7 +380,7 @@ def _environment_report(profile):
 
 def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None, self_validation=False,
         journal=None, resume=None, model=None, scanner=None, registry_entry=None, capability_record=None,
-        feedback_state=None):
+        feedback_state=None, wall=None):
     """Run the manifest's tests against its project and return the report and its Markdown.
 
     A run that cannot start (source digest mismatch, BuildRecipe step blocked) is
@@ -399,9 +400,12 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
     that succeeds is kept there, and a later run within the validity period does not probe again.
     feedback_state is the path of the control zone's feedback state record (〈定義：有界回饋流程〉, TK-RUN-011): with
     limits.feedback, the round reads the state the last round left there and writes its own.
+    wall() gives the UTC time the authorization is checked at (〈定義：測試授權紀錄〉): when the run starts and
+    again before each test is sent (#216); the time now when None.
     """
     abort = abort or Abort(clock)
-    run_start = datetime.now(timezone.utc)
+    wall = wall or (lambda: datetime.now(timezone.utc))
+    run_start = wall()
     run_id = f'run-{run_start:%Y%m%d%H%M%S}-{secrets.token_hex(3)}'
     state = _RunState(manifest, _Records(run_id, _commit(manifest)), clock=clock, started=clock(),
                       self_validation=self_validation, resume=resume, model=model, scanner=scanner, registry_entry=registry_entry,
@@ -478,10 +482,19 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
                     executions.append(_execution(state, test, started, 'blocked',
                                                  f'test identity not logged in ({reasons})'))
                     continue
+                # 〈定義：測試授權紀錄〉 涵蓋每個測試: checked again just before the send (#216, TK-ENV-002)
+                checked_at = wall()
+                lapsed = authorization.send_problem(state.granted.doc, precheck.approval_id, checked_at)
+                if lapsed:  # not sent, so it ran under no approval; the later tests are checked in their turn
+                    executions.append(_execution(state, test, started, 'blocked',
+                                                 f'test authorization does not cover the test any more: {lapsed}'))
+                    continue
+                checked = control.utc_text(checked_at)  # as the record gives it
                 denial = _case_kind(test) == item_rule.DENIAL
                 job = state.jobs[test['test_id']]
                 if job['job_id'] in state.dispatched:  # TK-RUN-003: the same job is never sent twice
-                    executions.append(_execution(state, test, started, 'error', f'job {job["job_id"]} was already dispatched'))
+                    executions.append(_execution(state, test, started, 'error', f'job {job["job_id"]} was already dispatched',
+                                                 checked_at=checked))
                     continue
                 state.dispatched.add(job['job_id'])
                 if journal:  # on disk before the first request: a run killed from here on leaves the case as sent
@@ -526,8 +539,8 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
                     # in place, and what was judged is not what the test set out to try.
                     result, error = 'blocked', (f'the injected fault {test["fault"]} had no effect: the case was '
                                                 f'judged {result} as if without it')
-                ex = _execution(state, test, started, result, error,
-                                approval_id=precheck.approval_id)  # it ran under this approval
+                ex = _execution(state, test, started, result, error,  # it ran under this approval, checked then
+                                approval_id=precheck.approval_id, checked_at=checked)
                 if test.get('fault'):
                     ex['fault'] = test['fault']
                 ex['case_kind'] = _case_kind(test)
@@ -604,7 +617,7 @@ def _clean_up(ops):
         left = [f'destroy did not complete: {type(e).__name__}: {e}']
     return {'environment': 'destroy_failed' if left else 'destroyed', 'leftovers': left}
 
-def _execution(state, test, started, result, error=None, approval_id=None):
+def _execution(state, test, started, result, error=None, approval_id=None, checked_at=None):
     ex = state.records.new('exec', test_id=test.get('test_id'), template_id=test.get('template_id'),
                            requirement_id=test.get('requirement_id'),
                            requirement_version=_item_version(state.listed, test),
@@ -613,6 +626,8 @@ def _execution(state, test, started, result, error=None, approval_id=None):
                            result=result, error=error, evidence=[])
     if approval_id:  # the extra approval a test that ran was let past 〈定義：測試授權紀錄〉 by (TK-ENV-001)
         ex['approval_id'] = approval_id
+    if checked_at:  # when its authorization was checked, just before it was sent (#216)
+        ex['authorization_checked_at'] = checked_at
     candidate = state.candidates.get(test.get('test_id')) if isinstance(test.get('test_id'), str) else None
     if candidate:  # 候選來源的宣告 (#194): the candidate group the test was listed for, and who confirmed it
         ex['candidate'] = dict(candidate)

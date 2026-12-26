@@ -228,7 +228,8 @@ class Abort:
 ABORT_NOT_COVERED = (
     'no separate test process exists in this version: the case in flight ends at its next request, it is not killed',
     'a lapsed policy, unexpected outbound connections and resource overuse other than time have no detector that '
-    'could trigger an abort (authorization and confirmation are checked in preflight only; outbound connections '
+    'could trigger an abort (the confirmation list is checked in preflight only; an authorization that lapses '
+    'during the run blocks each test after it unsent, and does not abort the run; outbound connections '
     'are blocked for the whole stack; the kernel enforces the resource limits of the containers and the toolkit '
     'does not watch them, TK-SBX-003)',
     'access tokens stay valid until they expire wherever the same signing secret is used: logging out ends the '

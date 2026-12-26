@@ -1048,7 +1048,9 @@ RAN = ('passed', 'failed', 'error')  # the results of a test that was sent (〈�
 def _approval_problems(doc):
     """〈定義：測試授權紀錄〉 報告 (TK-ENV-001, #114): a run that sent a test lists the authorization it ran under, checked
     within its period; only a test that was sent names an approval; and the approval it names is one of the
-    authorization's, was not given by the operator, and had been given and not expired when the run checked it."""
+    authorization's, was not given by the operator, and had been given and not expired when the run checked it.
+    A test this run sent records when its authorization was checked again before the send (#216): within the
+    period, and before the approval it names expired. A test carried from an earlier run was sent by that run."""
     if not isinstance(doc, dict):
         return []
     granted = doc.get('authorization') if isinstance(doc.get('authorization'), dict) else None
@@ -1066,6 +1068,8 @@ def _approval_problems(doc):
     if checked and start and end and not start <= checked < end and any(e.get('result') in RAN for _, e in records):
         problems.append(f'authorization: checked at {granted["checked_at"]}, outside its period (TK-ENV-001)')
     for i, e in records:
+        if e.get('result') in RAN and 'carried_from' not in e:
+            problems += _send_problems(i, e, start, end, approvals)
         if 'approval_id' not in e:
             continue
         a = approvals.get(e['approval_id'])
@@ -1082,6 +1086,25 @@ def _approval_problems(doc):
             problems.append(f'execution_records/{i}: approval {e["approval_id"]!r} was given after the run checked it')
         if checked and until and until <= checked:
             problems.append(f'execution_records/{i}: approval {e["approval_id"]!r} had expired when the run checked it')
+    return problems
+
+
+def _send_problems(i, record, start, end, approvals):
+    """What a record of a test this run sent says against its authorization at the time it was sent (#216,
+    〈定義：測試授權紀錄〉 涵蓋每個測試, TK-ENV-002)."""
+    sent = control.utc_time(record.get('authorization_checked_at'))
+    if sent is None:
+        return [f'execution_records/{i}: a test that was sent records when its authorization was checked before it '
+                f'was sent (authorization_checked_at, TK-ENV-001)']
+    problems = []
+    if start and end and not start <= sent < end:
+        problems.append(f'execution_records/{i}: the test was sent outside the authorized period, at '
+                        f'{record["authorization_checked_at"]} (TK-ENV-001)')
+    a = approvals.get(record.get('approval_id'))
+    until = control.utc_time(a.get('valid_until')) if a else None
+    if until and until <= sent:
+        problems.append(f'execution_records/{i}: approval {record["approval_id"]!r} had expired when its test was sent '
+                        f'(TK-ENV-001)')
     return problems
 
 

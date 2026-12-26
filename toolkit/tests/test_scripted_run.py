@@ -8,12 +8,13 @@ by the environment tests against a real Supabase stack.
 import shutil
 import subprocess
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from toolkit import environment, report, scan, transport
 from toolkit.tests import scripted
 from toolkit.tests.test_e1 import SAMPLES, failing_copy
-from toolkit.tests.test_scan import AUTHORIZATION, authorized, manifest
+from toolkit.tests.test_scan import AUTHORIZATION, DELETE_APPROVAL, authorized, manifest
 
 
 def one_case(test_id, **changes):
@@ -973,6 +974,48 @@ class WhenTheEnvironmentCannotBeDestroyed(unittest.TestCase):
                                 unsupported=['service rest img:0'])
         self.assertEqual(lifecycle.calls, ['destroy'])
         self.assertEqual(rep['cleanup'], {'environment': 'destroyed', 'leftovers': []})
+
+
+class TheAuthorizationIsCheckedAgainBeforeEachSend(unittest.TestCase):
+    """〈定義：測試授權紀錄〉 涵蓋每個測試 (#216, TK-ENV-001, TK-ENV-002): the period and the extra approval a test
+    runs under are checked when the run starts and again just before the test is sent. One that has ended by
+    then blocks the test unsent; the tests before it stand, and the run goes on to its cleanup."""
+
+    START = datetime(2026, 11, 1, 10, 0, tzinfo=timezone.utc)
+
+    def wall(self):
+        """A wall clock one hour on each time it is read: the run's start, then once before each send."""
+        moments = iter(self.START + timedelta(hours=n) for n in range(100))
+        return lambda: next(moments)
+
+    def scan(self, m, **authorization):
+        m['authorization'] = authorized(SAMPLES / 'vulnerable', {**AUTHORIZATION, **authorization})
+        prepare, _ = scripted.prepare_with(scripted.World(attempt=(403, [])))
+        rep = scan.run(m, prepare=prepare, wall=self.wall()).report
+        self.assertEqual(report.validate(rep), [])
+        return rep, {e['test_id']: e for e in rep['execution_records']}
+
+    def test_a_period_that_ends_between_two_tests_blocks_the_later_one_unsent(self):
+        until = {'valid_from': '2026-11-01T09:00:00Z', 'valid_until': '2026-11-01T11:30:00Z', 'extra_approvals': []}
+        one, _ = self.scan(cases(('READ-other-tenant', 'READ-1', {})), **until)
+        rep, by = self.scan(cases(('READ-other-tenant', 'READ-1', {}), ('READ-other-tenant', 'READ-2', {})), **until)
+        self.assertEqual((by['READ-1']['result'], by['READ-1']['authorization_checked_at']),
+                         ('passed', '2026-11-01T11:00:00Z'))
+        self.assertEqual(by['READ-2']['result'], 'blocked')
+        self.assertIn('the authorized period ended before the test was sent', by['READ-2']['error'])
+        self.assertNotIn('authorization_checked_at', by['READ-2'])
+        self.assertEqual(rep['limits']['requests'], one['limits']['requests'])  # READ-2 sent nothing
+        self.assertEqual(rep['status'], 'partial')  # some tests have no definite result: not completed
+
+    def test_an_approval_that_expires_during_the_run_blocks_only_the_tests_that_rest_on_it(self):
+        approval = {**DELETE_APPROVAL, 'valid_until': '2026-11-01T11:30:00Z'}
+        _, by = self.scan(cases(('READ-other-tenant', 'READ-1', {}), ('DELETE-other-tenant', 'DELETE-1', {}),
+                                ('READ-other-tenant', 'READ-2', {})), extra_approvals=[approval])
+        self.assertEqual(by['DELETE-1']['result'], 'blocked')
+        self.assertIn('APR-DELETE expired at 2026-11-01T11:30:00Z, before the test was sent', by['DELETE-1']['error'])
+        self.assertNotIn('approval_id', by['DELETE-1'])
+        self.assertEqual([by[t]['result'] for t in ('READ-1', 'READ-2')], ['passed', 'passed'])
+        self.assertEqual(by['READ-2']['authorization_checked_at'], '2026-11-01T13:00:00Z')
 
 
 def passing_read(version='vulnerable'):

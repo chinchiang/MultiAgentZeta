@@ -2386,6 +2386,28 @@ class TheAuthorizationARunNamesIsChecked(unittest.TestCase):
                 doc['authorization']['checked_at'] = checked
                 self.refused(doc, 'outside its period')
 
+    def test_a_test_that_was_sent_records_when_its_authorization_was_checked(self):
+        # #216: the authorization is checked again before each send, and the record says when
+        doc = fixture('report-valid')
+        for e in doc['execution_records']:
+            if e['result'] in report.RAN:
+                del e['authorization_checked_at']
+        self.refused(doc, 'records when its authorization was checked before it was sent')
+
+    def test_a_test_sent_outside_the_authorized_period_is_refused(self):
+        for checked in ('2026-10-31T23:59:59Z', '2026-12-01T00:00:00Z'):
+            with self.subTest(checked=checked):
+                doc, ran = self.with_approval()
+                ran['authorization_checked_at'] = checked
+                self.refused(doc, 'was sent outside the authorized period')
+
+    def test_an_approval_expired_when_its_test_was_sent_is_refused(self):
+        # valid when the run started (09:59:58), expired by the time this test was sent
+        doc, ran = self.with_approval()
+        doc['authorization']['extra_approvals'][0]['valid_until'] = '2026-11-01T10:00:02Z'
+        ran['authorization_checked_at'] = '2026-11-01T10:00:03Z'
+        self.refused(doc, "approval 'APR-001' had expired when its test was sent")
+
     def test_the_check_time_is_part_of_the_report(self):
         doc = fixture('report-valid')
         del doc['authorization']['checked_at']
