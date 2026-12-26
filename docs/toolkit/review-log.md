@@ -1,6 +1,6 @@
 # 多代理 AI 輔助程式開發測試工具包：審查處置紀錄
 
-> **版本**：v1.4.228（四份文件共用版本號）
+> **版本**：v1.4.229（四份文件共用版本號）
 > **修訂日期**：2026-12-26（臺灣時間）
 > **文件狀態**：架構設計草案，非已實作或已驗證的聲明。
 > **文件組合**：規格 [`spec.md`](spec.md)、設計說明 [`design-notes.md`](design-notes.md)、審查處置紀錄 [`review-log.md`](review-log.md)、《v0.1 最小範圍》 [`v0.1-scope.md`](v0.1-scope.md)
@@ -293,6 +293,7 @@
 | v1.4.226 | 2026-12-26 | PR #210 審查修正：原型執行流程圖的本機專案機密掃描只在未選模型、盤點已讀且未受阻時執行，跨輪狀態只在有界回饋啟用時寫回；部署圖的回送入口改寫預設連接埠，建置身分的 docker exec 標籤改為觀測者角色、測試帳號密碼、種子核對與判定物件檢查；GLOSSARY 的觀測者身分恢復「只在控制區使用」並把容器內執行改為已知限制附註；ADR-0006 檔頭補修訂紀錄；修正 v1.4.225 列誤寫的檔案；README 補 env-tests 的每日排程與手動執行，以及判定資料表不能是 view。設計說明與《v0.1 最小範圍》只更新檔頭。 |
 | v1.4.227 | 2026-12-26 | 實作 OpenAICompatAdapter（openai-compat-v1）供自架與內網 OpenAI Chat Completions 相容端點（local-vllm、LM Studio Nemotron、內網 GLM）使用，支援 json_schema 結構化輸出、思考欄位分流與用量計費，並更新追蹤矩陣與測試。改動 v0.1-rtm.md；四份文件更新檔頭與修訂紀錄。 |
 | v1.4.228 | 2026-12-26 | #211：supply-chain.yml 新增 build-maz-secrets 工作，只執行簽出、Rust 工具鏈核對與 cargo build --locked --offline --release，產出並上傳要簽署的 maz-secrets；audit 改以 supply_chain.py --prebuilt/--prebuilt-sha256（經 supply-chain.sh 的環境變數）取用該產物，摘要不符或超過 32 MiB 即失敗，provenance 記下 prebuilt 摘要與建置工作；provenance 與 verify-attestation 簽署、驗證建置工作回報的摘要；candidate.py 的必要工作加入 build-maz-secrets。理由：audit 在宿主機執行上游 Auth 模組的測試與掃描器，留下的程序可在上傳前改寫同一工作建置的二進位檔。放寬（CODING_STANDARDS 第 19 條）：二進位檔改在 audit 通過前上傳，簽署仍等 audit 通過、候選要求兩個工作都成功；建置工作不再有建置期間來源變動與 Cargo 來源檢查，改由它只執行簽出、工具鏈核對與 cargo 來限制；只重跑失敗工作時 audit 找不到產物而失敗，須重跑全部工作。 |
+| v1.4.229 | 2026-12-26 | #212：執行日誌每一筆與封存紀錄帶控制區日誌金鑰的鑑別碼（由 secret_salt 以 HMAC 加用途標記導出，HMAC-SHA256）；續跑前的確認新增兩項：ScanManifest 須引用讀得到的 secret_salt，以及日誌每一筆的鑑別碼都相符；封存紀錄的鑑別碼也須相符。改動〈定義：續跑〉、〈定義：最低證據包的項目〉封存與報告的續跑紀錄；設計說明補理由。比規格先前嚴格：先前只靠不帶金鑰的摘要鏈，能寫入輸出目錄的人可以改寫結果並重算整條鏈讓續跑沿用。驗證不成立、缺少鑑別碼或加入鑑別碼前的舊日誌一律拒絕續跑（結束碼 2），沒有引用 secret_salt 的執行照常寫日誌但不能續跑；驗收與候選宣告決定仍只核對封存摘要。 |
 
 ## 5. 已取消的宣稱
 

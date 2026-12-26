@@ -23,6 +23,22 @@ def three_reads():
     return cases(*(('READ-other-tenant', name, {}) for name in ('R1', 'R2', 'R3')))
 
 
+def rechain(path, change):
+    """Rewrite the journal at path with change(entry) applied to each entry and every digest recomputed, as one who
+    can write the output directory but has not the control zone's key would. Returns the path."""
+    os.chmod(path, 0o644)
+    lines, previous = [], journal.START
+    for line in path.read_text(encoding='utf-8').split('\n')[:-1]:
+        entry = json.loads(line)
+        entry['previous'] = previous
+        change(entry)
+        text = json.dumps(entry, sort_keys=True)  # ASCII escapes: a forged \\ud800 is written as such
+        lines.append(text)
+        previous = journal._digest(text)
+    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    return path
+
+
 class Resuming(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -424,9 +440,9 @@ class Resuming(unittest.TestCase):
             (self.work / 'first' / name).unlink()
         os.chmod(path, 0o644)
         path.unlink()
-        log = journal.Journal(self.work / 'first')
+        log = journal.Journal(self.work / 'first', scan_cli.journal_key(m))  # as the run itself writes it
         for e in [head] + entries[1:]:
-            log.write(e['kind'], **{k: v for k, v in e.items() if k not in ('n', 'previous', 'kind', 'at')})
+            log.write(e['kind'], **{k: v for k, v in e.items() if k not in ('n', 'previous', 'kind', 'at', 'mac')})
         log.close()
         self.refused(m, 'confirmation_list differs')
 
@@ -450,9 +466,9 @@ class Resuming(unittest.TestCase):
             (self.work / 'first' / name).unlink()
         os.chmod(path, 0o644)
         path.unlink()
-        log = journal.Journal(self.work / 'first')
+        log = journal.Journal(self.work / 'first', scan_cli.journal_key(m))  # as the run itself writes it
         for e in [head] + entries[1:]:
-            log.write(e['kind'], **{k: v for k, v in e.items() if k not in ('n', 'previous', 'kind', 'at')})
+            log.write(e['kind'], **{k: v for k, v in e.items() if k not in ('n', 'previous', 'kind', 'at', 'mac')})
         log.close()
         self.refused(m, 'candidate_declarations differs')
 
@@ -560,6 +576,85 @@ class Resuming(unittest.TestCase):
                 self.not_started(m, 'does not match its seal')
         seal.write_bytes(kept)
 
+    # --- the control zone's key (#212) ---------------------------------------------------------------------
+
+    def forge(self, out, change):
+        return rechain(self.work / out / journal.FILE, change)
+
+    def test_a_journal_forged_with_its_digests_recomputed_is_not_resumed_from(self):
+        """A forced stop leaves a journal alone; a failed case is turned into a passed one and the chain made whole
+        again. The run would carry the forged result if the journal were taken on its digests."""
+        m = three_reads()
+        per_case = self.requests_of_one_case(m)
+        self.main(m, 'first', signals_at=(per_case + 1, 2))
+
+        def turned(entry):  # the judged result turned the other way, as one who wanted the other verdict would
+            if entry['kind'] == 'completed':
+                entry['execution']['result'] = 'failed' if entry['execution']['result'] == 'passed' else 'passed'
+        self.forge('first', turned)
+        self.not_started(m, 'is not authenticated by the key of this control zone')
+
+    def test_a_report_and_seal_rewritten_together_are_not_resumed_from(self):
+        """After a finished run the seal names each file's digest; changing a file and its digest in the seal is
+        noticed by the seal's own code."""
+        m = three_reads()
+        self.main(m, 'first')
+        seal = self.work / 'first' / 'seal.json'
+        doc = json.loads(seal.read_text(encoding='utf-8'))
+        report_path = self.work / 'first' / 'report.json'
+        os.chmod(report_path, 0o644)
+        report_path.write_bytes(report_path.read_bytes() + b'\n')
+        from toolkit import control
+        doc['files']['report.json'] = control.file_digest(report_path)
+        os.chmod(seal, 0o644)
+        seal.write_text(json.dumps(doc), encoding='utf-8')
+        self.not_started(m, 'does not match its seal')
+        doc.pop('mac')
+        seal.write_text(json.dumps(doc), encoding='utf-8')
+        self.not_started(m, 'does not match its seal')
+
+    def test_a_seal_no_code_can_be_made_for_refuses_the_resume_and_does_not_raise(self):
+        """Rule 22: a seal holding a lone surrogate escape (valid JSON, not UTF-8) and a code: a refusal, exit 2."""
+        m = three_reads()
+        self.main(m, 'first')
+        seal = self.work / 'first' / 'seal.json'
+        doc = json.loads(seal.read_text(encoding='utf-8'))
+        doc['sealed_at'] = '\ud800'
+        os.chmod(seal, 0o644)
+        seal.write_text(json.dumps(doc), encoding='ascii')
+        self.not_started(m, 'does not match its seal')
+
+    def test_a_run_of_another_control_zone_is_not_resumed_from(self):
+        from toolkit.tests.test_scan import project_salt
+        m = three_reads()
+        per_case = self.requests_of_one_case(m)
+        self.main(m, 'first', signals_at=(per_case + 1, 2))
+        other = dict(m, secret_salt=project_salt(Path(m['target']['project']), 'another-control-zone-salt-0123456789'))
+        self.not_started(other, 'is not authenticated by the key of this control zone')
+
+    def test_a_run_whose_manifest_names_no_secret_salt_cannot_be_resumed(self):
+        m = three_reads()
+        per_case = self.requests_of_one_case(m)
+        self.main(m, 'first', signals_at=(per_case + 1, 2))
+        bare = {k: v for k, v in m.items() if k != 'secret_salt'}
+        self.not_started(bare, 'secret_salt')
+
+    def test_a_journal_written_before_it_had_codes_is_not_resumed_from(self):
+        m = three_reads()
+        per_case = self.requests_of_one_case(m)
+        self.main(m, 'first', signals_at=(per_case + 1, 2))
+        self.forge('first', lambda entry: entry.pop('mac'))
+        self.not_started(m, 'is not authenticated by the key of this control zone')
+
+    def test_a_journal_with_its_codes_is_resumed_from(self):
+        m = three_reads()
+        per_case = self.requests_of_one_case(m)
+        self.main(m, 'first', signals_at=(per_case + 1, 2))
+        self.assertTrue(all(e['mac'].startswith('hmac-sha256:') for e in self.entries('first')))
+        code, err, _, _ = self.main(m, 'second', resume='first')
+        self.assertEqual(code, 0, err)
+        self.assertIn('resuming run', err)
+
     def test_a_run_blocked_before_its_tests_has_nothing_to_resume(self):
         m = three_reads()
         blocked = {k: v for k, v in m.items() if k != 'limits'}
@@ -573,9 +668,9 @@ class Resuming(unittest.TestCase):
         path = self.work / 'first' / journal.FILE
         entries = self.entries('first')
         path.unlink()
-        log = journal.Journal(self.work / 'first')
+        log = journal.Journal(self.work / 'first', scan_cli.journal_key(m))  # as the run itself writes it
         for e in [dict(entries[0], pid=os.getppid())] + entries[1:]:  # a process that is there
-            log.write(e['kind'], **{k: v for k, v in e.items() if k not in ('n', 'previous', 'kind', 'at')})
+            log.write(e['kind'], **{k: v for k, v in e.items() if k not in ('n', 'previous', 'kind', 'at', 'mac')})
         log.close()
         self.not_started(m, 'is still there')
 
@@ -649,6 +744,73 @@ class TheJournal(unittest.TestCase):
                 path.write_text('\n'.join(changed), encoding='utf-8')
                 self.assertEqual(journal.read(self.work)[0], None)
                 self.assertTrue(journal.read(self.work)[1])
+
+    # --- the control zone's key (#212) ---------------------------------------------------------------------
+
+    KEY = journal.key_from_salt(b'a control-zone salt of 32 bytes!')
+
+    def keyed(self, *entries, key=None):
+        log = journal.Journal(self.work, key=key or self.KEY)
+        for kind, fields in entries:
+            log.write(kind, **fields)
+        log.close()
+        return self.work / journal.FILE
+
+    def test_a_journal_written_with_the_key_reads_back_with_it(self):
+        self.keyed(('run', {'run_id': 'r'}), ('completed', {'test_id': 'T', 'x': '中文', 'f': 0.5}))
+        entries, problem = journal.read(self.work, key=self.KEY)
+        self.assertIsNone(problem)
+        self.assertEqual([e['kind'] for e in entries], ['run', 'completed'])
+        self.assertEqual(entries[1]['x'], '中文')
+
+    def test_a_chain_of_digests_recomputed_without_the_key_is_refused(self):
+        """Whoever can write the output directory can rewrite a result and every digest after it; without the key
+        the codes of the entries cannot follow."""
+        path = self.keyed(('run', {'run_id': 'r'}), ('completed', {'test_id': 'T', 'result': 'failed'}))
+        kept = path.read_text(encoding='utf-8')
+
+        def passed(entry):
+            if entry['kind'] == 'completed':
+                entry['result'] = 'passed'
+        rechain(path, passed)
+        self.assertIsNone(journal.read(self.work)[1])  # the chain itself holds: only the key tells
+        entries, problem = journal.read(self.work, key=self.KEY)
+        self.assertIsNone(entries)
+        self.assertIn('line 2 is not authenticated', problem)
+        path.write_text(kept, encoding='utf-8')
+        rechain(path, lambda entry: entry.pop('mac'))  # the same entries, with the codes left out
+        entries, problem = journal.read(self.work, key=self.KEY)
+        self.assertIsNone(entries)
+        self.assertIn('line 1 is not authenticated', problem)
+
+    def test_a_code_that_is_not_text_or_an_entry_no_code_can_be_made_for_is_refused_not_raised(self):
+        """Rule 22: forged shapes of an entry. A lone surrogate (a \\ud800 escape) is valid JSON text that UTF-8
+        cannot encode; it, a code that is a number, and an empty code all fail the check without an exception."""
+        for change in (lambda e: e.update(mac=5), lambda e: e.update(mac=''), lambda e: e.update(mac=None),
+                       lambda e: e.update(note='\ud800'), lambda e: e.update(mac='\udfff')):
+            with self.subTest(change=change):
+                path = self.keyed(('run', {'run_id': 'r'}))
+                try:
+                    rechain(path, change)
+                    entries, problem = journal.read(self.work, key=self.KEY)
+                    self.assertIsNone(entries)
+                    self.assertIn('line 1 is not authenticated', problem)
+                finally:
+                    path.unlink()
+
+    def test_a_journal_of_another_control_zone_or_written_without_a_key_is_refused(self):
+        self.keyed(('run', {'run_id': 'r'}), key=journal.key_from_salt(b'another control zone, other salt'))
+        self.assertIn('not authenticated', journal.read(self.work, key=self.KEY)[1])
+        (self.work / journal.FILE).unlink()
+        self.written(('run', {'run_id': 'r'}))  # as before #212: no key
+        self.assertIn('not authenticated', journal.read(self.work, key=self.KEY)[1])
+        self.assertIsNone(journal.read(self.work)[1])  # read without a key, the chain is all there is to check
+
+    def test_the_key_is_not_the_salt_and_depends_on_it(self):
+        salt = b'a control-zone salt of 32 bytes!'
+        self.assertNotEqual(journal.key_from_salt(salt), salt)
+        self.assertNotEqual(journal.key_from_salt(salt), journal.key_from_salt(salt + b'x'))
+        self.assertEqual(journal.key_from_salt(salt), journal.key_from_salt(salt))
 
     def test_a_missing_journal_is_a_problem_not_an_empty_one(self):
         entries, problem = journal.read(self.work)

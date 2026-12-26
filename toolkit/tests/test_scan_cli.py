@@ -349,7 +349,7 @@ class CommandLine(unittest.TestCase):
                     self.assertEqual((code, out), (3, ''))
                     self.assertIn('no report was written', err)
                     self.assertEqual(sorted(p.name for p in out_dir.iterdir()), ['journal.jsonl'])
-                    self.assertEqual(scan_cli.load_resume(out_dir).source, 'journal')
+                    self.assertEqual(scan_cli.load_resume(out_dir, scan_cli.journal_key(m)).source, 'journal')
 
     def destroyed_with_signals(self, world, sends):
         """A `prepare` whose stack gets `sends` signals while it is being destroyed (e1.stopping() is true then,
