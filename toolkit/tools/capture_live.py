@@ -2,8 +2,8 @@
 
     python3 -I toolkit/tools/capture_live.py MODEL FIXTURE_DIR RAW_DIR [--date YYYYMMDD]
 
-MODEL is a model registry entry (gemini-flash, gemini-3.8-flash, openai-sol, anthropic-sonnet, intranet-glm); its provider's adapter is used with
-the credential its KEY_ENV names. The review is the one the live smoke tests run: the probe, then one task.
+MODEL is the id of an entry in toolkit/model-registry.json; its provider's adapter is used with the credential
+its KEY_ENV names. The review is the one the live smoke tests run: the probe, then one task.
 This sends real requests and costs money.
 
 FIXTURE_DIR gets, for each exchange, KIND-DATE.json (KIND is probe or review): the body with these strings
@@ -16,10 +16,11 @@ it. Everything else, the usage included, is as the provider gave it.
 
 RAW_DIR gets each body as given, written first, and both directories get exchanges.json (status, seconds, bytes,
 whether the body is JSON). A body that is not JSON (a gateway's HTML page) is kept raw only: it has no fixture.
-A request that got no whole answer (it timed out, the connection failed, or it ended mid-response) is listed with no status, the name of
-its error and the seconds it waited; it has no body, so no raw file and no fixture. Each request waits TIMEOUT
-seconds. FIXTURE_DIR also gets a README saying what was kept and removed. Exit 0 when every request was answered,
-whatever the provider answered; 1 when one got no answer; 2 when the tool refused before sending anything.
+A request that got no whole answer (it timed out, the connection failed, or it ended mid-response) is listed
+with no status, the name of its error and the seconds it waited; it has no body, so no raw file and no fixture.
+Each request waits TIMEOUT seconds. FIXTURE_DIR also gets a README saying what was kept and removed. Exit 0 when
+every request was answered, whatever the provider answered; 1 when one got no answer; 2 when the tool refused
+before sending anything.
 """
 import argparse
 import http.client

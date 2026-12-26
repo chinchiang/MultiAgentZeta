@@ -63,11 +63,15 @@ class AnEndpointTheOperatorGives(unittest.TestCase):
         entry = model_registry.find_model(model_registry.load_registry(), 'gemini-3.8-flash')
         self.assertEqual(model_registry.with_endpoint(entry), entry)
 
-    def test_the_intranet_glm_entry_names_its_endpoint_by_variable_and_its_adapter(self):
-        entry = model_registry.find_model(model_registry.load_registry(), 'intranet-glm')
-        self.assertEqual(model_registry.entry_problems(entry), [])
-        self.assertTrue(entry['endpoint'].startswith('env:'))  # no intranet host in this public file
-        self.assertIs(adapters.PROVIDERS[entry['provider']], adapters.OpenAICompatAdapter)
+    def test_the_intranet_entries_name_their_endpoint_by_variable_and_their_adapter(self):
+        for name, model_id in (('intranet-glm', 'glm'), ('intranet-qwen35', 'qwen35'),
+                               ('intranet-deepseek', 'deepseek')):
+            with self.subTest(name=name):
+                entry = model_registry.find_model(model_registry.load_registry(), name)
+                self.assertEqual(model_registry.entry_problems(entry), [])
+                self.assertEqual(entry['model_id'], model_id)  # the name the service takes, not LiteLLM's openai/…
+                self.assertTrue(entry['endpoint'].startswith('env:'))  # no intranet host in this public file
+                self.assertIs(adapters.PROVIDERS[entry['provider']], adapters.OpenAICompatAdapter)
         self.assertEqual(model_registry.entry_problems(
             model_registry.find_model(model_registry.load_registry(), 'gemini-3.8-flash')), [])
 

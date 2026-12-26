@@ -301,6 +301,95 @@
       "provider_origin": "intranet-self-hosted",
       "supports_per_call_cap": true,
       "capability_verified_at": null
+    },
+    {
+      "id": "intranet-qwen35",
+      "provider": "openai-compat",
+      "model_id": "qwen35",
+      "endpoint": "env:OPENAI_COMPAT_BASE_URL",
+      "allowed_data_classes": [
+        "public_approved_sample",
+        "internal_allow_external",
+        "restricted"
+      ],
+      "processing_region": "intranet",
+      "retention_policy": "operator_managed",
+      "context_limit": 32768,
+      "max_output_tokens": 8192,
+      "pricing": {
+        "input_per_1m_usd": 0.0,
+        "output_per_1m_usd": 0.0,
+        "effective_date": "2026-12-26",
+        "note": "an intranet service the operator runs: not billed per token"
+      },
+      "structured_output": {
+        "supported": true,
+        "method": "json_schema"
+      },
+      "tool_calling": {
+        "supported": false,
+        "forced_tool_choice_supported": false
+      },
+      "prompt_cache": {
+        "enabled_by_default": false,
+        "can_disable": true,
+        "retention_policy": "local_memory_only",
+        "disclosed": true
+      },
+      "adapter_version": "openai-compat-v1",
+      "status": "active",
+      "deprecation": {
+        "announced": false,
+        "sunset_date": null,
+        "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit and max_output_tokens are conservative values, not published by the service; the service rejects the if/then keywords of review-output-v1 (HTTP 400 Grammar error, tested 2026-12-26), so every review task is blocked"
+      },
+      "provider_origin": "intranet-self-hosted",
+      "supports_per_call_cap": true,
+      "capability_verified_at": null
+    },
+    {
+      "id": "intranet-deepseek",
+      "provider": "openai-compat",
+      "model_id": "deepseek",
+      "endpoint": "env:OPENAI_COMPAT_BASE_URL",
+      "allowed_data_classes": [
+        "public_approved_sample",
+        "internal_allow_external"
+      ],
+      "processing_region": "intranet",
+      "retention_policy": "operator_managed",
+      "context_limit": 32768,
+      "max_output_tokens": 8192,
+      "pricing": {
+        "input_per_1m_usd": 0.0,
+        "output_per_1m_usd": 0.0,
+        "effective_date": "2026-12-26",
+        "note": "an intranet service the operator runs: not billed per token"
+      },
+      "structured_output": {
+        "supported": true,
+        "method": "json_schema"
+      },
+      "tool_calling": {
+        "supported": false,
+        "forced_tool_choice_supported": false
+      },
+      "prompt_cache": {
+        "enabled_by_default": false,
+        "can_disable": true,
+        "retention_policy": "local_memory_only",
+        "disclosed": true
+      },
+      "adapter_version": "openai-compat-v1",
+      "status": "active",
+      "deprecation": {
+        "announced": false,
+        "sunset_date": null,
+        "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit and max_output_tokens are conservative values, not published by the service; the service's proxy silently had its review answered by zai-org/GLM-5.3-Flash, truncated at max_tokens (tested 2026-12-26), so restricted is not allowed until the fallback is known to stay on the intranet"
+      },
+      "provider_origin": "intranet-self-hosted",
+      "supports_per_call_cap": true,
+      "capability_verified_at": null
     }
   ]
 }
