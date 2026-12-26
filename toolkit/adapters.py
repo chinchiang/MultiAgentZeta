@@ -104,6 +104,9 @@ class Replay:
         return final_content(self.responses[request['task']['id']])
 
 
+# Bytes of an HTTP error body that are read: set by policy; it only has to tell refusals apart (#214).
+ERROR_BODY_LIMIT = 4096
+
 class _RestAdapter:
     """What the real provider adapters share: one bounded HTTPS request per call, the capability probe and the
     mapping of transport failures to the outcomes of TK-MOD-006. A provider adapter supplies its credential
@@ -131,12 +134,20 @@ class _RestAdapter:
 
     @staticmethod
     def _error_body(error):
-        """The start of what the provider said with an HTTP error (at most 4096 bytes, as text), or '' when it cannot
-        be read: what it says is read to tell refusals apart, never trusted further."""
+        """The start of what the provider said with an HTTP error (at most ERROR_BODY_LIMIT bytes, as text), or ''
+        when it cannot be read: what it says is read to tell refusals apart, never trusted further. It is read
+        before anything is masked, so a body the limit cuts loses its last word, which the cut may have split, and
+        says it was cut: a secret across the limit keeps no part of itself too short for a rule to find (#214)."""
         try:
-            return error.read(4096).decode('utf-8', 'replace')
+            raw = error.read(ERROR_BODY_LIMIT + 1)
         except (OSError, http.client.HTTPException):
             return ''
+        text = raw[:ERROR_BODY_LIMIT].decode('utf-8', 'replace')
+        if len(raw) <= ERROR_BODY_LIMIT:
+            return text
+        whole = text if text[-1:].isspace() else text[:max(text.rfind(c) for c in ' \t\r\n') + 1]
+        whole = whole.rstrip()
+        return whole + ' [cut]' if whole else ''
 
     def credential_tag(self, salt):
         """What this adapter's credential is known by in the control zone's capability verification record
@@ -633,7 +644,7 @@ class OpenAICompatAdapter(_RestAdapter):
             return Answer('format_error', detail='provider choice has no message object')
         refusal = msg.get('refusal')
         if isinstance(refusal, str) and refusal.strip():
-            return Answer('refusal', detail=refusal.strip()[:300])
+            return Answer('refusal', detail=refusal.strip())  # masked, then cut, by model_review (#214)
         finish = choice.get('finish_reason')
         if finish == 'content_filter':
             return Answer('refusal', detail='provider filtered the response')

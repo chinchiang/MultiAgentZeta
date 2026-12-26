@@ -21,6 +21,7 @@
   - v1.4.136 `RustScanner` 每次取得回答都核對其中的規則版本，與自己的不同就視為掃描失敗；尋找執行檔時先找除錯版、再找發行版，與 `cargo build` 的預設產出一致
   - v1.4.143 兩個掃描器新增 Supabase 個人存取權杖（`sbp_`）的規則，規則版本為 `secret-rules-v4` 與 `maz-secrets-rules-v4`
   - v1.4.221 兩個掃描器同步支援 JSON／字典帶引號鍵名的 `assigned_secret`、不限 `eyJ` 前綴的一般三段式 base64url JWT 與 GitHub 細粒度存取權杖（`github_pat_`），規則版本為 `secret-rules-v5` 與 `maz-secrets-rules-v5`
+  - v1.4.230 兩個掃描器同步加入 Stripe 金鑰、Slack 權杖、`authorization` 之後的 Bearer 權杖，鍵名接受連字號與駝峰寫法（#214），規則版本為 `secret-rules-v6` 與 `maz-secrets-rules-v6`；差異比對測試以相同輸入核對兩方輸出
 
 ## 背景
 

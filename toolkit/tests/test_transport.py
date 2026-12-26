@@ -424,7 +424,7 @@ class ChildProcessesGetNoCredential(unittest.TestCase):
         def fake_run(argv, **options):
             seen.update(argv=argv, **options)
             return subprocess.CompletedProcess(
-                argv, 0, '{"rule_version": "maz-secrets-rules-v5", "hits": [], "masked": ""}', '')
+                argv, 0, '{"rule_version": "maz-secrets-rules-v6", "hits": [], "masked": ""}', '')
         with mock.patch('subprocess.run', side_effect=fake_run):
             call()
         return seen

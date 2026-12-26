@@ -30,6 +30,12 @@ PLANTED = (IN_SOURCE, IN_CONFIG, IN_ARTIFACT, IN_MAP, SERVICE_JWT, IN_OUTPUT)
 SCANNER = secrets_scan.Scanner('test-salt')
 
 
+def made(*parts):
+    """A synthetic secret put together from its parts: no secret is written out in this file (gitleaks reads it, and
+    the repository's push protection would refuse it)."""
+    return ''.join(parts)
+
+
 def planted_project(test):
     """A copy of the vulnerable sample with a secret in a policy (source, and so in a slice), in the Supabase
     configuration, and in what a browser would download: a bundle and its source map."""
@@ -125,7 +131,7 @@ class TheScanner(unittest.TestCase):
         self.assertRegex(masked, r'^key = "<SECRET:supabase_secret:fp=[0-9a-f]{16}>"$')
         self.assertNotIn(IN_SOURCE, masked)
         self.assertNotIn(IN_SOURCE, everything(hits))
-        self.assertEqual((hits[0]['type'], hits[0]['line'], hits[0]['rule_version']), ('supabase_secret', 1, 'secret-rules-v5'))
+        self.assertEqual((hits[0]['type'], hits[0]['line'], hits[0]['rule_version']), ('supabase_secret', 1, 'secret-rules-v6'))
 
     def test_the_fingerprint_is_stable_for_a_project_and_depends_on_its_salt(self):
         # TK-SEC-005: a hash keyed with the project's salt
@@ -142,12 +148,12 @@ class TheScanner(unittest.TestCase):
 
     def test_other_kinds_are_typed(self):
         text = ('db = "postgresql://postgres:hunter2-password@db.internal:5432/app"\n'
-                'STRIPE_API_KEY = "rk_live_0123456789abcdef"\n'
+                'STRIPE_API_KEY = "' + made('rk_', 'live_', '0123456789abcdef') + '"\n'
                 '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n')
         masked, hits = SCANNER.mask(text)
         self.assertEqual([(h['type'], h['line']) for h in hits],
-                         [('connection_password', 1), ('assigned_secret', 2), ('private_key', 3)])
-        for value in ('hunter2-password', 'rk_live_0123456789abcdef', 'MIIEow'):
+                         [('connection_password', 1), ('stripe_key', 2), ('private_key', 3)])  # a Stripe key by v6 (#214)
+        for value in ('hunter2-password', made('rk_', 'live_', '0123456789abcdef'), 'MIIEow'):
             self.assertNotIn(value, masked)
         self.assertIn('postgresql://postgres:<SECRET:connection_password:', masked)  # what is no secret stays
 
@@ -386,6 +392,19 @@ class NoValueIsKept(unittest.TestCase):
         for value in PLANTED:
             self.assertNotIn(value, text)
 
+    def test_a_key_where_what_the_model_said_is_cut_leaves_nothing_of_itself(self):
+        """#214 (TK-SEC-001): what a provider says about a failure is kept to DETAIL_LIMIT characters. Cut first, a key
+        across the cut kept a part too short for any rule; masked first, only its placeholder can be cut."""
+        from toolkit import injection
+        from toolkit.tests.test_injection import DOCUMENTS, recorded as injected, scan_with
+        key = made('sk-', 'proj-', 'Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8')
+        detail = 'e' * (injection.DETAIL_LIMIT - 11) + ' ' + key + ' and more'  # the key starts 10 before the cut
+        rep, _ = scan_with(injected(documents={'error': 'unavailable', 'detail': detail}))
+        task = next(t for t in rep['model_review']['tasks'] if t['task_id'] == DOCUMENTS)
+        self.assertTrue(task['detail'].endswith('[cut]'))
+        self.assertNotIn(made('sk-', 'proj-'), task['detail'])
+        self.assertNotIn(key[:12], json.dumps(rep))
+
     def test_the_report_cannot_claim_a_task_was_sent_when_its_scan_failed(self):
         result, _, _ = run_planted(self, scanner=Failing('mask', only=IN_SOURCE))
         doc = copy.deepcopy(result.report)
@@ -400,7 +419,7 @@ class NoValueIsKept(unittest.TestCase):
         from toolkit.tests.test_model_review_path import files, sample_inventory, REQUIREMENTS
         adapter = adapters.Replay(recorded())
         got = model_review.review(sample_inventory(), files(), REQUIREMENTS, adapter, data_context='public_approved_sample')
-        self.assertEqual(got['secrets']['rule_version'], 'secret-rules-v5')
+        self.assertEqual(got['secrets']['rule_version'], 'secret-rules-v6')
         self.assertTrue(all(t['secrets']['sent'] for t in got['tasks']))
 
     def test_scan_uses_control_zone_salt_not_manifest_id_and_blocks_when_missing(self):
@@ -456,6 +475,10 @@ NEXT_TO_CHINESE = {
     'assigned_secret_unquoted': '設定DATABASE_PASSWORD=super-unquoted-secret-123\n',
     'private_key': '私鑰-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----結尾',
     'supabase_service_role_jwt': '服務金鑰' + jwt('service_role') + '說明',
+    # v6 (#214); the values are put together, as in TheRulesOfV6
+    'stripe_key': '金鑰' + 'sk_' + 'live_' + 'f' * 24 + '說明',
+    'slack_token': '權杖' + 'xox' + 'b-' + '1234567890-' + 'g' * 20 + '說明',
+    'bearer_token': '標頭Authorization: Bearer ' + 'h' * 24 + '\n',
 }
 VALUES = {
     'aws_access_key': 'AKIAIOSFODNN7EXAMPLE', 'github_token': 'ghp_' + 'a' * 36, 'openai_key': 'sk-proj-' + 'b' * 24,
@@ -463,6 +486,7 @@ VALUES = {
     'supabase_access_token': 'sbp_' + 'e' * 40,
     'assigned_secret': 'super-secret-value-123', 'assigned_secret_unquoted': 'super-unquoted-secret-123',
     'private_key': 'MIIEow', 'supabase_service_role_jwt': jwt('service_role'),
+    'stripe_key': 'sk_' + 'live_' + 'f' * 24, 'slack_token': 'xox' + 'b-' + '1234567890-' + 'g' * 20, 'bearer_token': 'h' * 24,
 }
 
 
@@ -504,8 +528,8 @@ class SecretsNextToNonAsciiText(unittest.TestCase):
                 self.assertEqual(SCANNER.scan(text), [])
 
     def test_the_rule_version_says_the_rules_changed(self):
-        self.assertEqual(secrets_scan.RULE_VERSION, 'secret-rules-v5')
-        self.assertEqual({h['rule_version'] for h in SCANNER.scan(NEXT_TO_CHINESE['aws_access_key'])}, {'secret-rules-v5'})
+        self.assertEqual(secrets_scan.RULE_VERSION, 'secret-rules-v6')
+        self.assertEqual({h['rule_version'] for h in SCANNER.scan(NEXT_TO_CHINESE['aws_access_key'])}, {'secret-rules-v6'})
 
     def test_v5_catches_quoted_json_keys_whitespace_jwts_and_github_pat(self):
         import base64
@@ -574,7 +598,7 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
         result, adapter = scripted_planted_run(self, IN_SOURCE)
         self.assertEqual(report.validate(result.report), [])
         reviewed = result.report['model_review']
-        self.assertEqual(reviewed['secrets']['rule_version'], 'maz-secrets-rules-v5')
+        self.assertEqual(reviewed['secrets']['rule_version'], 'maz-secrets-rules-v6')
         self.assertEqual(reviewed['secrets']['scanner'],
                          {'name': 'maz-secrets', 'binary_sha256': rust_bridge.file_sha256(binary)})
         self.assertTrue(all(t['secrets']['sent'] for t in reviewed['tasks']))
@@ -589,7 +613,7 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
         # It answers the check of its rules at preflight (an empty text), then fails on everything else with a
         # status that is not TOO_DEEP: a failure of any kind, in the middle of a run
         fake.write_text('#!/bin/sh\nrequest=$(cat)\ncase "$request" in\n'
-                        '  *\'"text": ""\'*) echo \'{"rule_version": "maz-secrets-rules-v5", "hits": []}\';;\n'
+                        '  *\'"text": ""\'*) echo \'{"rule_version": "maz-secrets-rules-v6", "hits": []}\';;\n'
                         f'  *) touch {marker}; exit 9;;\nesac\n')
         fake.chmod(0o755)
         with unittest.mock.patch.dict('os.environ', {'MAZ_MAZ_SECRETS_BIN': str(fake)}):
@@ -615,11 +639,11 @@ class TheRunMasksWithMazSecrets(unittest.TestCase):
         with unittest.mock.patch.dict('os.environ', {'MAZ_MAZ_SECRETS_BIN': str(self.stale())}):
             result, adapter = scripted_planted_run(self, IN_SOURCE)
         assert_blocked_at_preflight(self, result, adapter, "applies the rules 'maz-secrets-rules-v2'")
-        self.assertIn('maz-secrets-rules-v5', next(s for s in result.report['stages'] if s['stage'] == 'preflight')['reason'])
+        self.assertIn('maz-secrets-rules-v6', next(s for s in result.report['stages'] if s['stage'] == 'preflight')['reason'])
 
     def test_the_bridge_takes_no_answer_from_an_executable_with_other_rules(self):
         from toolkit import rust_bridge
-        for rules in ('maz-secrets-rules-v4', 'maz-secrets-rules-v6', ''):
+        for rules in ('maz-secrets-rules-v4', 'maz-secrets-rules-v5', 'maz-secrets-rules-v7', ''):
             scanner = rust_bridge.RustScanner(b'x' * 32, binary=self.stale(rules))
             for call in (lambda: scanner.scan('t'), lambda: scanner.mask('t'), lambda: scanner.mask_batch(['t']), scanner.check):
                 with self.subTest(rules=rules), self.assertRaisesRegex(secrets_scan.ScanFailed, 'applies the rules'):
@@ -739,6 +763,10 @@ FRAGMENTS = (
     'PRİVATE_KEY=', 'token.ACCESS_TOKEN = "abcdefghijklmnop"',
     '#', '\r\n', 'SECRET=', 'PASSWORD=  ', '.API_KEY =', '=\t', 'abcdefghijkl', ' # note\n',
     '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----',
+
+    # v6 (#214): pieces of the Stripe, Slack and bearer rules and of the names with a dash or in camel case
+    'sk_', 'rk_', 'live_', 'test_', 'xox', 'b-', 'p-', 'apiKey', 'api-key', 'x-', 'authToken', 'AUTH_TOKEN',
+    'Authorization', 'authorization: ', 'Bearer ', 'bearer\t', '0123456789abcdefABCDEF',
 )
 
 
@@ -857,6 +885,74 @@ class LocalSecretScan(unittest.TestCase):
         self.assertNotIn(IN_ARTIFACT, result.markdown + everything(result.report))
         by_path['dist/server.map']['frontend'] = True
         self.assertTrue(report.validate(result.report))
+
+
+
+class TheShapesJavaScriptAppsHoldSecretsIn(unittest.TestCase):
+    """#214 (TK-SEC-001, TK-SEC-010): the shapes AI-written JavaScript apps hold secrets in, which v5 missed (v6)."""
+    VALUE = made('Zq9', 'xW4', 'pL7', 'mN2', 'vB8', 'cR5')  # 18 characters a person might have typed
+
+    def types(self, text):
+        return [(h['type'], h['line']) for h in SCANNER.scan(text)]
+
+    def masked(self, text, kind):
+        out, hits = SCANNER.mask(text)
+        self.assertEqual([h['type'] for h in hits], [kind], text)
+        self.assertNotIn(self.VALUE, out)
+        return out
+
+    def test_the_rule_version_says_the_rules_changed(self):
+        self.assertEqual(secrets_scan.RULE_VERSION, 'secret-rules-v6')
+
+    def test_stripe_keys_are_found_wherever_they_stand(self):
+        for key in (made('sk', '_live_', self.VALUE), made('rk', '_live_', self.VALUE), made('sk', '_test_', self.VALUE)):
+            for text in (key, f'const stripe = new Stripe("{key}");', f'STRIPE={key}', f'金鑰{key}。'):
+                with self.subTest(text=text):
+                    out, hits = SCANNER.mask(text)
+                    self.assertEqual([h['type'] for h in hits], ['stripe_key'])
+                    self.assertNotIn(key, out)
+
+    def test_slack_tokens_are_found(self):
+        for kind in ('b', 'p', 'a', 'r', 's'):
+            token = made('xox', kind, '-', '1234567890', '-', self.VALUE)
+            with self.subTest(kind=kind):
+                out, hits = SCANNER.mask(f'web.chat.postMessage({{ token: "{token}" }})')
+                self.assertEqual([h['type'] for h in hits], ['slack_token'])
+                self.assertNotIn(token, out)
+
+    def test_names_in_camel_case_or_with_a_dash_are_names_of_secrets(self):
+        for text in (f'apiKey: "{self.VALUE}"', f"const authToken = '{self.VALUE}';", f'secretKey: "{self.VALUE}"',
+                     f'{{"x-api-key": "{self.VALUE}"}}', f'headers = {{"api-key": "{self.VALUE}"}}',
+                     f'curl --api-key="{self.VALUE}" https://example.invalid', f'AUTH_TOKEN={self.VALUE}',
+                     f'auth-token: "{self.VALUE}"', f'accessToken: "{self.VALUE}"', f'privateKey = "{self.VALUE}"',
+                     f'serviceRoleKey: "{self.VALUE}"', f'service-role-key: "{self.VALUE}"'):
+            with self.subTest(text=text):
+                self.masked(text, 'assigned_secret_unquoted' if text.startswith('AUTH_TOKEN=') else 'assigned_secret')
+
+    def test_a_bearer_token_after_authorization_is_found(self):
+        token = made('Q1w2E3r4', 'T5y6U7i8', 'O9p0_-.~')
+        for text in (f'Authorization: Bearer {token}', f'{{"Authorization": "Bearer {token}"}}',
+                     f"headers.authorization = 'bearer {token}'", f'-H "authorization:Bearer\t{token}"'):
+            with self.subTest(text=text):
+                out, hits = SCANNER.mask(text)
+                self.assertEqual([h['type'] for h in hits], ['bearer_token'])
+                self.assertNotIn(token, out)
+                self.assertIn('Bearer' if 'Bearer' in text else 'bearer', out)  # the scheme stays: only the token
+
+    def test_a_bearer_token_that_is_a_jwt_is_judged_by_its_payload(self):
+        """The anon key is public by design (ignore list); in a bearer header it stays public, and a service_role
+        key there is still that."""
+        self.assertEqual(SCANNER.scan(f'Authorization: Bearer {jwt("anon")}'), [])
+        self.assertEqual([h['type'] for h in SCANNER.scan(f'Authorization: Bearer {jwt("service_role")}')],
+                         ['supabase_service_role_jwt'])
+
+    def test_what_only_looks_like_one_is_not_taken_for_a_secret(self):
+        for text in ('apiKey: process.env.STRIPE_KEY', 'token: undefined', 'const apiKey = process.env.X;',
+                     made('sk', '_live_', '...'), made('sk', '_live_', 'short'), 'Authorization: Bearer <token>',
+                     'Authorization: Bearer ${TOKEN}', made('xox', 'b-'), 'authorization: Basic abc',
+                     'my-api-keys-list', f'apiKey: "{made("short")}"'):
+            with self.subTest(text=text):
+                self.assertEqual(SCANNER.scan(text), [])
 
 
 if __name__ == '__main__':

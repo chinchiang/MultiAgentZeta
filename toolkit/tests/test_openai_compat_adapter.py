@@ -29,6 +29,16 @@ class OpenAICompatAdapterTests(unittest.TestCase):
         self.assertEqual(entry['adapter_version'], adapters.OpenAICompatAdapter.adapter_id)
         self.assertIs(adapters.PROVIDERS[entry['provider']], adapters.OpenAICompatAdapter)
 
+    def test_a_long_refusal_is_handed_on_whole_to_be_masked_before_it_is_cut(self):
+        """#214: model_review masks what a provider said, then cuts it (DETAIL_LIMIT); cut here first, a key across
+        the cut would keep a part too short for any rule."""
+        key = 'sk-' + 'proj-' + 'Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8'  # put together
+        refusal = 'r' * 290 + ' ' + key + ' more'
+        adapter = adapters.OpenAICompatAdapter('glm', api_key='k', endpoint='http://127.0.0.1:8000/v1/chat/completions',
+                                               opener=Replies(chat_reply('', refusal=refusal)))
+        answer = adapter.review({'prompt': 'p', 'checklist': [], 'slice': {}, 'output_format': {}, 'max_output_tokens': 32})
+        self.assertEqual((answer.outcome, answer.detail), ('refusal', refusal))
+
     def test_payload_uses_chat_completions_json_schema(self):
         replies = Replies(chat_reply('{"ok": true}', usage={'prompt_tokens': 20, 'completion_tokens': 5}))
         adapter = adapters.OpenAICompatAdapter('glm', api_key='test-key',

@@ -237,7 +237,9 @@ def review_task(task, slice_, review_bundle, adapter, scanner, *, entry=None, le
         if ledger is not None:
             ledger.settle(job_key, actual_cost, uncertain=actual_cost is None)
     try:
-        detail, in_detail = secrets_scan.mask_text(scanner, injection.bounded(answer.detail or '', injection.DETAIL_LIMIT))
+        # masked, then cut (#214): cut first, a secret across the cut keeps a part too short for any rule
+        detail, in_detail = secrets_scan.mask_text(scanner, answer.detail or '')
+        detail = injection.bounded(detail, injection.DETAIL_LIMIT)
         content, in_content = secrets_scan.mask_text(scanner, answer.content) if answer.content is not None else (None, [])
     except secrets_scan.ScanFailed as e:
         return {**record, 'detail': f'the answer was not used: {e}'}, []

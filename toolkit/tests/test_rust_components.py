@@ -64,7 +64,7 @@ class RustSecretsParityTests(unittest.TestCase):
             f'f="{jwts.for_role("service_role")}"\n'
             f'pub="{jwts.for_role("anon")}"\n'
             'db="postgresql://postgres:hunter2-password@db.internal:5432/app"\n'
-            'STRIPE_API_KEY="rk_live_0123456789abcdef"\n'
+            'STRIPE_API_KEY="' + 'rk_' + 'live_' + '0123456789abcdef"\n'  # put together
             '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n'
         )
         py_masked, py_hits = self.py.mask(sample_text)
@@ -133,6 +133,23 @@ class RustSecretsParityTests(unittest.TestCase):
             pat,
             'x' + pat,
         ])
+
+    def test_v6_stripe_slack_bearer_and_camel_or_dashed_names_match_python(self):
+        """#214: each new shape, the ones next to it that are not secrets, and the characters IGNORECASE folds."""
+        value = 'Zq9' + 'xW4' + 'pL7' + 'mN2' + 'vB8' + 'cR5'  # put together: gitleaks reads this file
+        stripe, slack = 'sk_' + 'live_' + value, 'xox' + 'b-' + '1234567890-' + value
+        texts = [stripe, 'rk_' + 'test_' + value, 'x' + stripe, stripe + '!', 'sk_' + 'live_' + 'short', 'sk_' + 'live_...',
+                 slack, 'xox' + 'q-' + value, 'xox' + 'b-' + 'short', 'axox' + 'b-' + value,
+                 'Authorization: Bearer ' + value, '{"authorization":"bearer ' + value + '=="}', 'AUTHORIZATION=\tBearer\t' + value,
+                 'Authorization: Bearer <token>', 'Authorization: Basic ' + value, 'xAuthorization: Bearer ' + value,
+                 'authorızation: Bearer ' + value, 'Authorization: Bearer ' + 'ſ' * 20, 'Authorization: Bearer ' + value + '.ok',
+                 f'apiKey: "{value}"', f'authToken = "{value}"', f'{{"x-api-key": "{value}"}}', f'--api-key="{value}"',
+                 f'AUTH-TOKEN={value}', f'private-key: "{value}"', f'service-role_key: "{value}"', 'apiKey: process.env.X',
+                 f'my-apiKey-name: "{value}"', f'-x-: "{value}"', f'a-b-c-SECRET={value}\n', f'é-secret: "{value}"',
+                 f'accessToken: "{value}"', f'privateKey="{value}"', f'serviceRolekey: "{value}"',
+                 'Authorization: Bearer ' + jwts.for_role('anon'), 'Authorization: Bearer ' + jwts.for_role('service_role'),
+                 'Authorization: Bearer ' + jwts.for_role('anon') + '.x', 'authorization: bearer ' + 'ſ' * 8 + '.' + 'a' * 8 + '.' + 'b' * 10]
+        self.assert_same(texts)
 
     def test_the_review_records_the_scanner_and_the_digest_of_the_binary_that_ran(self):
         # 〈定義：機密掃描與遮罩〉 報告: the condition for maz-secrets on the runtime path that the report can show

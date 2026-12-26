@@ -30,7 +30,8 @@ from pathlib import Path
 from toolkit import control
 
 MIN_SALT_BYTES = 16  # minimum length of a project-level secret salt in the control zone
-RULE_VERSION = 'secret-rules-v5'  # v3: unquoted .env; v4: sbp_; v5: quoted-key assigned_secret, general JWT, github_pat_
+RULE_VERSION = 'secret-rules-v6'  # v3: unquoted .env; v4: sbp_; v5: quoted-key assigned_secret, general JWT, github_pat_;
+# v6 (#214): Stripe and Slack keys, bearer tokens, names in camel case (apiKey, authToken) or with a dash (x-api-key)
 VALIDITY = 'assumed_valid'  # TK-SEC-006: never verified, so never taken as expired
 TIME_LIMIT = 10.0  # seconds one scan may take before its result is not used (TK-SEC-002)
 FILE_LIMIT = 2 * 1024 * 1024  # bytes of one file that are scanned; a larger file is listed as not scanned
@@ -41,6 +42,11 @@ FILE_LIMIT = 2 * 1024 * 1024  # bytes of one file that are scanned; a larger fil
 _B = r'(?<![A-Za-z0-9_])'
 _E = r'(?![A-Za-z0-9_])'
 _JWT = r'(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}'
+# The name an assigned secret is given: letters, digits, '_' and (v6) '-', so that x-api-key or --api-key is one name;
+# it starts where no name character stands before it. The words, '_' and '-' alike, and camel case run together.
+_NAME_START = r'(?<![A-Za-z0-9_-])'
+_WORDS = (r'SECRET|PASSWORD|PASSWD|PRIVATE[_-]?KEY|ACCESS[_-]?TOKEN|API[_-]?KEY|AUTH[_-]?TOKEN'
+          r'|SERVICE[_-]?ROLE[_-]?KEY')
 # (type, pattern, the group that is the secret). Order matters only where two rules could match one place.
 RULES = (
     ('private_key', re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----', re.S), 0),
@@ -50,13 +56,20 @@ RULES = (
     ('google_api_key', re.compile(_B + r'AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])'), 0),
     ('github_token', re.compile(_B + r'(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,})'), 0),
     ('aws_access_key', re.compile(_B + r'AKIA[0-9A-Z]{16}' + _E), 0),
+    ('stripe_key', re.compile(_B + r'[sr]k_(?:live|test)_[A-Za-z0-9]{16,}'), 0),  # v6
+    ('slack_token', re.compile(_B + r'xox[abprs]-[A-Za-z0-9-]{10,}'), 0),  # v6
     ('jwt', re.compile(_JWT), 0),  # typed further by its payload, see _jwt_type
+    # v6: the token of an HTTP bearer credential, after the word authorization. A token that is a JWT is left to the
+    # jwt rule, which tells a public anon key from a secret one by its payload.
+    ('bearer_token', re.compile(r'(?i)' + _B + r'''authorization["']?[ \t]*[:=][ \t]*["']?bearer[ \t]+'''
+                                r'(?![A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9._~+/-]))'
+                                r'([A-Za-z0-9._~+/-]{16,}=*)'), 1),
     ('connection_password', re.compile(_B + r'(?i:[a-z][a-z0-9+.-]*)://[^\s:/@\'"]+:([^\s@/\'"]{4,})@'), 1),
     ('assigned_secret', re.compile(
-        r'(?i)' + _B + r'[A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|SERVICE_ROLE_KEY)[A-Z0-9_]*'
+        r'(?i)' + _NAME_START + r'[A-Z0-9_-]*(?:' + _WORDS + r')[A-Z0-9_-]*'
         r'''["']?\s*[:=]\s*["']([^"'\s<>]{12,})["']'''), 1),
     ('assigned_secret_unquoted', re.compile(
-        r'(?i)' + _B + r'[A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|SERVICE_ROLE_KEY)[A-Z0-9_]*'
+        r'(?i)' + _NAME_START + r'[A-Z0-9_-]*(?:' + _WORDS + r')[A-Z0-9_-]*'
         r'''[ \t]*=[ \t]*([^\s"'<>()\[\]{}$,;#]{12,})(?=[ \t]*(?:#|\r|\n|$))'''), 1),
 )
 # 〈定義：機密掃描與遮罩〉 掃描失敗 (TK-SEC-002): RULES define what each rule finds; five of them are not searched with their pattern.
@@ -72,8 +85,8 @@ _PEM_TAIL = re.compile(r'-----END [A-Z ]*PRIVATE KEY-----')
 _TOKEN_PART = re.compile(r'[A-Za-z0-9_-]+')
 _SCHEME = re.compile(_B + r'(?i:[a-z][a-z0-9+.-]*)')  # the earliest start of a scheme, to the end of its stretch
 _CREDENTIALS = re.compile(r'://[^\s:/@\'"]+:([^\s@/\'"]{4,})@')
-_NAME = re.compile(r'(?i)' + _B + r'[A-Z0-9_]+')  # a whole name: _B allows no start inside one
-_KEYWORD = re.compile(r'(?i)SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|SERVICE_ROLE_KEY')
+_NAME = re.compile(r'(?i)' + _NAME_START + r'[A-Z0-9_-]+')  # a whole name: no start inside one
+_KEYWORD = re.compile(r'(?i)' + _WORDS)
 _ASSIGNED = re.compile(r'''["']?\s*[:=]\s*["']([^"'\s<>]{12,})["']''')
 # assigned_secret_unquoted in three parts. Its value class holds '=' and every name character, so in
 # "SECRET=SECRET=…SECRET= x" each name reads the same value to the same end again (#171).

@@ -54,11 +54,11 @@
                "state_record": {"read": "read", "written": true, "reason": null}},
   "model_review": null,
   "project_secrets": {
-    "scanned": true, "problem": null, "rule_version": "secret-rules-v5",
+    "scanned": true, "problem": null, "rule_version": "secret-rules-v6",
     "ignored": [{"pattern": ".git", "reason": "repository metadata"}], "skipped_directories": [".git"],
     "files": {"source": 1, "config": 0, "build_artifact": 0}, "not_scanned": [],
     "findings": [{"type": "private_key", "file": "public/example.js", "kind": "source", "line": 1,
-                  "fingerprint": "0123456789abcdef", "rule_version": "secret-rules-v5", "validity": "assumed_valid",
+                  "fingerprint": "0123456789abcdef", "rule_version": "secret-rules-v6", "validity": "assumed_valid",
                   "frontend": true, "detection": "detected", "exposure": "potentially_exposed"}]
   },
   "relaxations": [],
