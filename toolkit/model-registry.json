@@ -180,7 +180,7 @@
       "processing_region": "local",
       "retention_policy": "zero_retention",
       "context_limit": 32768,
-      "max_output_tokens": 4096,
+      "max_output_tokens": 8192,
       "pricing": {
         "input_per_1m_usd": 0.0,
         "output_per_1m_usd": 0.0,

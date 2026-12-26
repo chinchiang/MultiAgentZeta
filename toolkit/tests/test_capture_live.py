@@ -259,7 +259,7 @@ class Refusals(CaptureCase):
         self.assertIn('nonesuch', self.refused('nonesuch', str(self.fixtures), str(self.raw)))
 
     def test_a_provider_without_an_adapter(self):
-        self.assertIn('local-vllm', self.refused('local-vllm', str(self.fixtures), str(self.raw)))
+        self.assertIn('replay-v1', self.refused('replay-v1', str(self.fixtures), str(self.raw)))
 
     def test_no_credential(self):
         self.assertIn('GEMINI_API_KEY', self.refused(env={'GEMINI_API_KEY': ''}))

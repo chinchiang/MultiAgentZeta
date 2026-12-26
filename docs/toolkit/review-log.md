@@ -1,6 +1,6 @@
 # 多代理 AI 輔助程式開發測試工具包：審查處置紀錄
 
-> **版本**：v1.4.226（四份文件共用版本號）
+> **版本**：v1.4.227（四份文件共用版本號）
 > **修訂日期**：2026-12-26（臺灣時間）
 > **文件狀態**：架構設計草案，非已實作或已驗證的聲明。
 > **文件組合**：規格 [`spec.md`](spec.md)、設計說明 [`design-notes.md`](design-notes.md)、審查處置紀錄 [`review-log.md`](review-log.md)、《v0.1 最小範圍》 [`v0.1-scope.md`](v0.1-scope.md)
@@ -291,6 +291,7 @@
 | v1.4.224 | 2026-12-26 | 補齊支援矩陣與供應鏈工具核對：support-matrix.json 納入 syft 1.58.0 與 gitleaks 8.30.1（含壓縮檔與執行檔 SHA-256 及變更紀錄）及 python_versions；supply-chain.sh 統一自支援矩陣讀取三套掃描工具並同步核對壓縮檔與解壓後執行檔摘要；修正 forward.py 讀取 /proc/net/tcp 未關閉檔案的 ResourceWarning。四份文件只更新檔頭與修訂紀錄。 |
 | v1.4.225 | 2026-12-26 | 文件與現況同步：規格的原型執行流程圖補上支援矩陣外版本、威脅清單、本機專案機密掃描與報告後寫回跨輪狀態，部署圖補上映像守門、建置身分的 docker exec 與只放行同一使用者的回送入口，有界回饋圖補上單輪上限停止，〈定義：工作階段〉改指「原型執行流程」圖；GLOSSARY 的 E1 隔離與觀測者身分、ADR-0002（python_versions）與 ADR-0006（堆疊憑證）、`docs/toolkit/README.md` 的 ADR 連結與操作文件表、安全基線、信任邊界、權限表、發布檢查表（--requirements 屬 acceptance_run.py）與映像公告紀錄的歷史標示一併更新；README 與 SECURITY.md 同步 E1 行為、Dependabot 範圍、main 規則、驗章旗標與樣本說明；設計說明與《v0.1 最小範圍》只更新檔頭。 |
 | v1.4.226 | 2026-12-26 | PR #210 審查修正：原型執行流程圖的本機專案機密掃描只在未選模型、盤點已讀且未受阻時執行，跨輪狀態只在有界回饋啟用時寫回；部署圖的回送入口改寫預設連接埠，建置身分的 docker exec 標籤改為觀測者角色、測試帳號密碼、種子核對與判定物件檢查；GLOSSARY 的觀測者身分恢復「只在控制區使用」並把容器內執行改為已知限制附註；ADR-0006 檔頭補修訂紀錄；修正 v1.4.225 列誤寫的檔案；README 補 env-tests 的每日排程與手動執行，以及判定資料表不能是 view。設計說明與《v0.1 最小範圍》只更新檔頭。 |
+| v1.4.227 | 2026-12-26 | 實作 OpenAICompatAdapter（openai-compat-v1）供自架與內網 OpenAI Chat Completions 相容端點（local-vllm、LM Studio Nemotron、內網 GLM）使用，支援 json_schema 結構化輸出、思考欄位分流與用量計費，並更新追蹤矩陣與測試。改動 v0.1-rtm.md；四份文件更新檔頭與修訂紀錄。 |
 
 ## 5. 已取消的宣稱
 

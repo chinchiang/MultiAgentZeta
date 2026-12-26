@@ -554,6 +554,114 @@ class ClaudeAdapter(_RestAdapter):
         return prompt + read, read, output
 
 
+class OpenAICompatAdapter(_RestAdapter):
+    """Real provider adapter for OpenAI Chat Completions-compatible self-hosted/intranet endpoints
+    (vLLM, LM Studio, LiteLLM, SGLang; TK-MOD-003, TK-MOD-004, TK-MOD-006, TK-MOD-008).
+
+    Uses `/v1/chat/completions` with `response_format` of type `json_schema` (`strict: false` because
+    the internal review schema has optional fields; the toolkit validates the full schema afterwards).
+    Reasoning fields (`reasoning_content`, `reasoning`) are never treated as the final answer (TK-MOD-004).
+    """
+    adapter_id = 'openai-compat-v1'
+    family = 'openai-compat'
+    KEY_ENV = 'OPENAI_COMPAT_API_KEY'
+    DEFAULT_MODEL = 'local-served-model'
+    DEFAULT_ENDPOINT = 'http://127.0.0.1:8000/v1/chat/completions'
+
+    def __init__(self, model_id=None, *, api_key=None, endpoint=None, timeout=60.0, opener=None,
+                 reasoning_effort=None):
+        resolved_model = model_id or os.environ.get('OPENAI_COMPAT_MODEL_ID') or self.DEFAULT_MODEL
+        resolved_endpoint = endpoint or os.environ.get('OPENAI_COMPAT_BASE_URL') or self.DEFAULT_ENDPOINT
+        self.reasoning_effort = (reasoning_effort if reasoning_effort is not None
+                                 else os.environ.get('OPENAI_COMPAT_REASONING_EFFORT') or None)
+        super().__init__(resolved_model, api_key=api_key, timeout=timeout, opener=opener,
+                         endpoint=resolved_endpoint)
+
+    def _headers(self):
+        return {'Content-Type': 'application/json', 'Authorization': f'Bearer {self._api_key}'}
+
+    def _payload(self, text, max_tokens, schema_name, schema):
+        body = {
+            'model': self.model_id,
+            'messages': [{'role': 'user', 'content': text}],
+            'max_tokens': max_tokens,
+            'temperature': 0,
+            'response_format': {
+                'type': 'json_schema',
+                'json_schema': {'name': schema_name, 'strict': False, 'schema': schema},
+            },
+        }
+        if self.reasoning_effort:
+            body['reasoning_effort'] = self.reasoning_effort
+        return body
+
+    def _build_payload(self, request):
+        return self._payload(_prompt_text(request), request['max_output_tokens'], 'review_output',
+                             request['output_format'])
+
+    def probe_payload(self):
+        """TK-MOD-011: nothing of the project under test; the model is part of the payload."""
+        return self._payload(_PROBE_PROMPT, self.PROBE_MAX_OUTPUT, 'probe', _PROBE_SCHEMA)
+
+    @staticmethod
+    def _probe_refusal(code, said):
+        """Which of the three checks a refused probe settles as False, or None when it settles none."""
+        lower = said.lower()
+        if code == 401:
+            return 'account_available'
+        if code == 403:
+            if 'model' in lower and ('not available' in lower or 'invalid' in lower or 'access_denied' in lower):
+                return 'model_exists'
+            return 'account_available'
+        if code == 404 or (code == 400 and 'model_not_found' in lower):
+            return 'model_exists'
+        if code in (400, 422):
+            return 'structured_output'
+        return None
+
+    @staticmethod
+    def parse_provider_response(body):
+        """Translate a Chat Completions JSON response into an Answer (TK-MOD-004, TK-MOD-006)."""
+        if not isinstance(body, dict):
+            return Answer('format_error', detail='provider body is not a JSON object')
+        choices = body.get('choices')
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            return Answer('format_error', detail='provider response has no choices')
+        choice = choices[0]
+        msg = choice.get('message')
+        if not isinstance(msg, dict):
+            return Answer('format_error', detail='provider choice has no message object')
+        refusal = msg.get('refusal')
+        if isinstance(refusal, str) and refusal.strip():
+            return Answer('refusal', detail=refusal.strip()[:300])
+        finish = choice.get('finish_reason')
+        if finish == 'content_filter':
+            return Answer('refusal', detail='provider filtered the response')
+        if finish == 'length':
+            return Answer('truncated', detail='the response stopped at max_tokens')
+        if finish != 'stop':
+            return Answer('format_error', detail=f'provider finish_reason is {finish!r}, not stop')
+        content = msg.get('content')
+        if not isinstance(content, str):
+            return Answer('format_error', detail='provider message content is not a string')
+        if not content.strip():
+            return Answer('empty', detail='provider response contained no text')
+        return Answer('answered', content)
+
+    @staticmethod
+    def _usage(body):
+        """TK-BUD-001: account only for complete, consistent token usage."""
+        usage = body.get('usage') if isinstance(body, dict) else None
+        if not isinstance(usage, dict):
+            return None
+        prompt, completion = usage.get('prompt_tokens'), usage.get('completion_tokens')
+        details = usage.get('prompt_tokens_details')
+        cached = details.get('cached_tokens', 0) if isinstance(details, dict) else 0
+        if not all(type(n) is int and n >= 0 for n in (prompt, cached, completion)) or cached > prompt:
+            return None
+        return prompt, cached, completion
+
+
 # The real adapters by the provider of a registry entry: what `--model` can dispatch to.
 # A provider added here also changes (0e01cbc added OpenAI, 31de8c4 Claude; 220377c added what 31de8c4 missed):
 #   - toolkit/model-registry.json: its entry, adapter_version equal to the adapter's adapter_id, pricing.source;
@@ -566,4 +674,5 @@ class ClaudeAdapter(_RestAdapter):
 #     test_real_adapter.py): the request, the response, the capability probe, the command line, LiveProvider
 #     (TK-MOD-009);
 #   - its first live run: toolkit/tools/capture_live.py keeps the responses as fixtures (CODING_STANDARDS.md rule 22).
-PROVIDERS = {'google-gemini': GeminiAdapter, 'openai': OpenAIAdapter, 'anthropic': ClaudeAdapter}
+PROVIDERS = {'google-gemini': GeminiAdapter, 'openai': OpenAIAdapter, 'anthropic': ClaudeAdapter,
+             'local-vllm': OpenAICompatAdapter}
