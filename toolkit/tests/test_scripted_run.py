@@ -14,7 +14,7 @@ from pathlib import Path
 from toolkit import environment, report, scan, transport
 from toolkit.tests import scripted
 from toolkit.tests.test_e1 import SAMPLES, failing_copy
-from toolkit.tests.test_scan import AUTHORIZATION, DELETE_APPROVAL, authorized, manifest
+from toolkit.tests.test_scan import AUTHORIZATION, DELETE_APPROVAL, TENANT_ITEM, authorized, manifest
 
 
 def one_case(test_id, **changes):
@@ -1016,6 +1016,70 @@ class TheAuthorizationIsCheckedAgainBeforeEachSend(unittest.TestCase):
         self.assertNotIn('approval_id', by['DELETE-1'])
         self.assertEqual([by[t]['result'] for t in ('READ-1', 'READ-2')], ['passed', 'passed'])
         self.assertEqual(by['READ-2']['authorization_checked_at'], '2026-11-01T13:00:00Z')
+
+
+class AnExceptionThatExpiresDuringTheRun(unittest.TestCase):
+    """〈定義：確認清單〉 到期 (#219, TK-DYN-003, TK-REQ-003, TK-ENV-002): a 合法例外 is judged again just before each
+    test is sent. Expired by then, the allowed cases it lets run are blocked unsent, and a finding of a later test
+    on its item is at most 證據待補, as on the pending item the next run resets it to; the list is not rewritten."""
+
+    START = datetime(2026, 11, 1, 10, 0, tzinfo=timezone.utc)
+    EXPIRY = '2026-11-01T11:30:00Z'  # after the first test is sent (11:00), before the second (12:00)
+
+    def wall(self):
+        """A wall clock one hour on each time it is read: the run's start, then once before each send."""
+        moments = iter(self.START + timedelta(hours=n) for n in range(100))
+        return lambda: next(moments)
+
+    def scan(self, *specs, attempt=(200, [{'title': 'MARK-A-ALICE-PRIVATE', 'body': 'b'}])):
+        from unittest import mock
+        from toolkit.tests import test_scan
+        m = cases(*specs)
+        with mock.patch.object(test_scan, 'EXPIRY', self.EXPIRY):
+            m['confirmation_list'] = test_scan.reviewed_list(SAMPLES / 'vulnerable')
+        listed = Path(m['confirmation_list']['path']).read_bytes()
+        prepare, _ = scripted.prepare_with(scripted.World(attempt=attempt))
+        rep = scan.run(m, prepare=prepare, wall=self.wall()).report
+        self.assertEqual(report.validate(rep), [])
+        self.assertEqual(Path(m['confirmation_list']['path']).read_bytes(), listed)  # not rewritten in the run
+        return rep, {e['test_id']: e for e in rep['execution_records']}
+
+    def test_an_allowed_case_after_the_expiry_is_blocked_unsent(self):
+        rep, by = self.scan(('READ-other-tenant', 'READ-1', {}), ('SHARED-READ-other-tenant', 'SHARED-READ-other-tenant', {}))
+        self.assertEqual(by['SHARED-READ-other-tenant']['result'], 'blocked')
+        self.assertIn(f'the 合法例外 of confirmation item {TENANT_ITEM} expired at {self.EXPIRY}, before the test '
+                      f'was sent', by['SHARED-READ-other-tenant']['error'])
+        one, _ = self.scan(('READ-other-tenant', 'READ-1', {}))
+        self.assertEqual(rep['limits']['requests'], one['limits']['requests'])  # the allowed case sent nothing
+        item = next(r for r in rep['requirements'] if r['id'] == TENANT_ITEM)
+        self.assertEqual(item['confirmation']['expired_during_run'], True)
+        self.assertIn('本次執行中到期', report.render_markdown(rep))
+
+    def test_a_finding_sent_after_the_expiry_is_at_most_evidence_pending(self):
+        def status_of(rep, test_id):
+            ids = {e['id'] for e in rep['execution_records'] if e['test_id'] == test_id}
+            return [f['status'] for f in rep['findings'] if ids & set(f['execution_record_ids'])]
+        before, _ = self.scan(('READ-other-tenant', 'READ-1', {}))  # sent at 11:00, before the expiry
+        self.assertEqual(status_of(before, 'READ-1'), ['confirmed'])
+        after, _ = self.scan(('UPDATE-other-tenant', 'UPDATE-1', {}), ('READ-other-tenant', 'READ-2', {}))  # READ-2 at 12:00
+        self.assertEqual(status_of(after, 'READ-2'), ['evidence_pending'])
+
+    def test_a_finding_proved_before_the_expiry_stays_confirmed_when_a_later_record_joins_it(self):
+        # the same attempt with the other API key format, after the expiry, adds its record to the same finding
+        rep, by = self.scan(('READ-other-tenant', 'READ-1', {}),
+                            ('READ-other-tenant', 'READ-1-publishable', {'api_key': 'publishable'}))
+        ids = {by['READ-1']['id'], by['READ-1-publishable']['id']}
+        joined = [f for f in rep['findings'] if ids <= set(f['execution_record_ids'])]
+        self.assertEqual([f['status'] for f in joined], ['confirmed'])
+
+    def test_with_no_expiry_in_the_run_nothing_changes(self):
+        from unittest import mock
+        with mock.patch.object(self, 'EXPIRY', '2099-01-01T00:00:00Z'):
+            rep, by = self.scan(('READ-other-tenant', 'READ-1', {}), ('SHARED-READ-other-tenant', 'SHARED-READ-other-tenant', {}),
+                                attempt=(200, []))
+        self.assertNotEqual(by['SHARED-READ-other-tenant']['result'], 'blocked')
+        item = next(r for r in rep['requirements'] if r['id'] == TENANT_ITEM)
+        self.assertNotIn('expired_during_run', item['confirmation'])
 
 
 def passing_read(version='vulnerable'):

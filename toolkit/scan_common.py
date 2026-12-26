@@ -144,6 +144,7 @@ class _RunState:
     granted: _Granted = field(default_factory=_Granted)
     prechecks: list = field(default_factory=list)  # one _Precheck per planned test, in plan order
     candidates: dict = field(default_factory=dict)  # test_id -> what a declaration listed for a candidate rests on
+    expired_exceptions: set = field(default_factory=set)  # items whose 合法例外 expired during the run (#219)
     reviewed: _Reviewed = field(default_factory=_Reviewed)
     # 測試身分: the kinds of identity no v0.1 run has, then the identities the BuildRecipe cannot provide
     gaps: list = field(default_factory=lambda: [dict(g) for g in IDENTITY_KIND_GAPS])
@@ -228,8 +229,8 @@ class Abort:
 ABORT_NOT_COVERED = (
     'no separate test process exists in this version: the case in flight ends at its next request, it is not killed',
     'a lapsed policy, unexpected outbound connections and resource overuse other than time have no detector that '
-    'could trigger an abort (the confirmation list is checked in preflight only; an authorization that lapses '
-    'during the run blocks each test after it unsent, and does not abort the run; outbound connections '
+    'could trigger an abort (an authorization or a 合法例外 that lapses during the run blocks each test that '
+    'rests on it unsent, and does not abort the run; outbound connections '
     'are blocked for the whole stack; the kernel enforces the resource limits of the containers and the toolkit '
     'does not watch them, TK-SBX-003)',
     'access tokens stay valid until they expire wherever the same signing secret is used: logging out ends the '

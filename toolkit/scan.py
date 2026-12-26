@@ -15,9 +15,9 @@ import time
 from pathlib import Path
 
 import toolkit
-from toolkit import (authorization, budget, candidate_declarations, capability_record, control, coverage, e1,
-                     environment, extract, feedback, feedback_state, inventory, item_rule, model_review, observer,
-                     report, review, secrets_scan, threats)
+from toolkit import (authorization, budget, candidate_declarations, capability_record, confirmation, control,
+                     coverage, e1, environment, extract, feedback, feedback_state, inventory, item_rule, model_review,
+                     observer, report, review, secrets_scan, threats)
 from toolkit.scan_common import (
     ABORT_LIMITS,
     ABORT_NOT_COVERED,
@@ -490,6 +490,15 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
                                                  f'test authorization does not cover the test any more: {lapsed}'))
                     continue
                 checked = control.utc_text(checked_at)  # as the record gives it
+                expired = _expired_exception(state, test, checked_at)
+                if expired:  # noted for the report; the next run resets the item (〈定義：確認清單〉 到期, #219)
+                    state.expired_exceptions.add(expired['item_id'])
+                if expired and _allowed_by(expired, test):  # no longer allowed: not sent
+                    executions.append(_execution(state, test, started, 'blocked', (
+                        f'the 合法例外 of confirmation item {expired["item_id"]} expired at {expired["review"]["expiry"]}, '
+                        f'before the test was sent at {checked}: the allowed case it lets run is not sent, and the next '
+                        f'run resets the item to pending (〈定義：確認清單〉 到期)')))
+                    continue
                 denial = _case_kind(test) == item_rule.DENIAL
                 job = state.jobs[test['test_id']]
                 if job['job_id'] in state.dispatched:  # TK-RUN-003: the same job is never sent twice
@@ -552,7 +561,8 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
                 proven = None
                 if result == 'failed' and denial:  # a failed allowed case is a broken permitted access, not a leak
                     proven = _proven(ex)
-                    _record_finding(state, findings, test, ex, proven)
+                    # sent after the 合法例外 of its item expired: at most 證據待補, as on the reset item (#219, TK-REQ-003)
+                    _record_finding(state, findings, test, ex, proven, capped=expired is not None)
                 if journal:
                     journal.write('completed', test_id=test['test_id'], **job, execution=ex,
                                   finding=None if proven is None else {'proven': proven})
@@ -616,6 +626,25 @@ def _clean_up(ops):
     except (RuntimeError, OSError) as e:
         left = [f'destroy did not complete: {type(e).__name__}: {e}']
     return {'environment': 'destroy_failed' if left else 'destroyed', 'leftovers': left}
+
+def _expired_exception(state, test, at):
+    """The confirmation item the test rests on when it is a 合法例外 that has expired by at, or None (〈定義：確認清單〉
+    到期, #219). The run started before its expiry, so the list still holds it as reviewed."""
+    item = state.listed.item(test)
+    return item if item and confirmation.has_expired(item, at) else None
+
+
+def _noted_expiries(requirements, expired):
+    """The report's requirements with each item whose 合法例外 a test found expired before it was sent marked so
+    (〈定義：確認清單〉 到期, #219)."""
+    return [{**r, 'confirmation': {**r['confirmation'], 'expired_during_run': True}} if r['id'] in expired else r
+            for r in requirements]
+
+
+def _allowed_by(item, test):
+    """Whether item, a 合法例外, is what lets test run: an allowed case it lists (TK-DYN-003)."""
+    return _case_kind(test) == item_rule.ALLOWED and test.get('test_id') in (item['review'].get('allowed_tests') or [])
+
 
 def _execution(state, test, started, result, error=None, approval_id=None, checked_at=None):
     ex = state.records.new('exec', test_id=test.get('test_id'), template_id=test.get('template_id'),
@@ -869,7 +898,8 @@ def _finish(state, executions, findings, status, reason, stages, environment, ma
     doc = {'schema_version': '1', 'run_id': records.run_id, **({'self_validation': True} if state.self_validation else {}), 'id': f'report-{records.run_id}', 'created_at': _now(),
            'source_id': SOURCE_ID, 'commit': records.commit, 'status': status,
            'manifest': manifest_ref,
-           'stages': stages, 'requirements': _requirements(manifest, listed), 'authorization_matrix': matrix,
+           'stages': stages, 'requirements': _noted_expiries(_requirements(manifest, listed), state.expired_exceptions),
+           'authorization_matrix': matrix,
            'execution_records': executions, 'findings': findings, 'coverage': cov_record,
            'limits': _limits_report(state),
            'source_changes': []}  # TK-ENV-006: the source under test is the pinned one (source_digest); v0.1 changes none

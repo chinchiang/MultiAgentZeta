@@ -1120,9 +1120,11 @@ REVIEW_LABELS = dict(zip(item_rule.REVIEW_STATES, ('待確認', '接受', '修�
 
 def _requirement_problems(doc):
     """Records against the confirmation items the report lists: version (TK-REQ-004), blocked tests
-    (〈定義：確認清單〉), case kind against the rule (TK-REQ-016) and the finding cap (TK-REQ-003)."""
+    (〈定義：確認清單〉), case kind against the rule (TK-REQ-016), the finding cap (TK-REQ-003), and a 合法例外 that
+    had expired when a test resting on it was sent (〈定義：確認清單〉 到期, #219)."""
     items = {r.get('id'): r for r in _list(doc, 'requirements') if isinstance(r, dict) and isinstance(r.get('id'), str)}
     problems = []
+    records = {e.get('id'): e for e in _list(doc, 'execution_records') if isinstance(e, dict)}
     for i, e in enumerate(_list(doc, 'execution_records')):
         item = listed_item(items, e)
         if item is None:
@@ -1142,12 +1144,29 @@ def _requirement_problems(doc):
         if e.get('result') in ('passed', 'failed') and item_rule.RULE_FOR_CASE.get(kind) != rule:
             problems.append(f'execution_records/{i}: a {kind} case on {item["id"]!r} (rule {rule!r} for '
                             f'{e.get("test_id")!r}) must be blocked, not {e.get("result")!r} (TK-REQ-016)')
+        if rule != item.get('rule') and _sent_after_expiry(e, item):  # the 合法例外 is what let it run
+            problems.append(f'execution_records/{i}: {e.get("test_id")!r} was sent after the 合法例外 of {item["id"]!r} '
+                            f'expired; the allowed case must be blocked (〈定義：確認清單〉 到期)')
     for i, f in enumerate(_list(doc, 'findings')):
         item = listed_item(items, f)
         if item and f.get('status') == 'confirmed' and item_rule.finding_cap(item) != 'confirmed':
             problems.append(f'findings/{i}: {item["id"]!r} is {item.get("status")!r}; a finding on it is at most '
                             f'evidence_pending, not confirmed (TK-REQ-003)')
+        rest = [records.get(r) for r in f.get('execution_record_ids') or [] if isinstance(r, str)]
+        if (item and f.get('status') == 'confirmed' and rest
+                and all(isinstance(e, dict) and _sent_after_expiry(e, item) for e in rest)):
+            problems.append(f'findings/{i}: every test it rests on was sent after the 合法例外 of {item["id"]!r} '
+                            f'expired, so it is at most evidence_pending, not confirmed (TK-REQ-003, #219)')
     return problems
+
+
+def _sent_after_expiry(record, item):
+    """Whether record is of a test this run sent at or after the expiry of item's 合法例外 (〈定義：確認清單〉 到期,
+    #219). A record carried from an earlier run was sent by that run, and is not."""
+    expiry = control.utc_time((item.get('confirmation') or {}).get('expiry'))
+    sent = control.utc_time(record.get('authorization_checked_at'))
+    return (item_rule.lists_allowed_tests(item) and 'carried_from' not in record and expiry is not None
+            and sent is not None and sent >= expiry)
 
 
 def validate(doc):

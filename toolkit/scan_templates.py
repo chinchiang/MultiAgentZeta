@@ -259,7 +259,7 @@ def _proven(ex):
 
 
 # TK-DYN-015, TK-DYN-016: derive a separate finding from local E1 evidence alone.
-def _record_finding(state, findings, test, ex, proven):
+def _record_finding(state, findings, test, ex, proven, capped=False):
     """The FindingRecord of a failed denial case. A run has one finding per fingerprint, fingerprint version and
     requirement version (〈定義：覆核紀錄〉 項目): a case that fails on a finding the run already has, such as the
     same attempt with the other API key format, adds its execution record to that finding.
@@ -267,14 +267,16 @@ def _record_finding(state, findings, test, ex, proven):
     〈定義：問題狀態〉: a disclosure or a state change proves the requirement was violated (已確認, as far as the
     confirmation item allows); an answer outside the contract without either points at a risk and proves
     nothing (證據待補). A finding with both kinds of record has the proof. proven is _proven(ex) of the case as
-    it ran; a carried case brings the one its own run recorded, since its evidence stays there."""
+    it ran; a carried case brings the one its own run recorded, since its evidence stays there. capped: the case
+    was sent after the 合法例外 of its item expired, so it gives at most 證據待補 (#219); a record sent before keeps
+    the finding at what that one gave."""
     fingerprint, version = _fingerprint(test), _item_version(state.listed, test)
-    status = item_rule.finding_cap(state.listed.item(test)) if proven else 'evidence_pending'
+    status = item_rule.finding_cap(state.listed.item(test)) if proven and not capped else 'evidence_pending'
     for f in findings:
         if (f['fingerprint'], f['fingerprint_version'], f['requirement_version']) == (fingerprint, FINGERPRINT_VERSION,
                                                                                     version):
             f['execution_record_ids'].append(ex['id'])
-            if proven:
+            if proven and f['status'] != 'confirmed':  # one record that proves it under the review is enough
                 f['status'] = status
             _trace_candidate(f, ex)
             return

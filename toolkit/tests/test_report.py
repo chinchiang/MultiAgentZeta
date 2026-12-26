@@ -2415,6 +2415,51 @@ class TheAuthorizationARunNamesIsChecked(unittest.TestCase):
 
 
 
+class AnExceptionThatExpiredBeforeItsTestWasSent(unittest.TestCase):
+    """〈定義：確認清單〉 到期 (#219, TK-DYN-003, TK-REQ-003): a report cannot claim that a 合法例外 let a test run, or
+    that a finding was confirmed under it, when the test was sent after the exception expired."""
+
+    TENANT = 'S2-TENANT-ISOLATION@documents'
+
+    def doc(self, expiry):
+        doc = fixture('report-valid')
+        item = next(r for r in doc['requirements'] if r['id'] == self.TENANT)
+        item['confirmation']['expiry'] = expiry
+        return doc
+
+    def test_an_allowed_case_sent_at_or_after_the_expiry_is_refused(self):
+        for expiry in ('2026-11-01T10:00:05Z', '2026-11-01T10:00:04Z'):  # it was sent at 10:00:05
+            with self.subTest(expiry=expiry):
+                problems = report.validate(self.doc(expiry))
+                self.assertTrue(any(f'was sent after the 合法例外 of {self.TENANT!r} expired' in p for p in problems),
+                                problems)
+        self.assertEqual(report.validate(self.doc('2026-11-01T10:00:06Z')), [])
+
+    def on_the_exception(self, expiry):
+        """The fixture with its failed case and its finding moved onto the 合法例外 item (both version 1)."""
+        doc = self.doc(expiry)
+        doc['execution_records'][0]['requirement_id'] = self.TENANT  # sent at 10:00:01
+        doc['findings'][0]['requirement_id'] = self.TENANT
+        return doc
+
+    def test_a_finding_confirmed_only_by_tests_sent_after_the_expiry_is_refused(self):
+        problems = report.validate(self.on_the_exception('2026-11-01T10:00:01Z'))
+        self.assertTrue(any('every test it rests on was sent after the 合法例外' in p for p in problems), problems)
+
+    def test_the_note_that_it_expired_during_the_run_is_true_or_absent_and_is_shown(self):
+        doc = self.doc('2026-11-01T10:00:06Z')
+        item = next(r for r in doc['requirements'] if r['id'] == self.TENANT)
+        item['confirmation']['expired_during_run'] = True
+        self.assertEqual(report.validate(doc), [])
+        self.assertIn('（本次執行中到期，之後的放行測試受阻；下一次執行重設為待確認）', report.render_markdown(doc))
+        item['confirmation']['expired_during_run'] = False
+        self.assertTrue(any('expired_during_run' in p for p in report.validate(doc)))
+
+    def test_a_finding_one_test_proved_before_the_expiry_stays_confirmed(self):
+        problems = report.validate(self.on_the_exception('2026-11-01T10:00:02Z'))
+        self.assertFalse(any('every test it rests on' in p for p in problems), problems)
+
+
 class TheFeedbackRecord(unittest.TestCase):
     """〈定義：有界回饋流程〉 (TK-RUN-011, #196), CODING_STANDARDS rule 9: the feedback record has the fields the
     schema lists and no other, and its stop says why; the example report holds one written here by hand."""

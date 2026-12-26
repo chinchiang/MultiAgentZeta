@@ -869,6 +869,8 @@ def render_markdown(doc):
             if c.get('allowed_tests'):
                 state += ('（合法例外：放行 ' + _codes(c['allowed_tests'], cell=True)
                           + f'，到期 {_cell(c.get("expiry", "（未填）"))}）')
+            if c.get('expired_during_run'):  # #219: blocked from then on; the list is reset by the next run
+                state += '（本次執行中到期，之後的放行測試受阻；下一次執行重設為待確認）'
             who = f'{_cell(c["by"])} {_cell(c["at"])}' if c['by'] else '（未確認）'
             lines.append(f'| {_tcode(r["id"])} v{_cell(c["version"])} | {r["source"]} | {_cell(r["statement"])} '
                          f'| {state} | {who} |')
