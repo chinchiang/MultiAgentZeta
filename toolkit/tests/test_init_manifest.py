@@ -220,6 +220,82 @@ class InitManifestTests(unittest.TestCase):
             finally:
                 os.chmod(path, 0o644)
 
+    # --- the pointer to the current versions, written for the owner to sign (#220) --------------------------------
+
+    def referenced(self, lists=True):
+        """A control zone whose manifest references the issued record and, unless lists is False, a list."""
+        self.scaffold()
+        (self.ctrl / 'authorization.json').write_text(json.dumps(self.issued(), indent=2), encoding='utf-8')
+        digest = init_manifest.reference_authorization(self.ctrl)
+        listed = 'sha256:' + 'a' * 64
+        if lists:  # as confirmation_list.py reference leaves it
+            manifest = json.loads((self.ctrl / 'manifest.json').read_text(encoding='utf-8'))
+            manifest['confirmation_list']['digest'] = listed
+            (self.ctrl / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+        return digest, listed
+
+    def current(self):
+        """(exit status, standard output, standard error) of --current-versions."""
+        import contextlib
+        import io
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = init_manifest.main(['--control-dir', str(self.ctrl), '--current-versions'])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_the_pointer_lists_what_the_manifest_references_for_seven_days_and_is_not_signed(self):
+        from datetime import datetime, timedelta, timezone
+        digest, listed = self.referenced()
+        code, out, err = self.current()
+        self.assertEqual(code, 0, err)
+        path = self.ctrl / 'current-versions.json'
+        doc = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual((doc['schema_version'], doc['authorizations'], doc['confirmation_lists']), ('1', [digest], [listed]))
+        issued, until = control.utc_time(doc['issued_at']), control.utc_time(doc['valid_until'])
+        self.assertEqual(until - issued, timedelta(days=7))
+        self.assertLess(abs(datetime.now(timezone.utc) - issued), timedelta(minutes=5))
+        self.assertFalse(Path(f'{path}.sig').exists())  # the tool never signs
+        self.assertIn(str(path), out)
+        self.assertIn('ssh-keygen -Y sign', err)  # what the owner does next
+        self.assertIn('-n MultiAgentZeta-current-versions', err)
+
+    def test_the_pointer_the_owner_signs_is_read_as_current(self):
+        from datetime import datetime, timezone
+        from toolkit import current_versions
+        from toolkit.tests import signing
+        digest, listed = self.referenced()
+        self.assertEqual(self.current()[0], 0)
+        path = self.ctrl / 'current-versions.json'
+        signing._sign(path, signing.signature.CURRENT_VERSIONS)
+        read = current_versions.read({'path': str(path)}, self.proj, signing.OWNER, datetime.now(timezone.utc))
+        self.assertEqual((read['authorizations'], read['confirmation_lists']), ([digest], [listed]))
+
+    def test_no_pointer_is_written_before_the_authorization_is_referenced(self):
+        self.scaffold()
+        code, out, err = self.current()
+        self.assertEqual((code, out), (2, ''))
+        self.assertIn('references no authorization digest', err)
+        self.assertFalse((self.ctrl / 'current-versions.json').exists())
+
+    def test_a_manifest_that_references_no_list_gives_a_pointer_that_counts_no_decision(self):
+        self.referenced(lists=False)
+        code, _, err = self.current()
+        self.assertEqual(code, 0, err)
+        doc = json.loads((self.ctrl / 'current-versions.json').read_text(encoding='utf-8'))
+        self.assertEqual(doc['confirmation_lists'], [])
+        self.assertIn('references no confirmation list digest', err)
+
+    def test_a_pointer_issued_again_replaces_the_old_one_and_its_signature(self):
+        self.referenced()
+        path = self.ctrl / 'current-versions.json'
+        path.write_text('{"old": true}', encoding='utf-8')
+        Path(f'{path}.sig').write_text('the signature of the old pointer', encoding='utf-8')
+        code, _, err = self.current()
+        self.assertEqual(code, 0, err)
+        self.assertNotIn('old', json.loads(path.read_text(encoding='utf-8')))
+        self.assertFalse(Path(f'{path}.sig').exists())  # it signed other bytes: the owner signs the new one
+        self.assertIn('removed the signature of the pointer it replaced', err)
+
     def test_without_a_manifest_there_is_nothing_to_put_the_reference_in(self):
         self.ctrl.mkdir()
         with self.assertRaisesRegex(init_manifest.Refused, 'manifest.json cannot be read'):

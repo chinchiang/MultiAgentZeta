@@ -100,7 +100,7 @@ toolkit/tools/run-env-tests.sh --status NAME                       # 查進度�
 ```
 
 1. 工具寫出 `manifest.json`、控制區鹽值 `secret-salt.json` 和未簽發的授權範本 `authorization.template.json`。`--sample-id` 應與建置配方的 `sample` 相符。目錄裡已有其中任何一個檔案（或已簽發的 `authorization.json`）時工具拒絕執行、不改動任何檔案：鹽值一換，先前報告的機密指紋就對不起來。
-2. **測試授權由應用負責人簽發，工具不代簽。** 負責人填好範本的簽發者、責任角色、期間、資料範圍與允許操作，存成 `authorization.json`，再以自己的 SSH 金鑰簽署（`ssh-keygen -Y sign -f 金鑰 -n MultiAgentZeta-authorization authorization.json`，產生 `authorization.json.sig`）；這把金鑰須以 PR 列入 `toolkit/trusted-signers`，對應授權紀錄的 `roles.app_owner`。接著執行下面的指令，把它的內容摘要寫進 `manifest.json`。負責人另寫一份目前版本指標 `current-versions.json`（列出目前有效的授權紀錄與確認清單摘要，效期最長 7 天），以 `-n MultiAgentZeta-current-versions` 簽署；格式見 `toolkit/tools/init_manifest.py` 的說明，過期或沒有列入這份授權紀錄時不會執行。在這之前執行掃描只會得到受阻的報告，不會啟動環境。
+2. **測試授權由應用負責人簽發，工具不代簽。** 負責人填好範本的簽發者、責任角色、期間、資料範圍與允許操作，存成 `authorization.json`，再以自己的 SSH 金鑰簽署（`ssh-keygen -Y sign -f 金鑰 -n MultiAgentZeta-authorization authorization.json`，產生 `authorization.json.sig`）；這把金鑰須以 PR 列入 `toolkit/trusted-signers`，對應授權紀錄的 `roles.app_owner`。接著執行下面的指令，把它的內容摘要寫進 `manifest.json`。確認清單也寫回摘要後，以 `init_manifest.py --current-versions --control-dir …` 依 `manifest.json` 寫出未簽的目前版本指標 `current-versions.json`（列出目前有效的授權紀錄與確認清單摘要，效期 7 天；已有的指標會被取代，舊簽章一併移除），負責人核對後以 `-n MultiAgentZeta-current-versions` 簽署。指標過期或沒有列入這份授權紀錄時不會執行，所以每 7 天要重發、重簽一次。在這之前執行掃描只會得到受阻的報告，不會啟動環境。
 
    ```sh
    .venv/bin/python -I toolkit/tools/init_manifest.py --reference-authorization --control-dir scratch/control-example
