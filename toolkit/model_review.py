@@ -503,7 +503,14 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
     pre_block_detail = None
     reg_check = None
     route_dec = None
-    if entry is None:
+    if entry is not None:
+        try:  # TK-MOD-001: an endpoint the operator gives (env:NAME) is compared as the URL it names
+            entry = model_registry.with_endpoint(entry)
+        except ValueError as e:
+            pre_block_detail = f'model capability check failed: {e}'
+    if pre_block_detail:
+        pass  # the operator gave no endpoint for this entry: nothing is checked or sent
+    elif entry is None:
         pre_block_detail = 'model capability check failed: no readable registry entry for this adapter'
     elif (entry.get('adapter_version') != adapter.adapter_id
           or getattr(adapter, 'model_id', entry.get('model_id')) != entry.get('model_id')

@@ -371,6 +371,10 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
                 raise _Refused(f'model {args.model!r} is not in toolkit/model-registry.json (TK-MOD-010)')
             if model_registry.entry_problems(entry):
                 raise _Refused('invalid model registry entry')
+            try:
+                entry = model_registry.with_endpoint(entry)  # env:NAME: the operator's intranet URL
+            except ValueError as exc:
+                raise _Refused(str(exc)) from exc
             adapter_class = adapters.PROVIDERS.get(entry.get('provider'))
             if adapter_class is not None:
                 model_adapter = adapter_class(model_id=entry['model_id'], endpoint=entry['endpoint'])

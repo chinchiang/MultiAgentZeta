@@ -42,6 +42,36 @@ class ModelRegistryTests(unittest.TestCase):
         self.assertFalse(ok2)
 
 
+class AnEndpointTheOperatorGives(unittest.TestCase):
+    """TK-MOD-001: an intranet endpoint is the operator's to give, not the public registry's: an entry names the
+    environment variable that holds it (env:NAME), and the URL is read when the entry is used."""
+
+    def test_an_env_endpoint_is_read_from_the_environment_when_the_entry_is_used(self):
+        from unittest import mock
+        entry = {'id': 'x', 'endpoint': 'env:MAZ_TEST_ENDPOINT'}
+        with mock.patch.dict('os.environ', {'MAZ_TEST_ENDPOINT': 'https://llm.example.internal/v1/chat/completions'}):
+            self.assertEqual(model_registry.with_endpoint(entry)['endpoint'],
+                             'https://llm.example.internal/v1/chat/completions')
+        self.assertEqual(entry['endpoint'], 'env:MAZ_TEST_ENDPOINT')  # the registry entry is left as it is
+
+    def test_an_env_endpoint_whose_variable_is_unset_is_refused(self):
+        from unittest import mock
+        with mock.patch.dict('os.environ', {}, clear=True), self.assertRaisesRegex(ValueError, 'MAZ_TEST_ENDPOINT is not set'):
+            model_registry.with_endpoint({'id': 'x', 'endpoint': 'env:MAZ_TEST_ENDPOINT'})
+
+    def test_a_url_endpoint_is_used_as_it_is(self):
+        entry = model_registry.find_model(model_registry.load_registry(), 'gemini-3.8-flash')
+        self.assertEqual(model_registry.with_endpoint(entry), entry)
+
+    def test_the_intranet_glm_entry_names_its_endpoint_by_variable_and_its_adapter(self):
+        entry = model_registry.find_model(model_registry.load_registry(), 'intranet-glm')
+        self.assertEqual(model_registry.entry_problems(entry), [])
+        self.assertTrue(entry['endpoint'].startswith('env:'))  # no intranet host in this public file
+        self.assertIs(adapters.PROVIDERS[entry['provider']], adapters.OpenAICompatAdapter)
+        self.assertEqual(model_registry.entry_problems(
+            model_registry.find_model(model_registry.load_registry(), 'gemini-3.8-flash')), [])
+
+
 class CapabilityCheckTests(unittest.TestCase):
     """TK-MOD-011: expired verification triggers minimal non-sensitive probe with budget reservation."""
 

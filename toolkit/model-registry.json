@@ -210,6 +210,97 @@
       "provider_origin": "local-self-hosted",
       "supports_per_call_cap": true,
       "capability_verified_at": null
+    },
+    {
+      "id": "gemini-3.8-flash",
+      "provider": "google-gemini",
+      "model_id": "gemini-3.8-flash",
+      "endpoint": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
+      "allowed_data_classes": [
+        "public_approved_sample",
+        "internal_allow_external"
+      ],
+      "processing_region": "us-central1",
+      "retention_policy": "abuse_monitoring_limited",
+      "context_limit": 1048576,
+      "max_output_tokens": 65536,
+      "pricing": {
+        "input_per_1m_usd": 1.5,
+        "cached_input_per_1m_usd": 0.15,
+        "output_per_1m_usd": 7.5,
+        "source": "https://aistudio.google.com/docs/pricing",
+        "effective_date": "2027-01-01",
+        "note": "paid tier, standard; the rates from 2027-01-01 (through 2026-12-31 they are half), so a budget reserved now is not short after the change"
+      },
+      "structured_output": {
+        "supported": true,
+        "method": "response_json_schema"
+      },
+      "tool_calling": {
+        "supported": true,
+        "forced_tool_choice_supported": true
+      },
+      "prompt_cache": {
+        "enabled_by_default": true,
+        "can_disable": false,
+        "retention_policy": "provider_managed_implicit_cache",
+        "disclosed": true
+      },
+      "adapter_version": "gemini-rest-v1",
+      "status": "active",
+      "deprecation": {
+        "announced": false,
+        "sunset_date": null,
+        "note": "Gemini API (not Vertex AI); limits from https://aistudio.google.com/docs/models/gemini-3.8-flash"
+      },
+      "provider_origin": "us-google",
+      "supports_per_call_cap": true,
+      "capability_verified_at": null
+    },
+    {
+      "id": "intranet-glm",
+      "provider": "openai-compat",
+      "model_id": "glm",
+      "endpoint": "env:OPENAI_COMPAT_BASE_URL",
+      "allowed_data_classes": [
+        "public_approved_sample",
+        "internal_allow_external",
+        "restricted"
+      ],
+      "processing_region": "intranet",
+      "retention_policy": "operator_managed",
+      "context_limit": 32768,
+      "max_output_tokens": 8192,
+      "pricing": {
+        "input_per_1m_usd": 0.0,
+        "output_per_1m_usd": 0.0,
+        "effective_date": "2026-12-26",
+        "note": "an intranet service the operator runs: not billed per token"
+      },
+      "structured_output": {
+        "supported": true,
+        "method": "json_schema"
+      },
+      "tool_calling": {
+        "supported": false,
+        "forced_tool_choice_supported": false
+      },
+      "prompt_cache": {
+        "enabled_by_default": false,
+        "can_disable": true,
+        "retention_policy": "local_memory_only",
+        "disclosed": true
+      },
+      "adapter_version": "openai-compat-v1",
+      "status": "active",
+      "deprecation": {
+        "announced": false,
+        "sunset_date": null,
+        "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit and max_output_tokens are conservative values, not published by the service"
+      },
+      "provider_origin": "intranet-self-hosted",
+      "supports_per_call_cap": true,
+      "capability_verified_at": null
     }
   ]
 }

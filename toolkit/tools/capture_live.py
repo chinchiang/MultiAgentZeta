@@ -2,7 +2,7 @@
 
     python3 -I toolkit/tools/capture_live.py MODEL FIXTURE_DIR RAW_DIR [--date YYYYMMDD]
 
-MODEL is a model registry entry (gemini-flash, openai-sol, anthropic-sonnet); its provider's adapter is used with
+MODEL is a model registry entry (gemini-flash, gemini-3.8-flash, openai-sol, anthropic-sonnet, intranet-glm); its provider's adapter is used with
 the credential its KEY_ENV names. The review is the one the live smoke tests run: the probe, then one task.
 This sends real requests and costs money.
 
@@ -72,6 +72,10 @@ def _refusals(args):
         raise Refused(f'{args.model}: provider {entry["provider"]!r} has no adapter')
     if not os.environ.get(adapter_class.KEY_ENV):
         raise Refused(f'{adapter_class.KEY_ENV} is not set')
+    try:
+        entry = model_registry.with_endpoint(entry)  # env:NAME: the operator's intranet URL
+    except ValueError as e:
+        raise Refused(str(e)) from e
     if args.raw_dir.resolve().is_relative_to(args.fixture_dir.resolve()):
         raise Refused(f'{args.raw_dir} is inside the fixture directory {args.fixture_dir}')
     if _kept_by_git(args.raw_dir):

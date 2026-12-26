@@ -686,4 +686,4 @@ class OpenAICompatAdapter(_RestAdapter):
 #     (TK-MOD-009);
 #   - its first live run: toolkit/tools/capture_live.py keeps the responses as fixtures (CODING_STANDARDS.md rule 22).
 PROVIDERS = {'google-gemini': GeminiAdapter, 'openai': OpenAIAdapter, 'anthropic': ClaudeAdapter,
-             'local-vllm': OpenAICompatAdapter}
+             'local-vllm': OpenAICompatAdapter, 'openai-compat': OpenAICompatAdapter}  # an intranet LiteLLM, say

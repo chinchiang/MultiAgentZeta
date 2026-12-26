@@ -99,6 +99,32 @@ class OpenAICompatAdapterTests(unittest.TestCase):
                                            'prompt_tokens_details': {'cached_tokens': 20}}}))
         self.assertIsNone(usage({}))
 
+    def test_an_endpoint_the_operator_gives_is_the_one_the_capability_check_compares(self):
+        # TK-MOD-011 with TK-MOD-001: intranet-glm names its URL by variable (env:OPENAI_COMPAT_BASE_URL); the check
+        # compares the adapter with the entry as resolved, so the review reaches the endpoint the operator gave
+        from unittest import mock
+        url = 'https://llm.example.internal/v1/chat/completions'
+        inv = sample_inventory()
+        inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']
+        for env, said in (({'OPENAI_COMPAT_BASE_URL': url}, None), ({}, 'OPENAI_COMPAT_BASE_URL is not set')):
+            with self.subTest(env=env), mock.patch.dict('os.environ', env, clear=True):
+                sent = []
+                def opener(req, timeout):
+                    sent.append(req.full_url)
+                    return chat_reply('not json')
+                adapter = adapters.OpenAICompatAdapter(model_id='glm', endpoint=url, api_key='k', opener=opener)
+                rec = model_review.review(inv, files(), REQUIREMENTS, adapter,
+                                          scanner=secrets_scan.Scanner('live-test-salt-012345'),
+                                          data_context='public_approved_sample',
+                                          allowlist={'providers': ['openai-compat']}, ledger=budget.CostLedger(1))
+                detail = rec['tasks'][0]['detail']
+                if said:
+                    self.assertIn(said, detail)
+                    self.assertEqual(sent, [])
+                else:
+                    self.assertNotIn('differs from registry', detail or '')
+                    self.assertEqual(set(sent), {url})
+
     @unittest.skipUnless(os.environ.get('MAZ_LIVE_MODEL_TESTS') == '1'
                          and os.environ.get('OPENAI_COMPAT_API_KEY')
                          and os.environ.get('OPENAI_COMPAT_BASE_URL')
