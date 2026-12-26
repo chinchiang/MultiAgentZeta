@@ -170,9 +170,10 @@ def manifest(version):
     }
 
 
-# Unsupported scopes every run lists (TK-EVD-008): the five surfaces no v0.1 module covers (〈定義：框架模組〉) and
-# the five kinds of identity no v0.1 run has (TK-IDN-001, 測試身分). Counted here by hand.
-FIXED_GAPS = 5 + 5
+# Unsupported scopes every run lists (TK-EVD-008): the nine scopes no v0.1 module covers (〈定義：框架模組〉: the
+# module's three limits and six P0 attack surfaces, #217) and the five kinds of identity no v0.1 run has
+# (TK-IDN-001, 測試身分). Counted here by hand.
+FIXED_GAPS = 9 + 5
 
 
 def results(rep):
@@ -670,6 +671,8 @@ class UnsupportedScopes(unittest.TestCase):
     # The access paths of TK-DYN-004 that no v0.1 template covers yet.
     # (and the two Next.js surfaces no v0.1 module resolves: 〈定義：框架模組〉)
     EXPECTED_SCOPES = {'rls-functions', 'rls-views', 'rls-column-privileges', 'nextjs-routes', 'nextjs-server-actions',
+                       # the other P0 attack surfaces no v0.1 module covers (〈定義：首批技術棧 P0 攻擊面〉, #217)
+                       'nextjs-middleware-proxy', 'supabase-storage', 'supabase-edge-functions', 'webhooks-and-callbacks',
                        # TK-IDN-001: the kinds of identity no v0.1 run has, each a cell of the matrix (測試身分)
                        'identity-kind:tenant-admin', 'identity-kind:system-or-service-identity',
                        'identity-kind:disabled-account', 'identity-kind:revoked-authorization',

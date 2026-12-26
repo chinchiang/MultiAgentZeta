@@ -1,6 +1,6 @@
 # 多代理 AI 輔助程式開發測試工具包：規格
 
-> **版本**：v1.4.232（四份文件共用版本號，見第 0.4 節）\
+> **版本**：v1.4.233（四份文件共用版本號，見第 0.4 節）\
 > **修訂日期**：2026-12-26（臺灣時間）\
 > **文件狀態**：架構設計草案，非已實作或已驗證的聲明。  
 > **文件組合**：規格 [`spec.md`](spec.md)（本文件）、設計說明 [`design-notes.md`](design-notes.md)、審查處置紀錄 [`review-log.md`](review-log.md)、《v0.1 最小範圍》 [`v0.1-scope.md`](v0.1-scope.md)
@@ -40,7 +40,7 @@
 
 四份文件共用一個版本號，任何一份改動時四份一起升版；結構性變更升第二位數，一般修訂升第三位數。修訂紀錄見審查處置紀錄。
 
-本文件 v1.4.232 表示設計文件的修訂；不代表工具包軟體已達 v1.4.232。軟體版本規劃見設計說明第 5.3 節。
+本文件 v1.4.233 表示設計文件的修訂；不代表工具包軟體已達 v1.4.233。軟體版本規劃見設計說明第 5.3 節。
 
 ### 0.5 驗收與追溯
 
@@ -221,7 +221,7 @@
 | 已知限制 | 不擷取函式、檢視、欄位權限 |
 | 自我驗收樣本 | `samples/object-authz` 的六個版本 |
 
-沒有載入模組時，它負責的能力在報告列為不支援（原因 `framework module not loaded`），仍留在分母，覆蓋率不因此提高。Next.js 的路由與 Server Action 在 v0.1 沒有模組：列為不支援並標示需補充觀測（`TK-ARC-004`）。
+沒有載入模組時，它負責的能力在報告列為不支援（原因 `framework module not loaded`），仍留在分母，覆蓋率不因此提高。Next.js 的路由與 Server Action 在 v0.1 沒有模組：列為不支援並標示需補充觀測（`TK-ARC-004`）。〈定義：首批技術棧 P0 攻擊面〉的其他面向中，Next.js Middleware／Proxy、Supabase Storage、Supabase Edge Functions、Webhook 與第三方回呼在 v0.1 也沒有模組，列為不支援（`nextjs-middleware-proxy`、`supabase-storage`、`supabase-edge-functions`、`webhooks-and-callbacks`），原因同上，不標示需補充觀測；瀏覽器直連 Supabase 資料 API 由 `supabase-rls` 負責，前端建置產物與環境變數由機密掃描負責（`TK-SEC-011`）。所以報告不會因其他面向通過而顯得首批技術棧已完整涵蓋（`TK-SCP-006`）。
 
 #### TK-SCP-007 P0 攻擊面盤點
 

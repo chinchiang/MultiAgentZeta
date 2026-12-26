@@ -10,8 +10,17 @@ from toolkit import inventory
 from toolkit.tests.test_extract import M, SAMPLE_VERSIONS, facts_of, sample_files  # noqa: F401
 
 REPO = Path(__file__).resolve().parents[2]
-# What no v0.1 module can see, in the order the inventory lists it (〈定義：框架模組〉 已知限制 and the Next.js surfaces).
-ALWAYS_UNSUPPORTED = ['rls-functions', 'rls-views', 'rls-column-privileges', 'nextjs-routes', 'nextjs-server-actions']
+# The P0 attack surfaces no v0.1 module covers (〈定義：首批技術棧 P0 攻擊面〉, TK-SCP-006, #217), in the order listed.
+UNCOVERED_SURFACES = ['nextjs-routes', 'nextjs-server-actions', 'nextjs-middleware-proxy', 'supabase-storage',
+                      'supabase-edge-functions', 'webhooks-and-callbacks']
+# What no v0.1 module can see, in the order the inventory lists it (〈定義：框架模組〉 已知限制 and the surfaces above).
+ALWAYS_UNSUPPORTED = ['rls-functions', 'rls-views', 'rls-column-privileges'] + UNCOVERED_SURFACES
+# Each row of the table 〈定義：首批技術棧 P0 攻擊面〉 and what answers for it: a framework module, the secret scan of
+# TK-SEC-011, or a scope the inventory lists as unsupported. Written from the spec, not from the code.
+P0_SURFACES = {'Next.js Server Actions': 'nextjs-server-actions', 'Next.js Route Handlers': 'nextjs-routes',
+               'Next.js Middleware／Proxy': 'nextjs-middleware-proxy', '瀏覽器直連 Supabase 資料 API': 'supabase-rls',
+               'Supabase Storage': 'supabase-storage', 'Supabase Edge Functions': 'supabase-edge-functions',
+               '前端建置產物與環境變數': 'TK-SEC-011', 'Webhook 與第三方回呼': 'webhooks-and-callbacks'}
 
 
 def states(result):
@@ -27,7 +36,7 @@ class WithTheModuleLoaded(unittest.TestCase):
                 self.assertEqual(sum(i['scope'] == 'rls-table' for i in inventoried), 5)
                 self.assertEqual(sum(i['scope'] == 'rls-policy' for i in inventoried), policies)
                 self.assertEqual([i['scope'] for i in result['items'] if i['state'] == 'unsupported'], ALWAYS_UNSUPPORTED)
-                self.assertEqual(len(result['items']), 5 + policies + 5)  # the denominator the inventory gives
+                self.assertEqual(len(result['items']), 5 + policies + 9)  # the denominator the inventory gives
                 self.assertEqual(result['completeness'], 'complete')
 
     def test_the_result_says_which_modules_were_loaded(self):
@@ -76,6 +85,29 @@ class RoutesAndServerActionsNeedSupplementaryObservation(unittest.TestCase):
                 self.assertEqual([i['scope'] for i in marked], ['nextjs-routes', 'nextjs-server-actions'])
                 self.assertTrue(all('framework module not loaded' in i['reason'] for i in marked))
                 self.assertTrue(all('supplementary observation' in i['reason'] for i in marked))
+
+    def test_the_other_surfaces_no_module_covers_are_unsupported_and_not_marked(self):
+        # #217: Storage, Edge Functions, callbacks and Middleware／Proxy have no module either; supplementary
+        # observation is for what an extraction rule cannot resolve (TK-ARC-004), which none of them is said to be
+        result = inventory.inventory(sample_files('vulnerable'))
+        surfaces = {i['scope']: i for i in result['unsupported_items']}
+        for scope in UNCOVERED_SURFACES[2:]:  # past routes and Server Actions
+            with self.subTest(scope=scope):
+                self.assertEqual(surfaces[scope]['reason'], 'framework module not loaded')
+                self.assertFalse(surfaces[scope].get('needs_supplement'))
+
+    def test_every_row_of_the_p0_attack_surface_table_is_covered_or_listed_as_unsupported(self):
+        # TK-SCP-006: an attack surface whose module is not done is shown as unsupported; a row added to the table
+        # without a module or an entry in the list fails here
+        spec = (REPO / 'docs' / 'toolkit' / 'spec.md').read_text(encoding='utf-8')
+        table = spec.split('### 定義：首批技術棧 P0 攻擊面', 1)[1].split('\n\n參考資料', 1)[0]
+        rows = [line.split('|')[1].strip() for line in table.splitlines() if line.startswith('|')][2:]  # past the head
+        self.assertEqual(sorted(rows), sorted(P0_SURFACES))
+        listed = {i['scope'] for i in inventory.inventory(sample_files('vulnerable'))['unsupported_items']}
+        for row, answer in P0_SURFACES.items():
+            with self.subTest(row=row):
+                # a module answers only when the run loads it by default
+                self.assertTrue(answer in inventory.DEFAULT_MODULES or answer == 'TK-SEC-011' or answer in listed, answer)
 
     def test_the_known_limits_of_the_module_are_not_marked_for_supplementary_observation(self):
         result = inventory.inventory(sample_files('vulnerable'))
