@@ -1,5 +1,6 @@
 """Tests for toolkit/tools/capture_live.py: one live review kept as raw responses and as fixtures."""
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -150,6 +151,58 @@ class Capture(CaptureCase):
                          [('probe', 200, True, 'probe-20261220.json'), ('review', 502, False, None)])
         self.assertEqual((self.raw / 'exchange-2-review.json').read_bytes(), b'<html>502 Bad Gateway</html>')
         self.assertFalse((self.fixtures / 'review-20261220.json').exists())
+
+    def unanswered_review(self, error):
+        def exchange(req, timeout):
+            self.sent.append(json.loads(req.data))
+            self.timeouts.append(timeout)
+            if json.loads(req.data) == adapters.GeminiAdapter().probe_payload():
+                return Response(PROBE)
+            raise error
+        self.timeouts = []
+        self.exchange = exchange
+        return self.capture()
+
+    def test_a_review_that_timed_out_is_listed_with_its_error_and_the_tool_exits_1(self):
+        code, out, err = self.unanswered_review(TimeoutError('The read operation timed out'))
+        self.assertEqual((code, len(self.sent)), (1, 2), err)
+        listed = self.read('exchanges.json')
+        self.assertEqual([(x['kind'], x['status'], x['bytes'], x['fixture'], x.get('error')) for x in listed],
+                         [('probe', 200, len(json.dumps(PROBE)), 'probe-20261220.json', None),
+                          ('review', None, 0, None, 'TimeoutError')])
+        self.assertIsInstance(listed[1]['seconds'], float)
+        self.assertEqual(json.loads((self.raw / 'exchanges.json').read_text()), listed)
+        self.assertFalse((self.raw / 'exchange-2-review.json').exists())
+        self.assertFalse((self.fixtures / 'review-20261220.json').exists())
+        self.assertIn('review: no answer (TimeoutError)', out)
+        self.assertIn('| 2 | review | TimeoutError |', (self.fixtures / 'README.md').read_text(encoding='utf-8'))
+
+    def test_a_failed_connection_names_its_reason_but_not_the_message_which_can_name_the_host(self):
+        code, out, err = self.unanswered_review(urllib.error.URLError(ConnectionRefusedError('to intranet.example')))
+        self.assertEqual(code, 1, err)
+        self.assertEqual(self.read('exchanges.json')[1]['error'], 'URLError(ConnectionRefusedError)')
+        for written in (out, *(f.read_text() for f in (*self.fixtures.iterdir(), *self.raw.iterdir()))):
+            self.assertNotIn('intranet.example', written)
+
+    def test_each_request_waits_the_tools_timeout_not_the_adapters_default(self):
+        self.unanswered_review(TimeoutError())
+        self.assertEqual(self.timeouts, [capture_live.TIMEOUT, capture_live.TIMEOUT])
+        self.assertGreater(capture_live.TIMEOUT, 60.0)  # the adapters' default, which a review came close to
+
+    def test_a_review_that_ended_mid_response_is_listed_too(self):
+        code, _, err = self.unanswered_review(http.client.IncompleteRead(b'{"choices": ['))
+        self.assertEqual(code, 1, err)
+        self.assertEqual(self.read('exchanges.json')[1]['error'], 'IncompleteRead')
+
+    def test_a_probe_that_timed_out_is_listed_and_nothing_follows_it(self):
+        def exchange(req, timeout):
+            self.sent.append(json.loads(req.data))
+            raise TimeoutError()
+        self.exchange = exchange
+        code, _, err = self.capture()
+        self.assertEqual((code, len(self.sent)), (1, 1), err)
+        self.assertEqual([(x['kind'], x['status'], x['error']) for x in self.read('exchanges.json')],
+                         [('probe', None, 'TimeoutError')])
 
     def test_a_readme_beside_the_fixtures_says_what_was_kept_and_what_was_removed(self):
         _, out, _ = self.capture()
