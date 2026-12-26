@@ -7,7 +7,12 @@
 The tool never issues a test authorization (〈定義：測試授權紀錄〉, TK-ENV-002): it writes a template without an
 issuer, roles, period or operations, under another name than the record's, and a ScanManifest that references no
 authorization digest, so no run starts before the application owner has issued the record. The second form puts
-the digest of the record the owner issued into the ScanManifest. The third writes a BuildRecipe template for the
+the digest of the record the owner issued into the ScanManifest. The owner also signs the record with their SSH
+key, which toolkit/trusted-signers must list (〈定義：測試授權紀錄〉 簽章, #215):
+
+    ssh-keygen -Y sign -f OWNER_KEY -n MultiAgentZeta-authorization CONTROL_DIR/authorization.json
+
+The tool never signs. The third writes a BuildRecipe template for the
 project: what its files show is filled in, what a person must state is blank, and a run refuses it as it is.
 
 Nothing that exists is overwritten: a second salt would change the fingerprint of every secret (TK-SEC-003), and
@@ -25,7 +30,7 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from toolkit import authorization, control, e1, transport  # noqa: E402
+from toolkit import authorization, control, e1, signature, transport  # noqa: E402
 
 MANIFEST, SALT, AUTHORIZATION, TEMPLATE = 'manifest.json', 'secret-salt.json', 'authorization.json', 'authorization.template.json'
 
@@ -209,7 +214,8 @@ def main(argv=None):
         return 2
     for name, path in paths.items():
         print(f'{name}: {path}')
-    print(f'next: the application owner fills in {TEMPLATE}, saves it as {AUTHORIZATION}, and '
+    print(f'next: the application owner fills in {TEMPLATE}, saves it as {AUTHORIZATION}, signs it with '
+          f'ssh-keygen -Y sign -n {signature.AUTHORIZATION} (their key listed in toolkit/trusted-signers), and '
           f'--reference-authorization puts its digest into {MANIFEST}; no run starts before that', file=sys.stderr)
     return 0
 

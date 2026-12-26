@@ -101,10 +101,10 @@
       }
     },
     "authorization": {
-      "description": "〈定義：測試授權紀錄〉 the run was authorized by: its control-zone reference and content. The names in it are declared, not verified (identity_verified false, TK-HRV-004).",
+      "description": "〈定義：測試授權紀錄〉 the run was authorized by: its control-zone reference and content. The names in it are declared, not verified (identity_verified false, TK-HRV-004); the record is signed by the key the repository's trusted signers list for roles.app_owner (signature, #215).",
       "type": "object",
       "required": ["path", "digest", "targets", "environment", "data_scope", "valid_from", "valid_until", "operations",
-                   "roles", "issued_by", "issued_at", "extra_approvals", "identity_verified", "checked_at"],
+                   "roles", "issued_by", "issued_at", "extra_approvals", "identity_verified", "checked_at", "signature"],
       "additionalProperties": false,
       "properties": {
         "path": {"$ref": "#/$defs/text"},
@@ -128,7 +128,8 @@
                          "reason": {"$ref": "#/$defs/text"}, "valid_until": {"$ref": "#/$defs/text"}}}},
         "identity_verified": {"const": false},
         "checked_at": {"description": "When the run checked the record: its start, the time every extra approval was checked against (#114).",
-                       "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"}
+                       "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"},
+        "signature": {"$ref": "#/$defs/signature"}
       }
     },
     "candidate_declarations": {
@@ -259,7 +260,7 @@
     "confirmation_list": {
       "description": "〈定義：確認清單〉: the list this run used or handed over, in the control zone. digest is the file as it is after the run: a list the run generated or updated (updated true) needs the owner's review and a new ScanManifest reference.",
       "type": "object",
-      "required": ["path", "digest", "list_version", "updated", "s2_template", "summary", "out_of_scope", "single_approval"],
+      "required": ["path", "digest", "list_version", "updated", "s2_template", "summary", "out_of_scope", "single_approval", "signature"],
       "additionalProperties": false,
       "properties": {
         "path": {"$ref": "#/$defs/text"},
@@ -293,6 +294,12 @@
           "description": "〈定義：第二人核准〉 單人核准: the S2 items in scope whose relaxation (not applicable, or a 合法例外) no second person has approved or rejected (TK-REQ-014). validate() requires it to be the single approvals of relaxations.",
           "type": "array",
           "items": {"$ref": "#/$defs/text"}
+        },
+        "signature": {
+          "description": "〈定義：確認清單〉 簽章 (#215): the owner's key that signed the list this run read, or why it did not (no signature, another key, a list the run generated); then none of its decisions counted and every item was taken as pending. validate() refuses a decision in requirements without a signature.",
+          "oneOf": [{"$ref": "#/$defs/signature"},
+                    {"type": "object", "additionalProperties": false, "required": ["problem"],
+                     "properties": {"problem": {"$ref": "#/$defs/text"}}}]
         }
       }
     },
@@ -799,6 +806,13 @@
     "coverage": {"$ref": "#/$defs/coverage"}
   },
   "$defs": {
+    "signature": {
+      "description": "〈定義：測試授權紀錄〉 簽章 (#215): the key that signed a control-zone record, as ssh-keygen -Y verify gave it: the principal the trusted signers list it for, its SHA-256 fingerprint, and the digest of the bytes it signed (the record as the run read it; a list the run wrote anew has another digest and needs signing again).",
+      "type": "object", "additionalProperties": false, "required": ["principal", "key_fingerprint", "digest"],
+      "properties": {"principal": {"$ref": "#/$defs/text"},
+                     "key_fingerprint": {"type": "string", "pattern": "^SHA256:[A-Za-z0-9+/]{43}$"},
+                     "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}
+    },
     "candidate_source": {"type": "object", "additionalProperties": false, "required": ["group_id", "run_id", "confirmer", "decided_at", "reason"],
                         "properties": {"group_id": {"$ref": "#/$defs/text"}, "run_id": {"type": ["string", "null"]}, "confirmer": {"type": ["string", "null"]},
                                        "decided_at": {"type": ["string", "null"]}, "reason": {"type": ["string", "null"]}}},

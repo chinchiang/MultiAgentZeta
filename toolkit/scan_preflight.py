@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from toolkit import (authorization, confirmation, control, coverage, declaration_decisions, e1, environment, feedback,
-                     item_rule, policy, report, review, rust_bridge, secrets_scan)
+                     item_rule, policy, report, review, rust_bridge, secrets_scan, signature)
 from toolkit.scan_common import (
     IDENTITY_KIND_GAPS,
     _Granted,
@@ -254,17 +254,35 @@ class _PreparedList:
     write: object  # () -> (_Listed, problem)
 
 
-def _listed_from(path, digest, doc, updated):
+def _listed_from(path, digest, doc, updated, signed):
+    """The list as this run goes by it (doc) at path and digest, and the signature it was read with: the owner's
+    key, or why its decisions do not count (〈定義：確認清單〉 簽章, #215)."""
     ref = {'path': str(path), 'digest': digest, 'list_version': doc['list_version'], 'updated': updated,
-           's2_template': doc['s2_template'], **confirmation.summary(doc)}
+           's2_template': doc['s2_template'], **confirmation.summary(doc), 'signature': signed}
     return _Listed({i['item_id']: i for i in doc['items']}, ref)
 
 
-def _load_confirmation_list(manifest, now):
+def _list_signature(path, digest, owner):
+    """The owner's signature of the list at path, or {'problem'}: then none of its decisions count (〈定義：確認清單〉
+    簽章, #215)."""
+    try:
+        return signature.verify(path, digest, signature.CONFIRMATION_LIST, owner)
+    except signature.SignatureUnusable as e:
+        return {'problem': f'{e}; its decisions do not count in this run, every item is taken as pending'}
+
+
+# 〈定義：確認清單〉 簽章: a list the run generates is signed by nobody yet, and holds no decision to count
+NEW_LIST = {'problem': 'the run generated the list: nothing in it is decided yet, and the owner signs it once '
+                       'they have reviewed it'}
+
+
+def _load_confirmation_list(manifest, now, owner):
     """Read the referenced list, or prepare a new one when there is none yet (no digest and no
     file; a list referenced with its digest is read even when its file is gone, TK-REQ-004);
     bring it up to date in memory with the S2 template, the scope and `now` (〈定義：確認清單〉 到期).
-    Returns (_PreparedList, None), or (None, problem): writing happens only once preflight passes
+    Its decisions count only when owner, roles.app_owner of the authorization, signed it (〈定義：確認清單〉 簽章,
+    #215); otherwise the run goes by it with every item pending, and the file, when written, keeps what the
+    owner wrote. Returns (_PreparedList, None), or (None, problem): writing happens only once preflight passes
     or a test is blocked by an added or changed item of the confirmation list."""
     ref = manifest.get('confirmation_list')
     path = ref.get('path') if isinstance(ref, dict) else None
@@ -280,16 +298,19 @@ def _load_confirmation_list(manifest, now):
         control.outside_source(path, source, 'confirmation list')
         if ref.get('digest'):  # the list existed: read it, even when its file is gone (TK-REQ-004)
             existing = confirmation.read(path, ref['digest'], source)
+            signed = _list_signature(path, ref['digest'], owner)
             doc = confirmation.update(existing, template, resources, s1, now=now)
             updated = doc != existing
-            on_disk = _listed_from(path, ref['digest'], existing, False)
+            counted = (lambda d: d) if 'key_fingerprint' in signed else confirmation.without_decisions
+            on_disk = _listed_from(path, ref['digest'], counted(existing), False, signed)
         elif control.present(path):  # RecordUnusable when it may be there but cannot be reached
             return None, f'confirmation_list.digest is missing: the list at {path} is read only with its digest'
         else:
             doc, updated, on_disk = confirmation.generate(template, resources, s1), True, _Listed()
+            signed, counted = NEW_LIST, (lambda d: d)
     except (confirmation.ConfirmationListUnusable, OSError) as e:
         return None, f'confirmation list unusable: {e}'
-    items = {i['item_id']: i for i in doc['items']}
+    items = {i['item_id']: i for i in counted(doc)['items']}
 
     def write():
         if not updated:
@@ -298,7 +319,7 @@ def _load_confirmation_list(manifest, now):
             digest = confirmation.write(path, doc, source)
         except (confirmation.ConfirmationListUnusable, OSError) as e:
             return None, f'confirmation list unusable: {e}'
-        return _listed_from(path, digest, doc, True), None
+        return _listed_from(path, digest, counted(doc), True, signed), None
 
     return _PreparedList(on_disk=on_disk, items=items, updated=updated, write=write), None
 
@@ -562,7 +583,11 @@ def _load_authorization(manifest, now):
     problem = authorization.period_problem(doc, now)
     if problem:
         return None, f'test authorization does not cover this run: {problem}'
-    return _Granted(doc, dict(ref)), None
+    try:  # 〈定義：測試授權紀錄〉 簽章 (#215): the application owner's key, from the repository's trusted signers
+        signed = signature.verify(ref['path'], ref['digest'], signature.AUTHORIZATION, doc['roles']['app_owner'])
+    except signature.SignatureUnusable as e:
+        return None, f'test authorization unusable: {e}'
+    return _Granted(doc, dict(ref), signature=signed), None
 
 
 def _resource_problems(resources):
@@ -651,8 +676,8 @@ def _preflight(state, now):
     if problem:
         return f'nothing was started: {problem}'
     # A record is stored only once it is read: one that could not be read stays empty in the blocked report.
-    state.granted = _Granted(granted.doc, granted.ref, control.utc_text(now))
-    prepared_list, problem = _load_confirmation_list(manifest, now)
+    state.granted = _Granted(granted.doc, granted.ref, control.utc_text(now), granted.signature)
+    prepared_list, problem = _load_confirmation_list(manifest, now, granted.doc['roles']['app_owner'])
     if problem:
         return f'nothing was started: {problem}'
     state.listed = prepared_list.on_disk

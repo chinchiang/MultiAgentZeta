@@ -1,0 +1,5 @@
+# The keys trusted to sign control-zone records (#215, 〈定義：測試授權紀錄〉 簽章, 〈定義：確認清單〉 簽章).
+# ssh-keygen allowed_signers format, one line per key:
+#   <application owner, as roles.app_owner names them> namespaces="MultiAgentZeta-authorization,MultiAgentZeta-confirmation-list" ssh-ed25519 AAAA...
+# A line is added or removed only through a reviewed pull request: a run reads this file and no other.
+# Empty: no record is trusted yet, so no run starts until the owner's key is listed here.

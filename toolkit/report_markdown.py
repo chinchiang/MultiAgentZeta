@@ -134,7 +134,8 @@ def _confirmation_summary(listed):
              f'- **確認清單**：{_code(listed["path"])} v{_inline(listed["list_version"])}（{_code(listed["digest"])}）'
              + ('；本次產生或更新，待負責人處理：處理其中待確認的項目，再以此路徑與摘要更新 ScanManifest 的引用'
                 if listed['updated'] else ''),
-             f'- **S2 範本**：{_code(t["policy_template_id"])} v{_inline(t["version"])}（{_code(t["digest"])}）', '',
+             f'- **S2 範本**：{_code(t["policy_template_id"])} v{_inline(t["version"])}（{_code(t["digest"])}）',
+             *_list_signature_lines(listed), '',
              '| 來源 | ' + ' | '.join(REVIEW_LABELS.values()) + ' |',
              '| :--- |' + ' ---: |' * len(REVIEW_LABELS)]
     for source, counts in listed['summary'].items():
@@ -143,6 +144,19 @@ def _confirmation_summary(listed):
     if listed['single_approval']:
         lines.append('- 單人核准（放寬預設的不適用與合法例外，尚無第二人核准，TK-REQ-014）：'
                      + _codes(listed['single_approval']))
+    return lines
+
+
+def _list_signature_lines(listed):
+    """The lines on the owner's signature of the list the run read (〈定義：確認清單〉 簽章, #215), and that a list
+    the run wrote anew needs signing again."""
+    signed = listed['signature']
+    if 'key_fingerprint' not in signed:
+        return [f'- **簽章**：不成立（{_inline(signed["problem"])}），本次所有處理都當待確認']
+    lines = [f'- **簽章**：應用負責人 {_inline(signed["principal"])} 的金鑰 {_code(signed["key_fingerprint"])}']
+    if signed['digest'] != listed['digest']:
+        lines.append(f'- 簽章涵蓋的是本次讀取的版本（{_code(signed["digest"])}）；本次寫回的版本須由負責人審閱後重新簽署，'
+                     '否則下一次執行不採用其中的處理')
     return lines
 
 
@@ -163,7 +177,9 @@ def _authorization_section(doc):
              '- **允許操作**：' + _operations(a['operations']),
              f'- **簽發**：{_inline(a["issued_by"])} {_inline(a["issued_at"])}；應用負責人 {_inline(a["roles"]["app_owner"])}，'
              f'執行者 {_inline(a["roles"]["operator"])}'
-             '（身分未經驗證：是宣告的名稱，TK-HRV-004 的經驗證身分目前只用於覆核紀錄）']
+             '（身分未經驗證：是宣告的名稱，TK-HRV-004 的經驗證身分目前只用於覆核紀錄）',
+             f'- **簽章**：應用負責人 {_inline(a["signature"]["principal"])} 的金鑰 {_code(a["signature"]["key_fingerprint"])}'
+             '（repo 的 trusted-signers 所列；驗證的是紀錄由這把金鑰簽署，紀錄中的名稱仍是宣告的）']
     used = {}
     for e in doc['execution_records']:
         if e.get('approval_id'):

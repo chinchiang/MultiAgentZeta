@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 
 from toolkit import e1, environment, report, scan
+from toolkit.tests import signing  # trusts the test owner's key in this process (#215)
 from toolkit.tests.verdicts import why_not_judged
 from toolkit.tests.test_e1 import SAMPLES, needs_env
 
@@ -101,10 +102,11 @@ CONTROL = Path(tempfile.mkdtemp(prefix='maz-control-'))  # the control zone of t
 atexit.register(shutil.rmtree, CONTROL, ignore_errors=True)
 
 
-def reviewed_list(source, accepted=ACCEPTED, s1=(S1_PUBLIC,), resources=None, exceptions=EXCEPTIONS):
+def reviewed_list(source, accepted=ACCEPTED, s1=(S1_PUBLIC,), resources=None, exceptions=EXCEPTIONS, signed=True):
     """A confirmation list in the control zone where the owner accepted the given items and made the
     exceptions 合法例外, each allowing its tests until EXPIRY (test only: in a real run a person edits the
-    list). An item in both is a 合法例外. Returns the ScanManifest reference {path, digest}."""
+    list), signed by the owner unless signed is False (#215). An item in both is a 合法例外. Returns the
+    ScanManifest reference {path, digest}."""
     from toolkit import confirmation, policy
     doc = confirmation.generate(policy.load_template(), resources or SCOPE['resources'], list(s1))
     for item in doc['items']:
@@ -117,7 +119,10 @@ def reviewed_list(source, accepted=ACCEPTED, s1=(S1_PUBLIC,), resources=None, ex
             item['status'] = 'accepted'
             item['review'].update(by='app-owner', at='2026-11-02T09:00:00Z')
     path = Path(tempfile.mkdtemp(dir=CONTROL)) / 'confirmation-list.json'
-    return {'path': str(path), 'digest': confirmation.write(path, doc, source)}
+    digest = confirmation.write(path, doc, source)
+    if signed:
+        signing.sign(path, signing.signature.CONFIRMATION_LIST)
+    return {'path': str(path), 'digest': digest}
 
 
 SAMPLE_IDS = [f'object-authz/{v}' for v in ('vulnerable', 'patched', 'legit', 'lax-update-policy', 'leaky-denial',
@@ -136,12 +141,24 @@ AUTHORIZATION = {'schema_version': '1', 'targets': SAMPLE_IDS, 'environment': 'E
                  'issued_by': 'app-owner', 'issued_at': '2026-01-01T00:00:00Z', 'extra_approvals': [DELETE_APPROVAL]}
 
 
-def authorized(source, doc=AUTHORIZATION):
-    """doc written to the control zone (test only: in a real run the app owner issues it). Returns the
-    ScanManifest reference {path, digest}."""
+def owner_wrote(path, doc, source):
+    """doc written to the confirmation list at path and signed, as the owner who edited it does (test only, #215).
+    Returns its digest."""
+    from toolkit import confirmation
+    digest = confirmation.write(path, doc, source)
+    signing.sign(path, signing.signature.CONFIRMATION_LIST)
+    return digest
+
+
+def authorized(source, doc=AUTHORIZATION, key=None, signed=True):
+    """doc written to the control zone and signed by the owner, or by key, unless signed is False (test only: in a
+    real run the app owner issues and signs it, #215). Returns the ScanManifest reference {path, digest}."""
     from toolkit import control
     path = Path(tempfile.mkdtemp(dir=CONTROL)) / 'authorization.json'
-    return {'path': str(path), 'digest': control.write(path, doc, source)}
+    digest = control.write(path, doc, source)
+    if signed:
+        signing.sign(path, signing.signature.AUTHORIZATION, key=key)
+    return {'path': str(path), 'digest': digest}
 
 
 def project_salt(source, value='test-project-secret-salt-0123456789abcdef'):
@@ -1186,6 +1203,52 @@ class ConfirmationListInScan(unittest.TestCase):
         self.assertNotIn('environment', rep)
         return rep
 
+    def test_a_list_the_owner_signed_counts_and_the_report_names_the_key(self):
+        rep = self.blocked(self.m)
+        self.assertEqual(rep['confirmation_list']['signature']['principal'], 'app-owner')
+        self.assertIn('accepted', {r['status'] for r in rep['requirements']})
+
+    def test_the_decisions_of_a_list_without_the_owners_signature_do_not_count(self):
+        # #215: unsigned, the accepted, modified and not-applicable items are all taken as pending in this run;
+        # the file keeps what the owner wrote, for them to sign once they have looked at it again
+        other, _ = signing.new_key('not-the-owner')
+        unsigned = reviewed_list(self.tmp.name, signed=False)
+        badly = reviewed_list(self.tmp.name)
+        signing.sign(badly['path'], signing.signature.CONFIRMATION_LIST, key=other)
+        for reason, ref in (('has no signature', unsigned), ('is not a signature of app-owner', badly)):
+            with self.subTest(reason):
+                before = Path(ref['path']).read_bytes()
+                self.m['confirmation_list'] = ref
+                rep = self.blocked(self.m)
+                self.assertIn(reason, rep['confirmation_list']['signature']['problem'])
+                self.assertEqual({r['status'] for r in rep['requirements']}, {'pending'})
+                self.assertEqual(rep['relaxations'], [])
+                self.assertEqual(Path(ref['path']).read_bytes(), before)
+                self.assertIn(f'- **簽章**：不成立（{rep["confirmation_list"]["signature"]["problem"]}），本次所有處理都當待確認',
+                              report.render_markdown(rep))
+
+    def test_a_list_the_run_writes_anew_keeps_what_the_owner_wrote_and_needs_signing_again(self):
+        # #215: the file written back is the list brought up to date, with the owner's decisions as they wrote
+        # them, never the version this run took as pending; the report says the signature covers the version read
+        from toolkit import confirmation
+        for signed in (True, False):
+            with self.subTest(signed=signed):
+                m = copy.deepcopy(self.m)
+                m['confirmation_list'] = reviewed_list(self.tmp.name, signed=signed)
+                m['requirements'][0]['statement'] = 'Updated announcement spec needing owner confirmation.'
+                m['tests'] = [dict(S1_READ)]
+                rep = self.blocked(m)
+                self.assertTrue(rep['confirmation_list']['updated'])
+                written = json.loads(Path(m['confirmation_list']['path']).read_text(encoding='utf-8'))
+                self.assertEqual(confirmation.validate(written), [])
+                self.assertIn('accepted', {i['status'] for i in written['items']})  # as the owner wrote it
+                said = rep['confirmation_list']['signature']
+                self.assertEqual('key_fingerprint' in said, signed)
+                if signed:
+                    self.assertEqual(said['digest'], m['confirmation_list']['digest'])
+                    self.assertNotEqual(rep['confirmation_list']['digest'], said['digest'])
+                    self.assertIn('本次寫回的版本須由負責人審閱後重新簽署', report.render_markdown(rep))
+
     def test_without_a_list_one_is_generated_all_pending_and_handed_over(self):
         from toolkit import confirmation
         path = Path(tempfile.mkdtemp(dir=CONTROL)) / 'new-list.json'
@@ -1272,7 +1335,7 @@ class ConfirmationListInScan(unittest.TestCase):
         public = next(i for i in doc['items'] if i['item_id'] == PUBLIC_ITEM)
         public['status'] = 'modified'
         public['review'].update(reason='owner restricts reads', basis='spec §2', modified_rule='deny')
-        self.m['confirmation_list'] = {'path': ref['path'], 'digest': confirmation.write(ref['path'], doc, self.tmp.name)}
+        self.m['confirmation_list'] = {'path': ref['path'], 'digest': owner_wrote(ref['path'], doc, self.tmp.name)}
         self.m['tests'].append(S1_READ)
         reported = {r['id']: r for r in scan.run(self.m).report['requirements']}
         self.assertEqual((reported[PUBLIC_ITEM]['status'], reported[PUBLIC_ITEM]['rule']), ('modified', 'deny'))
@@ -1293,7 +1356,7 @@ class ConfirmationListInScan(unittest.TestCase):
         items[TENANT_ITEM]['review'].update(reason='single tenant', basis='S1-X')
         items[ANON_ITEM].update(status='modified')
         items[ANON_ITEM]['review'].update(reason='owner wording', basis='spec §3', modified_rule='deny')
-        self.m['confirmation_list'] = {'path': ref['path'], 'digest': confirmation.write(ref['path'], doc, self.tmp.name)}
+        self.m['confirmation_list'] = {'path': ref['path'], 'digest': owner_wrote(ref['path'], doc, self.tmp.name)}
         listed = scan.run(self.m).report['confirmation_list']
         # Six S2 items (three clauses × documents, announcements) and one S1 entry, none out of scope; the
         # three on announcements are 合法例外 (EXCEPTIONS).
@@ -1314,7 +1377,7 @@ class ConfirmationListInScan(unittest.TestCase):
         ref = self.m['confirmation_list']
         doc = json.loads(Path(ref['path']).read_text(encoding='utf-8'))
         change({i['item_id']: i for i in doc['items']})
-        self.m['confirmation_list'] = {'path': ref['path'], 'digest': confirmation.write(ref['path'], doc, self.tmp.name)}
+        self.m['confirmation_list'] = {'path': ref['path'], 'digest': owner_wrote(ref['path'], doc, self.tmp.name)}
 
     def errors(self):
         return {e['test_id']: e['error'] for e in self.blocked(self.m)['execution_records']}
@@ -1487,7 +1550,7 @@ class ConfirmationListInScan(unittest.TestCase):
         items[TENANT_ITEM]['review'].update(reason='single tenant', basis='S1-X')
         items[ANON_ITEM]['review']['by'] = None
         items[ANNOUNCEMENT_ITEM['other_tenant_user']]['review']['by'] = None
-        self.m['confirmation_list'] = {'path': ref['path'], 'digest': confirmation.write(ref['path'], doc, self.tmp.name)}
+        self.m['confirmation_list'] = {'path': ref['path'], 'digest': owner_wrote(ref['path'], doc, self.tmp.name)}
         errors = {e['test_id']: e['error'] for e in self.blocked(self.m)['execution_records']}
         self.assertIn('lacks at', errors['READ-same-tenant'])
         self.assertIn('not_applicable', errors['READ-other-tenant'])
@@ -1589,6 +1652,7 @@ class ConfirmationListInScan(unittest.TestCase):
             full = Path(self.m['confirmation_list']['path']).read_bytes()
             copy_path = Path(tempfile.mkdtemp(dir=CONTROL)) / 'basis-handover-list.json'
             copy_path.write_bytes(full)
+            Path(f'{copy_path}.sig').write_bytes(Path(self.m['confirmation_list']['path'] + '.sig').read_bytes())  # #215
             m = copy.deepcopy(self.m)
             m['confirmation_list'] = {'path': str(copy_path), 'digest': self.m['confirmation_list']['digest']}
             m['requirements'][0]['statement'] = 'Updated S1 basis statement.'
@@ -1614,7 +1678,7 @@ class ConfirmationListInScan(unittest.TestCase):
                                           confirmation.policy.load_template(),
                                           [{'name': 'announcements', 'impact': []}], [S1_PUBLIC],
                                           now=confirmation.control.utc_time('2026-06-01T00:00:00Z'))
-            out_digest = confirmation.write(out_path, out_doc, SAMPLES / 'vulnerable')
+            out_digest = owner_wrote(out_path, out_doc, SAMPLES / 'vulnerable')
             out_bytes = out_path.read_bytes()
             m = manifest('vulnerable')
             m['confirmation_list'] = {'path': str(out_path), 'digest': out_digest}
@@ -1688,6 +1752,22 @@ class AuthorizationInScan(unittest.TestCase):
             with self.subTest(reason):
                 self.m['authorization'] = ref
                 self.preflight_blocked(reason)
+
+    def test_a_record_without_the_owners_signature_is_not_started(self):
+        # #215: a digest says the bytes did not change, not who issued them
+        other, _ = signing.new_key('not-trusted')
+        for reason, ref in (('has no signature', authorized(self.tmp.name, signed=False)),
+                            ('is not a signature of app-owner', authorized(self.tmp.name, key=other))):
+            with self.subTest(reason):
+                self.m['authorization'] = ref
+                self.preflight_blocked(f'test authorization unusable: {Path(ref["path"])}')
+                self.preflight_blocked(reason)
+
+    def test_the_report_names_the_key_that_signed_the_authorization(self):
+        rep = self.run_scan()
+        said = rep['authorization']['signature']
+        self.assertEqual(said['principal'], 'app-owner')
+        self.assertRegex(said['key_fingerprint'], r'^SHA256:')
 
     def test_a_run_outside_the_authorized_period_is_not_started(self):
         self.authorize(valid_from='2026-01-01T00:00:00Z', valid_until='2026-02-01T00:00:00Z', extra_approvals=[])

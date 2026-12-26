@@ -40,6 +40,7 @@ exclude = ["toolkit.tests*"]
 toolkit = [
     "*.json",
     "requirements.lock",
+    "trusted-signers",
     "bedrock.lock",
     "schemas/*.json",
     "policy-templates/*.json",

@@ -1065,6 +1065,13 @@ def _approval_problems(doc):
     checked = control.utc_time(granted.get('checked_at'))
     start, end = control.utc_time(granted.get('valid_from')), control.utc_time(granted.get('valid_until'))
     operator = (granted.get('roles') or {}).get('operator')
+    signed = granted.get('signature') if isinstance(granted.get('signature'), dict) else {}
+    owner = (granted.get('roles') or {}).get('app_owner')
+    if signed.get('principal') != owner:  # 〈定義：測試授權紀錄〉 簽章 (#215): the owner's key, not anyone's
+        problems.append(f'authorization: signed by {signed.get("principal")}, not by the application owner {owner!r} '
+                        f'(TK-ENV-002, #215)')
+    if signed.get('digest') != granted.get('digest'):
+        problems.append('authorization: its signature covers other bytes than the record it references (#215)')
     if checked and start and end and not start <= checked < end and any(e.get('result') in RAN for _, e in records):
         problems.append(f'authorization: checked at {granted["checked_at"]}, outside its period (TK-ENV-001)')
     for i, e in records:
@@ -1125,6 +1132,15 @@ def _requirement_problems(doc):
     items = {r.get('id'): r for r in _list(doc, 'requirements') if isinstance(r, dict) and isinstance(r.get('id'), str)}
     problems = []
     records = {e.get('id'): e for e in _list(doc, 'execution_records') if isinstance(e, dict)}
+    listed = doc.get('confirmation_list') if isinstance(doc.get('confirmation_list'), dict) else {}
+    signed = listed.get('signature') if isinstance(listed.get('signature'), dict) else {}
+    if 'key_fingerprint' in signed and signed.get('digest') != listed.get('digest') and listed.get('updated') is not True:
+        problems.append('confirmation_list: its signature covers other bytes than the list, which the run did not '
+                        'write anew (〈定義：確認清單〉 簽章, #215)')
+    if listed and 'key_fingerprint' not in signed:  # 〈定義：確認清單〉 簽章 (#215): no decision of the owner counts
+        problems += [f'requirements: {r["id"]!r} is {r.get("status")!r}, but the confirmation list was not signed by '
+                     f'the owner, so every item is pending (#215)'
+                     for r in items.values() if r.get('status') != item_rule.PENDING]
     for i, e in enumerate(_list(doc, 'execution_records')):
         item = listed_item(items, e)
         if item is None:

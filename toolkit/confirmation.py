@@ -182,6 +182,13 @@ def relaxes(item):
     return item['source'] == 'S2' and (item['status'] == item_rule.NOT_APPLICABLE or item_rule.is_exception(item))
 
 
+def without_decisions(doc):
+    """doc with every decision of the owner taken back: each item pending with an empty review, its version and
+    history kept (〈定義：確認清單〉 簽章, #215). What a run goes by when the list does not carry the owner's
+    signature: nothing in it relaxes the S2 template, and the findings it gives are at most 證據待補."""
+    return {**doc, 'items': [{**i, 'status': PENDING, 'review': _empty_review()} for i in doc['items']]}
+
+
 def summary(doc):
     """What the report says about the list (TK-REQ-003 各類待確認數量, 〈定義：確認清單〉 單人核准).
 

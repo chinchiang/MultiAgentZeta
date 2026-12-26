@@ -152,7 +152,7 @@
                                          "by": "security-lead", "at": "2026-11-01T08:00:00Z",
                                          "reason": "delete cases on E1", "valid_until": "2026-11-30T00:00:00Z"}],
                     "identity_verified": false,
-    "checked_at": "2026-11-01T09:59:58Z"},
+    "checked_at": "2026-11-01T09:59:58Z", "signature": {"principal": "app-owner", "key_fingerprint": "SHA256:exampleKeyFingerprintOfTheAppOwnerForTests0", "digest": "sha256:6666666666666666666666666666666666666666666666666666666666666666"}},
   "authorization_matrix": [
     {
       "identity": "anonymous",

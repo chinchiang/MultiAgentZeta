@@ -100,7 +100,7 @@ toolkit/tools/run-env-tests.sh --status NAME                       # 查進度�
 ```
 
 1. 工具寫出 `manifest.json`、控制區鹽值 `secret-salt.json` 和未簽發的授權範本 `authorization.template.json`。`--sample-id` 應與建置配方的 `sample` 相符。目錄裡已有其中任何一個檔案（或已簽發的 `authorization.json`）時工具拒絕執行、不改動任何檔案：鹽值一換，先前報告的機密指紋就對不起來。
-2. **測試授權由應用負責人簽發，工具不代簽。** 負責人填好範本的簽發者、責任角色、期間、資料範圍與允許操作，存成 `authorization.json`；接著執行下面的指令，把它的內容摘要寫進 `manifest.json`。在這之前執行掃描只會得到受阻的報告，不會啟動環境。
+2. **測試授權由應用負責人簽發，工具不代簽。** 負責人填好範本的簽發者、責任角色、期間、資料範圍與允許操作，存成 `authorization.json`，再以自己的 SSH 金鑰簽署（`ssh-keygen -Y sign -f 金鑰 -n MultiAgentZeta-authorization authorization.json`，產生 `authorization.json.sig`）；這把金鑰須以 PR 列入 `toolkit/trusted-signers`，對應授權紀錄的 `roles.app_owner`。接著執行下面的指令，把它的內容摘要寫進 `manifest.json`。在這之前執行掃描只會得到受阻的報告，不會啟動環境。
 
    ```sh
    .venv/bin/python -I toolkit/tools/init_manifest.py --reference-authorization --control-dir scratch/control-example
@@ -110,7 +110,8 @@ toolkit/tools/run-env-tests.sh --status NAME                       # 查進度�
 
    ```sh
    .venv/bin/python -I toolkit/tools/confirmation_list.py generate  --control-dir scratch/control-example
-   # 負責人逐項確認 confirmation-list.json 後，寫回摘要並檢查狀態：
+   # 負責人逐項確認 confirmation-list.json 並簽署（ssh-keygen -Y sign -n MultiAgentZeta-confirmation-list，
+   # 沒有有效簽章時清單中的處理一律當待確認）後，寫回摘要並檢查狀態：
    .venv/bin/python -I toolkit/tools/confirmation_list.py reference --control-dir scratch/control-example
    .venv/bin/python -I toolkit/tools/confirmation_list.py status    --control-dir scratch/control-example
    ```

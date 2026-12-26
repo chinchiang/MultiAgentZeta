@@ -628,6 +628,7 @@ class TextFromOutsideStaysWhereItIsPut(unittest.TestCase):
         doc = valid_report()
         a = doc['authorization']
         a['issued_by'] = a['roles']['app_owner'] = a['roles']['operator'] = a['data_scope'] = self.HOSTILE
+        a['signature']['principal'] = self.HOSTILE  # the owner who signed it (#215)
         for approval in a['extra_approvals']:
             approval['by'] = approval['reason'] = self.HOSTILE
         self.assert_contained(doc)
@@ -2463,6 +2464,52 @@ class AnExceptionThatExpiredBeforeItsTestWasSent(unittest.TestCase):
     def test_a_finding_one_test_proved_before_the_expiry_stays_confirmed(self):
         problems = report.validate(self.on_the_exception('2026-11-01T10:00:02Z'))
         self.assertFalse(any('every test it rests on' in p for p in problems), problems)
+
+
+class TheSignaturesOfTheRecordsARunRestsOn(unittest.TestCase):
+    """〈定義：測試授權紀錄〉 簽章 and 〈定義：確認清單〉 簽章 (#215): the report names the key that signed each record;
+    a list whose signature did not hold counts no decision of the owner."""
+
+    def test_the_example_names_the_owners_key_for_both_records_and_shows_it(self):
+        doc = fixture('report-valid')
+        self.assertEqual(report.validate(doc), [])
+        for block in ('authorization', 'confirmation_list'):
+            with self.subTest(block):
+                self.assertEqual(doc[block]['signature']['principal'], 'app-owner')
+        md = report.render_markdown(doc)
+        fingerprint = doc['authorization']['signature']['key_fingerprint']
+        self.assertIn(f'- **簽章**：應用負責人 app-owner 的金鑰 `{fingerprint}`', md)
+
+    def test_an_authorization_signed_for_someone_other_than_its_owner_is_refused(self):
+        doc = fixture('report-valid')
+        doc['authorization']['signature']['principal'] = 'toolkit-tests'
+        self.assertTrue(any('signed by toolkit-tests, not by the application owner' in p for p in report.validate(doc)),
+                        report.validate(doc))
+
+    def test_a_signature_over_other_bytes_is_refused(self):
+        doc = fixture('report-valid')
+        doc['authorization']['signature']['digest'] = 'sha256:' + '9' * 64
+        self.assertTrue(any('covers other bytes than the record' in p for p in report.validate(doc)))
+        doc = fixture('report-valid')
+        doc['confirmation_list']['signature']['digest'] = 'sha256:' + '9' * 64  # a list the run did not write
+        self.assertTrue(any('covers other bytes than the list' in p for p in report.validate(doc)))
+        doc['confirmation_list']['updated'] = True  # written anew: the signature is of the version read
+        self.assertFalse(any('covers other bytes' in p for p in report.validate(doc)))
+
+    def test_an_authorization_without_a_signature_is_refused(self):
+        doc = fixture('report-valid')
+        del doc['authorization']['signature']
+        self.assertTrue(report.validate(doc))
+
+    def unsigned_list(self):
+        doc = fixture('report-valid')
+        doc['confirmation_list']['signature'] = {'problem': '/control/confirmation-list.json has no signature'}
+        return doc
+
+    def test_a_decision_counted_from_a_list_whose_signature_did_not_hold_is_refused(self):
+        problems = report.validate(self.unsigned_list())
+        self.assertTrue(any("'S2-OWNER-ONLY@documents' is 'accepted', but the confirmation list was not signed" in p
+                            for p in problems), problems)
 
 
 class TheFeedbackRecord(unittest.TestCase):
