@@ -412,6 +412,37 @@ class Validate(unittest.TestCase):
                     self.assertTrue(any(label in p and field in p for p in problems), problems)
 
 
+class RepeatedPreconditions(unittest.TestCase):
+    """#224: the record says what was taken out of a candidate's preconditions before the gate."""
+    def run_with_repeats(self):
+        from toolkit.tests.test_model_review_path import CANDIDATE, blocks, output, recorded, scan_with
+        candidate = {**CANDIDATE, 'preconditions': ['authenticated', 'authenticated', 'same_tenant_member', 'authenticated']}
+        doc, _ = scan_with(recorded(documents=blocks(output([candidate], **{'CL-AUTHZ-OBJ-001': 'candidate'}))))
+        return doc, doc['model_review']['candidates'][0]
+
+    def test_the_report_is_valid_and_the_markdown_says_before_and_after(self):
+        doc, _ = self.run_with_repeats()
+        self.assertEqual(report.validate(doc), [])
+        self.assertIn('前置條件去掉重複值：`authenticated`、`authenticated`、`same_tenant_member`、`authenticated` → '
+                      '`authenticated`、`same_tenant_member`', report.render_markdown(doc))
+
+    def test_a_candidate_record_without_the_field_is_invalid(self):
+        doc, candidate = self.run_with_repeats()
+        del candidate['preconditions_deduplicated']
+        self.assertTrue(report.validate(doc))
+
+    def test_what_was_kept_is_what_the_record_says_was_left(self):
+        for change, said in ((lambda c, d: d.update(after=['same_tenant_member', 'authenticated']), 'after is not its preconditions'),
+                             (lambda c, d: d.update(before=['same_tenant_member', 'authenticated', 'authenticated']), 'after is not its preconditions before with the repeats taken out'),
+                             (lambda c, d: c.update(decision='rejected', reason='x', location=None, preconditions=None, claim=None,
+                                                    confidence=None, path=None, group_id=None), 'a refused candidate keeps no preconditions_deduplicated'),
+                             (lambda c, d: d.update(before=list(d['after'])), 'records no repeat')):
+            with self.subTest(said=said):
+                doc, candidate = self.run_with_repeats()
+                change(candidate, candidate['preconditions_deduplicated'])
+                self.assertTrue(any(said in p for p in report.validate(doc)), report.validate(doc))
+
+
 class Authorization(unittest.TestCase):
     """〈定義：測試授權紀錄〉 in the report (TK-ENV-001, TK-ENV-002, TK-ENV-006)."""
 

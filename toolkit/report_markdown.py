@@ -397,6 +397,9 @@ def _model_review_section(doc):
                      + (f'；原因：{_inline(c["reason"])}' if c['reason'] else ''))
         if 'part' in c:
             lines.append(f'    - 來源切片 {c["part"]}：{_code(c["input_digest"])}')
+        if c['preconditions_deduplicated']:  # #224: taken out before the gate
+            d = c['preconditions_deduplicated']
+            lines.append(f'    - 前置條件去掉重複值：{_codes(d["before"])} → {_codes(d["after"])}（在門檻之前，#224）')
         if c['claim']:
             lines.append(f'    - 模型的主張（原文，僅供閱讀，不參與任何判定）：{_inline(c["claim"])}')
     merged = [g for g in reviewed['groups'] if len(g['members']) > 1]

@@ -491,6 +491,21 @@ def _model_review_problems(doc):
             problems.append(f'model_review: group {g.get("group_id")!r} merges candidates of different entries, places or permission paths (TK-DAT-005)')
         if g.get('root_cause') == 'unknown' and len(mine) > 1:
             problems.append(f'model_review: group {g.get("group_id")!r} merges candidates whose root cause is unknown (TK-DAT-005)')
+    # #224 (〈定義：模型審查的最小路徑〉 內部格式): what the record says was taken out of a candidate's preconditions
+    # before the gate is what it kept; a refused candidate keeps none of its content
+    for c in candidates:
+        d = c.get('preconditions_deduplicated')
+        if not isinstance(d, dict):
+            continue
+        if c.get('decision') == 'rejected':
+            problems.append(f'model_review: candidate {c.get("candidate_id")!r}: a refused candidate keeps no preconditions_deduplicated')
+        elif d.get('before') == d.get('after'):
+            problems.append(f'model_review: candidate {c.get("candidate_id")!r}: preconditions_deduplicated records no repeat taken out')
+        elif d.get('after') != c.get('preconditions'):
+            problems.append(f'model_review: candidate {c.get("candidate_id")!r}: preconditions_deduplicated after is not its preconditions')
+        elif isinstance(d.get('before'), list) and d['after'] != list(dict.fromkeys(map(str, d['before']))):
+            problems.append(f'model_review: candidate {c.get("candidate_id")!r}: preconditions_deduplicated after is not its '
+                            'preconditions before with the repeats taken out')
     # TK-DAT-006: the evidence queue is the groups that were not accepted.
     queue = sorted(str(q.get('group_id')) for q in (reviewed or {}).get('evidence_queue') or [] if isinstance(q, dict))
     if queue != sorted(str(g.get('group_id')) for g in grouped if g.get('status') != 'accepted'):

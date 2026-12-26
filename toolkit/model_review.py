@@ -312,6 +312,19 @@ def evidence_missing(candidate, files, inventory, requirements):
     return missing
 
 
+def without_repeated_preconditions(candidate):
+    """The candidate with the repeats taken out of its preconditions, each value kept where it first came, and
+    {'before', 'after'} when any were taken out, else None, before the gate (TK-REV-020). Why this change to
+    what a model wrote, and only this one besides masking: 〈定義：模型審查的最小路徑〉 內部格式 (#224)."""
+    before = candidate.get('preconditions') if isinstance(candidate, dict) else None
+    if not isinstance(before, list) or not all(isinstance(v, str) for v in before):
+        return candidate, None
+    after = list(dict.fromkeys(before))
+    if after == before:
+        return candidate, None
+    return {**candidate, 'preconditions': after}, {'before': before, 'after': after}
+
+
 def gate(candidate, task, files, inventory, requirements, checklist):
     """Where a candidate goes (TK-REV-020): ('accepted' | 'needs_evidence' | 'rejected', reason). This is a
     validity gate, not a confidence gate: the claim and the confidence are not read.
@@ -648,6 +661,7 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
         record['slice_digest'] = sl['digest']
         tasks.append(record)
         for n, (part_idx, candidate) in enumerate(raw, 1):
+            candidate, deduplicated = without_repeated_preconditions(candidate)
             decision, reason = gate(candidate, task, files, inventory, requirements, review_bundle['checklist'])
             shown = candidate if isinstance(candidate, dict) else {}
             kept = decision != 'rejected'
@@ -667,6 +681,7 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                                'preconditions': shown.get('preconditions') if decision != 'rejected' else None,
                                'claim': shown.get('claim') if decision != 'rejected' and isinstance(shown.get('claim'), str) else None,
                                'confidence': shown.get('confidence') if decision != 'rejected' else None,
+                               'preconditions_deduplicated': deduplicated if decision != 'rejected' else None,
                                'missing': missing, 'path': path_state(candidate, files) if kept else None})
     found = groups(candidates)
     rejected = sum(c['decision'] == 'rejected' for c in candidates)
