@@ -82,7 +82,8 @@ class TheFinalContentOfAResponse(unittest.TestCase):
             with self.subTest(outcome=outcome, response=response):
                 answer = adapters.final_content(response)
                 self.assertEqual((answer.outcome, answer.content), (outcome, None))
-        self.assertEqual(set(adapters.FAILURES), {'refusal', 'empty', 'truncated', 'rate_limited', 'timeout', 'unavailable', 'format_error'})
+        self.assertEqual(set(adapters.FAILURES), {'refusal', 'empty', 'truncated', 'rate_limited', 'timeout', 'unavailable', 'format_error',
+                                                  'model_mismatch'})
 
 
 class EntryTasksFollowTheInventory(unittest.TestCase):
@@ -430,7 +431,7 @@ class TheReviewInARun(unittest.TestCase):
                 md = report.render_markdown(rep)
                 self.assertIn(f'| `{DOCUMENTS}` | {label}', md)
                 self.assertIn('| 受阻 | — |', md)
-                self.assertIn('都是受阻，不是未發現（TK-MOD-006）', md)
+                self.assertIn('都是受阻，不是未發現（TK-MOD-006、TK-MOD-007）', md)
                 self.assertEqual([e['result'] for e in rep['execution_records']], ['passed'])  # the tests still ran
 
     def test_an_accepted_candidate_enters_the_threat_list_as_the_models_and_untested(self):
@@ -1078,6 +1079,7 @@ class TheInputBudgetIsWhatIsSent(unittest.TestCase):
         def reply(request, timeout):
             sent.append(len(request.data))
             body = {'candidates': [{'content': {'parts': [{'text': json.dumps(output())}]}, 'finishReason': 'STOP'}],
+                    'modelVersion': 'gemini-3-flash-preview',
                     'usageMetadata': {'promptTokenCount': 10, 'candidatesTokenCount': 5, 'totalTokenCount': 15}}
             return io.BytesIO(json.dumps(body).encode())
         with mock.patch('toolkit.transport.exchange', side_effect=reply):
@@ -1112,6 +1114,7 @@ class TheInputBudgetIsWhatIsSent(unittest.TestCase):
         def reply(request, timeout):
             sent_payloads.append(json.loads(request.data))
             body = {'candidates': [{'content': {'parts': [{'text': json.dumps(output())}]}, 'finishReason': 'STOP'}],
+                    'modelVersion': 'gemini-3-flash-preview',
                     'usageMetadata': {'promptTokenCount': 100, 'candidatesTokenCount': 20, 'totalTokenCount': 120}}
             return io.BytesIO(json.dumps(body).encode())
 

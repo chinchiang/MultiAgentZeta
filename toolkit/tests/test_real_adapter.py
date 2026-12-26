@@ -133,7 +133,7 @@ class Replies:
 
 def provider_reply(text='{"ok": true}', usage=None, finish='STOP'):
     """A generateContent response body, as bytes behind a context manager, as an opener gives it."""
-    body = {'candidates': [{'content': {'parts': [{'text': text}]}, 'finishReason': finish}],
+    body = {'candidates': [{'content': {'parts': [{'text': text}]}, 'finishReason': finish}], 'modelVersion': 'gemini-3-flash-preview',
             'usageMetadata': usage if usage is not None else {'promptTokenCount': 20, 'candidatesTokenCount': 5,
                                                               'totalTokenCount': 25}}
     return io.BytesIO(json.dumps(body).encode())

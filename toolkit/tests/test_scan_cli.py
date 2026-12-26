@@ -163,7 +163,8 @@ class CommandLine(unittest.TestCase):
                 prepare, _ = scripted.prepare_with(world)
                 args = ['--model', 'gemini-flash', '--manifest', str(self.manifest_file(m)),
                         '--out', str(self.work / name)]
-                body = json.dumps({'usageMetadata': usage, 'promptFeedback': {'blockReason': 'SAFETY'}}).encode()
+                body = json.dumps({'usageMetadata': usage, 'promptFeedback': {'blockReason': 'SAFETY'},
+                                   'modelVersion': 'gemini-3-flash-preview'}).encode()
                 def reply(req, timeout):
                     payload = json.loads(req.data)
                     self.assertEqual(payload['generationConfig']['maxOutputTokens'], 128)

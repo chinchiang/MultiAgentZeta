@@ -26,7 +26,7 @@ import urllib.request
 from toolkit import transport
 
 # TK-MOD-006: what a worker can come back with besides an answer. None of them is "nothing found".
-FAILURES = ('refusal', 'empty', 'truncated', 'rate_limited', 'timeout', 'unavailable', 'format_error')
+FAILURES = ('refusal', 'empty', 'truncated', 'rate_limited', 'timeout', 'unavailable', 'format_error', 'model_mismatch')
 
 
 class ProbeUndetermined(Exception):
@@ -43,6 +43,7 @@ class Answer:
     detail: str = ''
     dispatched: bool = True
     usage: tuple[int, int, int] | None = None  # total input, cached input, generated (including thoughts)
+    model: str | None = None  # the model the response says answered it (#222); None when it says none
 
 
 def final_content(response):
@@ -116,6 +117,7 @@ class _RestAdapter:
     repository_access = 'none'
     KEY_ENV = ''
     PROBE_MAX_OUTPUT = 1024
+    MODEL_FIELD = 'model'  # where the response names the model that answered it (#222)
 
     def __init__(self, model_id, *, api_key=None, endpoint, timeout=60.0, opener=None):
         self.model_id = model_id
@@ -196,6 +198,20 @@ class _RestAdapter:
         """The same complete wire payload is bounded before reservation and sent by review()."""
         return json.dumps(self._build_payload(request)).encode('utf-8')
 
+    def _confirmed(self, answer, body):
+        """answer, unless the response does not confirm it came from this adapter's model (#222, TK-MOD-007): a
+        provider or its proxy may hand the request to another model, whose answer is none of the registered one's.
+        A name confirms it when it begins with the model id, which leaves room for a date or version after it.
+        Every response that was read is checked, whatever it came to (〈定義：模型審查的最小路徑〉 應答模型)."""
+        model = body.get(self.MODEL_FIELD) if isinstance(body, dict) else None
+        named = isinstance(model, str) and model
+        if named and model.startswith(self.model_id):
+            return replace(answer, model=model)
+        # whatever the response came to, it is said too; the registered model first, before a long name is cut
+        who = f'answered by {model}' if named else 'the response names no model'
+        return Answer('model_mismatch', detail=f'{self.model_id} was asked for; {who} (the response: {answer.outcome})',
+                      usage=answer.usage, model=model if named else None)
+
     def review(self, request):
         if not self._api_key:
             return Answer('unavailable', detail=f'model capability check failed: {self.KEY_ENV} is not configured '
@@ -204,7 +220,7 @@ class _RestAdapter:
             with self._exchange(self._request(self.encode_request(request))) as resp:
                 raw = transport.read_bounded(resp)
             body = transport.loads_bounded(raw)  # nested too deeply: RecursionError on every stack
-            return replace(self.parse_provider_response(body), usage=self._usage(body))
+            return self._confirmed(replace(self.parse_provider_response(body), usage=self._usage(body)), body)
         except urllib.error.HTTPError as e:
             with e:
                 if e.code == 429:
@@ -245,6 +261,7 @@ class GeminiAdapter(_RestAdapter):
     """
     adapter_id = 'gemini-rest-v1'
     family = 'gemini'
+    MODEL_FIELD = 'modelVersion'  # generateContent's name for the model that answered
     KEY_ENV = 'GEMINI_API_KEY'
 
     def __init__(self, model_id='gemini-3-flash-preview', *, api_key=None, endpoint=None, timeout=60.0, opener=None):

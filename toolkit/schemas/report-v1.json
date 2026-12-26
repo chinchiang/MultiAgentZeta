@@ -499,13 +499,13 @@
                          "then": {"required": ["omitted_symbols"], "properties": {"omitted_symbols": {"minItems": 1}}}}],
               "type": "object", "unevaluatedProperties": false,
               "required": ["task_id", "kind", "unit", "slice_digest", "bundle_version", "adapter_id", "family", "outcome",
-                           "detail", "coverage", "item_states", "secrets", "input_digest", "injection_signals"],
+                           "detail", "coverage", "item_states", "secrets", "input_digest", "injection_signals", "answering_model"],
               "properties": {
                 "task_id": {"$ref": "#/$defs/text"}, "kind": {"enum": ["entry", "database"]}, "unit": {"$ref": "#/$defs/text"},
                 "slice_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
                 "bundle_version": {"type": "string", "pattern": "^rb-[0-9a-f]{12}$"},
                 "adapter_id": {"$ref": "#/$defs/text"}, "family": {"$ref": "#/$defs/text"},
-                "outcome": {"enum": ["answered", "refusal", "empty", "truncated", "rate_limited", "timeout", "unavailable", "format_error", "secret_scan_failed"]},
+                "outcome": {"enum": ["answered", "refusal", "empty", "truncated", "rate_limited", "timeout", "unavailable", "format_error", "model_mismatch", "secret_scan_failed"]},
                 "input_digest": {"description": "TK-PIJ-005: the digest of exactly what the worker was sent (after masking); null when nothing was sent.",
                                  "type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
                 "injection_signals": {"description": "TK-PIJ-004: text of the slice (input) or of the answer (output) that reads like an instruction. A signal for review: it changes no decision.",
@@ -516,9 +516,10 @@
                             "type": "object", "additionalProperties": false, "required": ["sent", "input_masked", "output_masked"],
                             "properties": {"sent": {"type": "boolean"}, "input_masked": {"type": "integer", "minimum": 0}, "output_masked": {"type": "integer", "minimum": 0}}},
                 "detail": {"type": ["string", "null"]},
+                "answering_model": {"$ref": "#/$defs/answering_model"},
                 "coverage": {"enum": ["full", "partial", "blocked"]},
                 "parts": {"type": "array", "minItems": 2, "items": {
-                  "type": "object", "additionalProperties": false, "required": ["sent", "input_digest", "outcome", "item_states"],
+                  "type": "object", "additionalProperties": false, "required": ["sent", "input_digest", "outcome", "item_states", "answering_model"],
                   "properties": {"sent": {"type": "boolean"},
                                  "item_states": {"description": "TK-REV-019: what this part said of each checklist item, as it said it; empty when the part got no answer.",
                                                  "type": "array", "items": {
@@ -526,7 +527,8 @@
                                    "properties": {"item_id": {"$ref": "#/$defs/text"}, "state": {"enum": ["candidate", "checked_none", "undetermined"]},
                                                   "reason": {"type": "string"}}}},
                                  "input_digest": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
-                                 "outcome": {"enum": ["answered", "refusal", "empty", "truncated", "rate_limited", "timeout", "unavailable", "format_error", "secret_scan_failed"]}}}},
+                                 "answering_model": {"$ref": "#/$defs/answering_model"},
+                                 "outcome": {"enum": ["answered", "refusal", "empty", "truncated", "rate_limited", "timeout", "unavailable", "format_error", "model_mismatch", "secret_scan_failed"]}}}},
                 "omitted_symbols": {"type": "array", "items": {"$ref": "#/$defs/text"}},
                 "item_states": {"type": "array", "items": {
                   "type": "object", "additionalProperties": false, "required": ["item_id", "state"],
@@ -828,6 +830,7 @@
                         "properties": {"group_id": {"$ref": "#/$defs/text"}, "run_id": {"type": ["string", "null"]}, "confirmer": {"type": ["string", "null"]},
                                        "decided_at": {"type": ["string", "null"]}, "reason": {"type": ["string", "null"]}}},
     "text": {"type": "string", "minLength": 1},
+    "answering_model": {"description": "#222, TK-MOD-007: the model the response says answered it, masked and cut like detail; null when nothing was answered or the response names none. A task whose response does not confirm the registered model is model_mismatch.", "type": ["string", "null"]},
     "attempts": {
       "description": "〈定義：環境建置的量測〉: how often a part was attempted and how often it completed.",
       "type": "object", "additionalProperties": false, "required": ["attempts", "successes"],

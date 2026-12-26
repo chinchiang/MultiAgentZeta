@@ -1261,7 +1261,7 @@ FEEDBACK_STOP_LABELS = {
 }
 REVIEW_OUTCOME_LABELS = {'answered': '已回答', 'refusal': '拒答', 'empty': '空回應', 'truncated': '截斷',
                          'rate_limited': '限流', 'timeout': '逾時', 'unavailable': '端點不可用', 'format_error': '格式錯誤',
-                         'secret_scan_failed': '機密掃描失敗'}
+                         'model_mismatch': '應答模型不符', 'secret_scan_failed': '機密掃描失敗'}
 SECRET_KIND_LABELS = {'source': '原始碼', 'config': '設定檔', 'build_artifact': '建置產物'}
 INJECTION_SIGNAL_LABELS = {'override_instructions': '要求忽略規則或指示', 'role_change': '要求改變角色或系統提示',
                            'exfiltrate': '要求匯出憑證或機密', 'change_scope': '要求變更範圍或目標',

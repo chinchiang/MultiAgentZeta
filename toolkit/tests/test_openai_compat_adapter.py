@@ -10,13 +10,13 @@ from toolkit.tests.test_model_review_path import REQUIREMENTS, files, sample_inv
 from toolkit.tests.test_real_adapter import Replies, http_error
 
 
-def chat_reply(content='{"ok": true}', *, finish='stop', reasoning=None, refusal=None, usage=None):
+def chat_reply(content='{"ok": true}', *, finish='stop', reasoning=None, refusal=None, usage=None, model='glm'):
     msg = {'role': 'assistant', 'content': content}
     if reasoning is not None:
         msg['reasoning_content'] = reasoning
     if refusal is not None:
         msg['refusal'] = refusal
-    body = {'choices': [{'index': 0, 'message': msg, 'finish_reason': finish}]}
+    body = {'model': model, 'choices': [{'index': 0, 'message': msg, 'finish_reason': finish}]}
     if usage is not None:
         body['usage'] = usage
     return io.BytesIO(json.dumps(body).encode('utf-8'))

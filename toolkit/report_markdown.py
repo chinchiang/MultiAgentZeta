@@ -368,7 +368,7 @@ def _model_review_section(doc):
     lines += ['- **單一模型家族的限制（TK-MOD-013）**：',
               *[f'  - {_inline(x)}' for x in reviewed['limitations']],
               f'- **審查任務**：{len(reviewed["tasks"])} 個，完整審查 {full} 個、部分審查 {partial} 個、受阻 {blocked_cnt} 個。'
-              '拒答、空回應、截斷、限流、逾時、端點不可用與格式錯誤都是受阻，不是未發現（TK-MOD-006）。', '',
+              '拒答、空回應、截斷、限流、逾時、端點不可用、格式錯誤與應答模型不符都是受阻，不是未發現（TK-MOD-006、TK-MOD-007）。', '',
               '| 任務 | 結果 | 審查狀態 | 模型逐項的說法（不計入覆蓋率，不是安全證據） |', '| :--- | :--- | :--- | :--- |']
     for t in reviewed['tasks']:
         said = '、'.join(f'{_tcode(i["item_id"])} {ITEM_STATE_LABELS[i["state"]]}' for i in t['item_states']) or '—'
