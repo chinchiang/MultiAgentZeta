@@ -267,11 +267,11 @@ class Policy(unittest.TestCase):
         self.assertIn('--signer-workflow', verifier)
         self.assertNotIn(': write', audit)
         self.assertNotIn('pull_request_target', audit)
-        self.assertIn('needs: audit', signer)
+        self.assertIn('needs: [build-maz-secrets, audit]', signer)  # signed only once the audit passed (#211)
         self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", signer)
         self.assertNotIn('actions/checkout', signer)
         self.assertNotIn('run:', signer)
-        self.assertIn('subject-digest: ${{ needs.audit.outputs.digest }}', signer)
+        self.assertIn('subject-digest: ${{ needs.build-maz-secrets.outputs.digest }}', signer)
 
     def test_runtime_scan_requires_actual_config_and_layer(self):
         pin = sc.e1.load_matrix()['services']['db']['compatibility']
@@ -565,3 +565,77 @@ class RebuildChecks(unittest.TestCase):
         self.assertEqual(fixes['libffi'], baseline['libffi'])
         self.assertEqual(len(seen_headers), 1)
         self.assertEqual(seen_headers[0].get('Authorization'), 'Bearer test-token-123')
+
+
+class APrebuiltMazSecrets(unittest.TestCase):
+    """TK-SUP-002 (#211): in CI the audit takes the maz-secrets the build job made instead of building one. It takes
+    the file only at the digest that job reported, and then runs no cargo."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = Path(self.tmp.name) / 'out'
+        self.out.mkdir()
+        self.built = Path(self.tmp.name) / 'maz-secrets'
+        self.built.write_bytes(b'\x7fELF a build from the build job')
+        self.digest = 'sha256:' + hashlib.sha256(self.built.read_bytes()).hexdigest()
+        self.commands = []
+        real = sc.run
+
+        def run(*cmd, **kwargs):  # the process boundary: record every command; cargo must not be among them
+            self.commands.append(cmd)
+            if cmd[0] == 'cargo' or 'check_rust_toolchain.py' in ' '.join(map(str, cmd)):
+                return b''
+            return real(*cmd, **kwargs)
+        patcher = patch.object(sc, 'run', side_effect=run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_file_is_taken_at_its_digest_and_no_cargo_runs(self):
+        revision = sc.build(self.out, prebuilt=(self.built, self.digest))
+        self.assertEqual((self.out / 'maz-secrets').read_bytes(), self.built.read_bytes())
+        self.assertFalse([c for c in self.commands if c[0] == 'cargo'], self.commands)
+        self.assertEqual(revision, sc.source())
+
+    def test_a_file_whose_digest_differs_is_refused_and_nothing_is_written(self):
+        for digest in ('sha256:' + '0' * 64, self.digest[7:], 'sha256:' + self.digest[7:].upper(), ''):
+            with self.subTest(digest=digest):
+                with self.assertRaisesRegex(ValueError, 'prebuilt maz-secrets'):
+                    sc.build(self.out, prebuilt=(self.built, digest))
+                self.assertFalse((self.out / 'maz-secrets').exists())
+
+    def test_a_missing_file_is_refused(self):
+        with self.assertRaises(OSError):
+            sc.build(self.out, prebuilt=(Path(self.tmp.name) / 'absent', self.digest))
+        self.assertFalse((self.out / 'maz-secrets').exists())
+
+    def test_a_file_over_the_limit_is_refused_as_too_large(self):
+        with patch.object(sc, 'PREBUILT_LIMIT', len(self.built.read_bytes()) - 1):
+            with self.assertRaisesRegex(ValueError, 'larger than'):
+                sc.build(self.out, prebuilt=(self.built, self.digest))
+        self.assertFalse((self.out / 'maz-secrets').exists())
+
+    def test_the_provenance_says_the_file_was_taken_at_its_digest_from_the_build_job(self):
+        revision = sc.build(self.out, prebuilt=(self.built, self.digest))
+        for name in ('bom.cdx.json', 'audit.json'):
+            (self.out / name).write_text('{}')
+        doc = sc.statement(self.out, revision, self.digest)
+        self.assertEqual(doc['predicate']['buildDefinition']['externalParameters']['prebuilt'], self.digest)
+        self.assertEqual(doc['predicate']['runDetails']['builder']['id'],
+                         'https://github.com/chinchiang/MultiAgentZeta/.github/workflows/supply-chain.yml#build-maz-secrets')
+        self.assertEqual(doc['subject'][0], {'name': 'maz-secrets', 'digest': {'sha256': self.digest[7:]}})
+        built_here = sc.statement(self.out, revision)
+        self.assertNotIn('prebuilt', built_here['predicate']['buildDefinition']['externalParameters'])
+        self.assertTrue(built_here['predicate']['runDetails']['builder']['id'].endswith('toolkit/tools/supply_chain.py'))
+        sc.write(self.out / 'provenance.json', doc)
+        sc.verify(self.out)  # the prebuilt record checks against itself
+        sc.write(self.out / 'provenance.json', built_here)
+        sc.verify(self.out)
+
+    def test_the_command_line_takes_both_the_file_and_its_digest_or_neither(self):
+        from contextlib import redirect_stderr
+        for argv in (['--prebuilt', str(self.built)], ['--prebuilt-sha256', self.digest],
+                     ['--verify', '--prebuilt', str(self.built), '--prebuilt-sha256', self.digest]):
+            with self.subTest(argv=argv), redirect_stderr(io.StringIO()):
+                self.assertEqual(sc.main(['--out', str(self.out / 'new'), *argv]), 2)
+            self.assertFalse((self.out / 'new').exists())

@@ -54,8 +54,13 @@ if [[ ${2:-} == --images ]]; then
     # Use one local Docker engine for every rebuild and archive.
     [[ -z ${DOCKER_CONTEXT:-} && ${DOCKER_HOST:-unix:///var/run/docker.sock} == unix:///var/run/docker.sock ]] || exit 2
     export DOCKER_HOST=unix:///var/run/docker.sock
+    # CI hands over the maz-secrets its build job made (#211), which supply_chain.py takes only at that digest.
+    prebuilt=()
+    if [[ -n ${MAZ_PREBUILT_MAZ_SECRETS:-} ]]; then
+        prebuilt=(--prebuilt "$MAZ_PREBUILT_MAZ_SECRETS" --prebuilt-sha256 "${MAZ_PREBUILT_SHA256:-}")
+    fi
     MAZ_VERIFIED_SYFT="$work/syft" "$root/.venv/bin/python" -I "$root/toolkit/tools/supply_chain.py" \
-        --out "$out/audit" --cache "$work/maz-cache" || blocked=1
+        --out "$out/audit" --cache "$work/maz-cache" "${prebuilt[@]}" || blocked=1
     while read -r name; do
         [[ -s "$out/$name.cdx.json" ]] || { blocked=1; continue; }
         ./trivy sbom --quiet --disable-telemetry --format json --output "$out/$name-advisories.json" "$out/$name.cdx.json" || blocked=1

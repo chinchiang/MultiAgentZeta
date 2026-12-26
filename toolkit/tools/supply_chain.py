@@ -26,7 +26,7 @@ if __name__ == '__main__':
 
 import toolkit
 from toolkit import acceptance, e1, image_guard, kong_image, security_layer, transport
-from toolkit.tools import independent_review, rebuild_services as rebuild
+from toolkit.tools import candidate, independent_review, rebuild_services as rebuild
 
 SCHEMA_URL = 'https://raw.githubusercontent.com/CycloneDX/specification/1.6/schema/bom-1.6.schema.json'
 SCHEMA_HASH = '3e92dddbc30cf7f6a02b80f0942b1a4cfd4fb1c26f1dfc4310afa9d613cafb93'
@@ -73,21 +73,47 @@ def source():
             'dirty': bool(run('git', 'status', '--porcelain')), 'tree_sha256': digest.hexdigest()}
 
 
-def build(out, fetch=False):
+# Set by policy: the same limit as the candidate signing reads the artifact with (candidate.LIMIT). The local debug
+# build was 12.8 MB on 2026-12-25 (rust/target/debug/maz-secrets); the release build is smaller.
+PREBUILT_LIMIT = candidate.LIMIT
+# What builds a prebuilt maz-secrets (#211): the job of supply-chain.yml that runs only the checkout, the toolchain
+# check and cargo.
+PREBUILT_BUILDER = 'https://github.com/chinchiang/MultiAgentZeta/.github/workflows/supply-chain.yml#build-maz-secrets'
+
+
+def build(out, fetch=False, prebuilt=None):
+    """Put maz-secrets in out and return the source it is of (TK-SUP-002). prebuilt is (path, 'sha256:<hex>'): CI's
+    build job made the file apart from the audit (#211), which then takes exactly those bytes at that digest and runs
+    no cargo. The toolchain is still checked: the provenance records the rustc version, and both jobs check the same
+    pinned toolchain."""
     before = source()
     run(sys.executable, '-I', 'toolkit/tools/check_rust_toolchain.py')
-    if fetch:
-        run('cargo', 'fetch', '--locked', '--manifest-path', 'rust/Cargo.toml')
-    # A fresh target directory prevents an old binary from being attributed to this run.
-    with tempfile.TemporaryDirectory() as target:
-        run('cargo', 'build', '--release', '--locked', '--offline', '--manifest-path', 'rust/Cargo.toml',
-            '--target-dir', target)
-        shutil.copy2(Path(target) / 'release/maz-secrets', out / 'maz-secrets')
+    if prebuilt:
+        path, expected = prebuilt
+        with Path(path).open('rb') as stream:
+            data = stream.read(PREBUILT_LIMIT + 1)
+        require(len(data) <= PREBUILT_LIMIT, f'prebuilt maz-secrets is larger than {PREBUILT_LIMIT} bytes')
+        require(re.fullmatch('sha256:[0-9a-f]{64}', expected or '')
+                and 'sha256:' + hashlib.sha256(data).hexdigest() == expected,
+                'prebuilt maz-secrets does not match the digest of the build job')
+        target = out / 'maz-secrets'
+        target.write_bytes(data)  # the bytes whose digest was checked, not the file read again
+        target.chmod(0o755)
+    else:
+        if fetch:
+            run('cargo', 'fetch', '--locked', '--manifest-path', 'rust/Cargo.toml')
+        # A fresh target directory prevents an old binary from being attributed to this run.
+        with tempfile.TemporaryDirectory() as target:
+            run('cargo', 'build', '--release', '--locked', '--offline', '--manifest-path', 'rust/Cargo.toml',
+                '--target-dir', target)
+            shutil.copy2(Path(target) / 'release/maz-secrets', out / 'maz-secrets')
     require(before == source(), 'source changed during build')
     return before
 
 
-def statement(out, revision):
+def statement(out, revision, prebuilt=None):
+    """The unsigned provenance of the three outputs. prebuilt: the digest a prebuilt maz-secrets was taken at, whose
+    builder is then the build job (#211), not this tool."""
     materials = ['toolkit/requirements.lock', 'toolkit/bedrock.lock', 'rust/Cargo.lock', 'rust-toolchain.toml',
                  'toolkit/support-matrix.json', 'toolkit/kong_image.py', 'toolkit/image_guard.py', 'toolkit/security_layer.py', 'toolkit/security-updates.json', 'toolkit/image-evidence.json', 'toolkit/auth-source.json', '.github/supply-exceptions.toml', 'toolkit/tools/supply_chain.py',
                  'toolkit/tools/rebuild_services.py', 'toolkit/tools/supply_chain_evidence.py',
@@ -101,9 +127,11 @@ def statement(out, revision):
             'predicateType': 'https://slsa.dev/provenance/v1',
             'predicate': {'buildDefinition': {
                 'buildType': 'https://github.com/chinchiang/MultiAgentZeta/build/maz-secrets/v1',
-                'externalParameters': {'source': revision, 'profile': 'release', 'locked': True, 'offline': True},
+                'externalParameters': {'source': revision, 'profile': 'release', 'locked': True, 'offline': True,
+                                       **({'prebuilt': prebuilt} if prebuilt else {})},
                 'resolvedDependencies': [{'uri': 'file:' + n, 'digest': {'sha256': sha(ROOT / n)}} for n in materials]},
-                'runDetails': {'builder': {'id': 'https://github.com/chinchiang/MultiAgentZeta/toolkit/tools/supply_chain.py',
+                'runDetails': {'builder': {'id': PREBUILT_BUILDER if prebuilt else
+                                           'https://github.com/chinchiang/MultiAgentZeta/toolkit/tools/supply_chain.py',
                                            'version': {'rustc': run('rustc', '--version').decode().strip(),
                                                        'python': sys.version.split()[0]}},
                                'metadata': {'finishedOn': now().isoformat()}}}}
@@ -111,7 +139,7 @@ def statement(out, revision):
 
 def verify(out):
     doc = transport.read_json(out / 'provenance.json')
-    expected = statement(out, source())
+    expected = statement(out, source(), doc['predicate']['buildDefinition']['externalParameters'].get('prebuilt'))
     for key in ('_type', 'subject', 'predicateType'):
         require(doc[key] == expected[key], f'provenance mismatch: {key}')
     require(doc['predicate']['runDetails']['builder'] == expected['predicate']['runDetails']['builder'],
@@ -1033,7 +1061,13 @@ def main(argv=None):
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--inventory-only', action='store_true', help='offline build only, no advisory or release decision')
     modes.add_argument('--verify', action='store_true', help='check local evidence against this checkout')
+    parser.add_argument('--prebuilt', type=Path, help='take this maz-secrets instead of building one (CI build job)')
+    parser.add_argument('--prebuilt-sha256', help='sha256:<hex> the --prebuilt file must have')
     args = parser.parse_args(argv)
+    if (args.prebuilt is None) != (args.prebuilt_sha256 is None) or (args.prebuilt and args.verify):
+        print('Supply-chain check failed: --prebuilt and --prebuilt-sha256 go together, and not with --verify',
+              file=sys.stderr)
+        return 2
     out, cache = args.out.resolve(), args.cache.resolve()
     try:
         if args.verify:
@@ -1049,7 +1083,8 @@ def main(argv=None):
         external = [c for c in crates if 'source' in c]
         require(all(c['source'] == 'registry+https://github.com/rust-lang/crates.io-index'
                     and c.get('checksum') for c in external), 'unsupported Cargo source')
-        revision = build(out, fetch=bool(external) and not args.inventory_only)
+        revision = build(out, fetch=bool(external) and not args.inventory_only,
+                         prebuilt=(args.prebuilt, args.prebuilt_sha256) if args.prebuilt else None)
         found.extend(bedrock_packages())
         bom = inventory(found, crates, out / 'maz-secrets')
         if args.inventory_only:
@@ -1069,7 +1104,7 @@ def main(argv=None):
         require(source() == revision, 'checkout changed during audit')
         write(out / 'bom.cdx.json', bom)
         write(out / 'audit.json', report)
-        write(out / 'provenance.json', statement(out, revision))
+        write(out / 'provenance.json', statement(out, revision, args.prebuilt_sha256 if args.prebuilt else None))
         verify(out)
         if report['status'] == 'blocked':
             prefix = '::error title=Supply chain::' if os.environ.get('GITHUB_ACTIONS') == 'true' else 'Blocked: '

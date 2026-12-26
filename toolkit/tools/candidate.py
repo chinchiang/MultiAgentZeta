@@ -13,7 +13,9 @@ REPO = 'chinchiang/MultiAgentZeta'
 IDENTITY = 1350989622
 TYPE = f'https://github.com/{REPO}/attestations/candidate/v1'
 JOBS = {'docs-check': {'check (3.12)', 'check (3.13)', 'check (3.14)'},
-        'env-tests': {'env-tests', 'release-acceptance'}, 'supply-chain': {'audit'}}
+        'env-tests': {'env-tests', 'release-acceptance'},
+        # the signed maz-secrets is the build job's (#211); audit checked it at the digest that job reported
+        'supply-chain': {'build-maz-secrets', 'audit'}}
 LIMIT = 32 * 1024 * 1024
 
 

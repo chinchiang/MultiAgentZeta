@@ -90,6 +90,49 @@ class Candidate(unittest.TestCase):
             gate.evidence('207', HEAD, BASE)
 
 
+    @patch.dict(os.environ, GITHUB_RUN_ID='88', GITHUB_RUN_ATTEMPT='1')
+    @patch.object(gate, 'check_pr')
+    @patch.object(gate, 'api')
+    def test_the_job_that_builds_the_signed_binary_must_have_succeeded(self, api, check):
+        """#211: the signed maz-secrets comes from the supply-chain run's build-maz-secrets job; a run where that job
+        did not succeed gives no candidate, though audit did. The names are the workflows' own, written out here."""
+        repo = dict(id=gate.IDENTITY)
+        pr = dict(number=207, head=dict(sha=HEAD, repo=repo), base=dict(sha=BASE, ref='main', repo=repo))
+        names = {'docs-check.yml': ['check (3.12)', 'check (3.13)', 'check (3.14)'],
+                 'env-tests.yml': ['env-tests', 'release-acceptance'],
+                 'supply-chain.yml': ['build-maz-secrets', 'audit']}
+        jobs = {workflow: [dict(name=n, conclusion='success') for n in listed] for workflow, listed in names.items()}
+        artifact = dict(name='maz-secrets-linux-amd64-7-2', id=9, expired=False, size_in_bytes=32,
+                        digest='sha256:' + '0' * 64)
+        runs = {}
+
+        def response(path):
+            if 'artifacts' in path:
+                return dict(total_count=1, artifacts=[artifact])
+            if 'jobs' in path:
+                listed = jobs[runs[path.split('/')[2]]]
+                return dict(total_count=len(listed), jobs=listed)
+            workflow = path.split('/')[2]
+            rid = 7 + len(runs)
+            runs[str(rid)] = workflow
+            run = dict(id=rid, run_attempt=2, pull_requests=[pr], head_sha=HEAD, event='pull_request',
+                       path='.github/workflows/' + workflow, conclusion='success')
+            return dict(total_count=1, workflow_runs=[run])
+
+        api.side_effect = response
+        artifact['name'] = 'maz-secrets-linux-amd64-9-2'  # the supply-chain run is the third one asked for
+        self.assertEqual(gate.evidence('207', HEAD, BASE)['artifact'], 9)
+        for conclusion in ('skipped', 'failure', None):
+            runs.clear()
+            jobs['supply-chain.yml'][0]['conclusion'] = conclusion
+            with self.subTest(conclusion=conclusion), self.assertRaises(ValueError):
+                gate.evidence('207', HEAD, BASE)
+        runs.clear()
+        jobs['supply-chain.yml'] = [dict(name='audit', conclusion='success')]  # no build job at all
+        with self.assertRaises(ValueError):
+            gate.evidence('207', HEAD, BASE)
+
+
 class Sources(unittest.TestCase):
     def test_optional_sdk_in_inventory(self):
         found = sc.acceptance.repository_components()[0] + sc.bedrock_packages()

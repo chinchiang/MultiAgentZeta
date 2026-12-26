@@ -62,7 +62,7 @@ expires = 2026-01-15
 
 ## 來源證明
 
-PR、main 推送、每日排程與手動執行都跑 audit。失敗時盡可能保留 JSON。只有檢查通過才上傳二進位檔。只有推送 main 且 audit 成功時，獨立工作才可用 GitHub OIDC 為該二進位檔摘要產生證明。該工作不簽署本機 JSON。須確認儲存庫方案支援 GitHub artifact attestations。下載並解壓縮後，使用預期的發布提交驗證，再使用檔案。
+PR、main 推送、每日排程與手動執行都跑 audit。失敗時盡可能保留 JSON。要簽署的 maz-secrets 由獨立的建置工作產出並上傳，該工作只執行簽出、Rust 工具鏈核對與 cargo 建置，不執行上游程式或掃描器；audit 下載這份產物，摘要與建置工作回報的不符時失敗。只有推送 main 且 audit 成功時，獨立工作才可用 GitHub OIDC 為建置工作回報的摘要產生證明；audit 失敗的執行雖然留有該二進位檔，但沒有證明，候選簽署也要求建置工作與 audit 都成功。產物名稱帶建置工作所在的重跑次數，所以只重跑失敗的工作時，audit 找不到這一次的產物而失敗、不會放行；請改為重跑全部工作。該工作不簽署本機 JSON。須確認儲存庫方案支援 GitHub artifact attestations。下載並解壓縮後，使用預期的發布提交驗證，再使用檔案。
 
 ```sh
 gh attestation verify maz-secrets --repo chinchiang/MultiAgentZeta \
