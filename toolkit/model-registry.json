@@ -296,7 +296,7 @@
       "deprecation": {
         "announced": false,
         "sunset_date": null,
-        "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit and max_output_tokens as the service's /model/info gave them on 2026-12-27; with OPENAI_COMPAT_REASONING_EFFORT=low and max_output_tokens 32768 (tested 2026-12-27) the review did not fall into the repetition loop it had at 8192 (low, 2026-12-26) and the task was fully reviewed, but both candidates were rejected because their preconditions repeated the value 'authenticated'"
+        "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit and max_output_tokens as the service's /model/info gave them on 2026-12-27; with OPENAI_COMPAT_REASONING_EFFORT=low and max_output_tokens 32768 (tested 2026-12-27) the review did not fall into the repetition loop it had at 8192 (low, 2026-12-26) and the task was fully reviewed, but both candidates were rejected because their preconditions repeated the value 'authenticated'; when run again after #224 (low, 2026-12-27), both candidates had the repeats taken out of their preconditions and passed the gate into the evidence queue, their requirement id being S2-OWNER-ONLY, lacking @documents; that answer's token usage (1234 in, 804 out, 131 of them reasoning) was the same as the one deepseek's fallback gave earlier that day, maybe the cache of the service's proxy in front of both"
       },
       "provider_origin": "intranet-self-hosted",
       "supports_per_call_cap": true,
