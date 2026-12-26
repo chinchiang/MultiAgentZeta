@@ -84,6 +84,8 @@ class InitManifestTests(unittest.TestCase):
         self.assertTrue(authorization.validate(template))  # as written it is no valid record
         manifest = json.loads(paths['manifest'].read_text(encoding='utf-8'))
         self.assertEqual(manifest['authorization'], {'path': str(self.ctrl / 'authorization.json'), 'digest': None})
+        # #220: the owner's pointer to the versions in force, named by path only
+        self.assertEqual(manifest['current_versions'], {'path': str(self.ctrl / 'current-versions.json')})
         self.assertEqual(manifest['scope']['allowed_operations'], [])  # which operations are in scope is not preset
 
     def test_a_scan_of_the_fresh_control_zone_is_not_started(self):

@@ -629,6 +629,8 @@ class TextFromOutsideStaysWhereItIsPut(unittest.TestCase):
         a = doc['authorization']
         a['issued_by'] = a['roles']['app_owner'] = a['roles']['operator'] = a['data_scope'] = self.HOSTILE
         a['signature']['principal'] = self.HOSTILE  # the owner who signed it (#215)
+        a['current_versions']['signature']['principal'] = self.HOSTILE  # and their pointer (#220)
+        a['current_versions']['path'] = self.HOSTILE
         for approval in a['extra_approvals']:
             approval['by'] = approval['reason'] = self.HOSTILE
         self.assert_contained(doc)
@@ -2495,6 +2497,39 @@ class TheSignaturesOfTheRecordsARunRestsOn(unittest.TestCase):
         self.assertTrue(any('covers other bytes than the list' in p for p in report.validate(doc)))
         doc['confirmation_list']['updated'] = True  # written anew: the signature is of the version read
         self.assertFalse(any('covers other bytes' in p for p in report.validate(doc)))
+
+    def test_the_example_lists_its_records_as_the_current_versions_and_shows_the_pointer(self):
+        doc = fixture('report-valid')
+        current = doc['authorization']['current_versions']
+        self.assertIn(doc['authorization']['digest'], current['authorizations'])
+        self.assertIn(doc['confirmation_list']['digest'], current['confirmation_lists'])
+        self.assertIn(f'- **目前版本**：{current["path"]}', report.render_markdown(doc).replace('`', ''))
+
+    def test_an_authorization_its_pointer_does_not_list_is_refused(self):
+        # #220: the report cannot claim a run under a version the owner had replaced
+        doc = fixture('report-valid')
+        doc['authorization']['current_versions']['authorizations'] = []
+        self.assertTrue(any('not one of the current versions' in p for p in report.validate(doc)), report.validate(doc))
+
+    def test_a_pointer_not_valid_when_the_run_checked_it_is_refused(self):
+        # the example run checked at 2026-11-01T09:59:58Z; its pointer runs 2026-10-30T09:00 to 2026-11-06T09:00
+        for issued, until, said in (('2026-10-20T00:00:00Z', '2026-10-27T00:00:00Z', 'expired at'),
+                                    ('2026-11-02T00:00:00Z', '2026-11-08T00:00:00Z', 'after the run starts'),
+                                    ('2026-10-30T00:00:00Z', '2026-11-07T00:00:01Z', 'more than 7 days')):
+            with self.subTest(said):
+                doc = fixture('report-valid')
+                doc['authorization']['current_versions'].update(issued_at=issued, valid_until=until)
+                self.assertTrue(any(said in p for p in report.validate(doc)), report.validate(doc))
+
+    def test_a_pointer_signed_for_someone_other_than_the_owner_is_refused(self):
+        doc = fixture('report-valid')
+        doc['authorization']['current_versions']['signature']['principal'] = 'toolkit-tests'
+        self.assertTrue(any('current versions are signed by toolkit-tests' in p for p in report.validate(doc)))
+
+    def test_decisions_counted_from_a_list_its_pointer_does_not_list_are_refused(self):
+        doc = fixture('report-valid')
+        doc['authorization']['current_versions']['confirmation_lists'] = []
+        self.assertTrue(any('was not a current version' in p for p in report.validate(doc)), report.validate(doc))
 
     def test_an_authorization_without_a_signature_is_refused(self):
         doc = fixture('report-valid')

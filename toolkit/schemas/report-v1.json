@@ -104,7 +104,7 @@
       "description": "〈定義：測試授權紀錄〉 the run was authorized by: its control-zone reference and content. The names in it are declared, not verified (identity_verified false, TK-HRV-004); the record is signed by the key the repository's trusted signers list for roles.app_owner (signature, #215).",
       "type": "object",
       "required": ["path", "digest", "targets", "environment", "data_scope", "valid_from", "valid_until", "operations",
-                   "roles", "issued_by", "issued_at", "extra_approvals", "identity_verified", "checked_at", "signature"],
+                   "roles", "issued_by", "issued_at", "extra_approvals", "identity_verified", "checked_at", "signature", "current_versions"],
       "additionalProperties": false,
       "properties": {
         "path": {"$ref": "#/$defs/text"},
@@ -129,7 +129,18 @@
         "identity_verified": {"const": false},
         "checked_at": {"description": "When the run checked the record: its start, the time every extra approval was checked against (#114).",
                        "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"},
-        "signature": {"$ref": "#/$defs/signature"}
+        "signature": {"$ref": "#/$defs/signature"},
+        "current_versions": {
+          "description": "〈定義：測試授權紀錄〉 目前版本 (#220): the owner's signed pointer to the versions in force, which lists this authorization; valid for at most 7 days after it was issued. validate() requires the authorization's digest among authorizations, and a confirmation list whose decisions counted among confirmation_lists.",
+          "type": "object", "additionalProperties": false,
+          "required": ["path", "digest", "issued_at", "valid_until", "authorizations", "confirmation_lists", "signature"],
+          "properties": {"path": {"$ref": "#/$defs/text"},
+                         "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+                         "issued_at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"}, "valid_until": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"},
+                         "authorizations": {"type": "array", "items": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}},
+                         "confirmation_lists": {"type": "array", "items": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}},
+                         "signature": {"$ref": "#/$defs/signature"}}
+        }
       }
     },
     "candidate_declarations": {

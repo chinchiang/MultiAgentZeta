@@ -1,5 +1,6 @@
 """Preflight validation, confirmation/authorization/review loading, and plan checks (TK-SCP-002, TK-REQ-001..016)."""
 import copy
+import dataclasses
 from dataclasses import dataclass
 from datetime import datetime
 import json
@@ -8,8 +9,8 @@ import os
 import re
 from pathlib import Path
 
-from toolkit import (authorization, confirmation, control, coverage, declaration_decisions, e1, environment, feedback,
-                     item_rule, policy, report, review, rust_bridge, secrets_scan, signature)
+from toolkit import (authorization, confirmation, control, coverage, current_versions, declaration_decisions, e1,
+                     environment, feedback, item_rule, policy, report, review, rust_bridge, secrets_scan, signature)
 from toolkit.scan_common import (
     IDENTITY_KIND_GAPS,
     _Granted,
@@ -262,13 +263,18 @@ def _listed_from(path, digest, doc, updated, signed):
     return _Listed({i['item_id']: i for i in doc['items']}, ref)
 
 
-def _list_signature(path, digest, owner):
+def _list_signature(path, digest, owner, current):
     """The owner's signature of the list at path, or {'problem'}: then none of its decisions count (〈定義：確認清單〉
-    簽章, #215)."""
+    簽章, #215). current: the digests of the lists the owner's pointer lists as in force; a list it does not list
+    was replaced, and its decisions do not count either (〈定義：確認清單〉 目前版本, #220)."""
+    pending = '; its decisions do not count in this run, every item is taken as pending'
     try:
-        return signature.verify(path, digest, signature.CONFIRMATION_LIST, owner)
+        signed = signature.verify(path, digest, signature.CONFIRMATION_LIST, owner)
     except signature.SignatureUnusable as e:
-        return {'problem': f'{e}; its decisions do not count in this run, every item is taken as pending'}
+        return {'problem': f'{e}{pending}'}
+    if digest not in current:
+        return {'problem': f'{path} ({digest}) is not one of the current versions the owner signed{pending}'}
+    return signed
 
 
 # 〈定義：確認清單〉 簽章: a list the run generates is signed by nobody yet, and holds no decision to count
@@ -276,13 +282,14 @@ NEW_LIST = {'problem': 'the run generated the list: nothing in it is decided yet
                        'they have reviewed it'}
 
 
-def _load_confirmation_list(manifest, now, owner):
+def _load_confirmation_list(manifest, now, owner, current):
     """Read the referenced list, or prepare a new one when there is none yet (no digest and no
     file; a list referenced with its digest is read even when its file is gone, TK-REQ-004);
     bring it up to date in memory with the S2 template, the scope and `now` (〈定義：確認清單〉 到期).
     Its decisions count only when owner, roles.app_owner of the authorization, signed it (〈定義：確認清單〉 簽章,
     #215); otherwise the run goes by it with every item pending, and the file, when written, keeps what the
-    owner wrote. Returns (_PreparedList, None), or (None, problem): writing happens only once preflight passes
+    owner wrote; so too when current, the digests of the owner's pointer to the lists in force (#220), does not
+    list it. Returns (_PreparedList, None), or (None, problem): writing happens only once preflight passes
     or a test is blocked by an added or changed item of the confirmation list."""
     ref = manifest.get('confirmation_list')
     path = ref.get('path') if isinstance(ref, dict) else None
@@ -298,7 +305,7 @@ def _load_confirmation_list(manifest, now, owner):
         control.outside_source(path, source, 'confirmation list')
         if ref.get('digest'):  # the list existed: read it, even when its file is gone (TK-REQ-004)
             existing = confirmation.read(path, ref['digest'], source)
-            signed = _list_signature(path, ref['digest'], owner)
+            signed = _list_signature(path, ref['digest'], owner, current)
             doc = confirmation.update(existing, template, resources, s1, now=now)
             updated = doc != existing
             counted = (lambda d: d) if 'key_fingerprint' in signed else confirmation.without_decisions
@@ -583,11 +590,19 @@ def _load_authorization(manifest, now):
     problem = authorization.period_problem(doc, now)
     if problem:
         return None, f'test authorization does not cover this run: {problem}'
+    owner = doc['roles']['app_owner']
     try:  # 〈定義：測試授權紀錄〉 簽章 (#215): the application owner's key, from the repository's trusted signers
-        signed = signature.verify(ref['path'], ref['digest'], signature.AUTHORIZATION, doc['roles']['app_owner'])
+        signed = signature.verify(ref['path'], ref['digest'], signature.AUTHORIZATION, owner)
     except signature.SignatureUnusable as e:
         return None, f'test authorization unusable: {e}'
-    return _Granted(doc, dict(ref), signature=signed), None
+    try:  # 〈定義：測試授權紀錄〉 目前版本 (#220): a version the owner has replaced is not authorized any more
+        current = current_versions.read(manifest.get('current_versions'), manifest['target']['project'], owner, now)
+    except current_versions.CurrentVersionsUnusable as e:
+        return None, f'test authorization unusable: {e}'
+    if ref['digest'] not in current['authorizations']:
+        return None, (f'test authorization unusable: {ref["path"]} ({ref["digest"]}) has been superseded: it is not '
+                      f'one of the current versions the owner signed in {current["path"]}')
+    return _Granted(doc, dict(ref), signature=signed, current=current), None
 
 
 def _resource_problems(resources):
@@ -676,8 +691,9 @@ def _preflight(state, now):
     if problem:
         return f'nothing was started: {problem}'
     # A record is stored only once it is read: one that could not be read stays empty in the blocked report.
-    state.granted = _Granted(granted.doc, granted.ref, control.utc_text(now), granted.signature)
-    prepared_list, problem = _load_confirmation_list(manifest, now, granted.doc['roles']['app_owner'])
+    state.granted = dataclasses.replace(granted, checked_at=control.utc_text(now))
+    prepared_list, problem = _load_confirmation_list(manifest, now, granted.doc['roles']['app_owner'],
+                                                     granted.current['confirmation_lists'])
     if problem:
         return f'nothing was started: {problem}'
     state.listed = prepared_list.on_disk

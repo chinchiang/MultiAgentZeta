@@ -85,13 +85,14 @@ class _Granted:
     ref: dict | None = None
     checked_at: str | None = None  # when the run checked it: its start, the `now` of every approval check (#114)
     signature: dict | None = None  # the owner's key that signed it (〈定義：測試授權紀錄〉 簽章, #215)
+    current: dict | None = None  # the owner's pointer that lists it as in force (〈定義：測試授權紀錄〉 目前版本, #220)
 
     def report(self):
         """The authorization as the report shows it. The names in it are declared, not verified (TK-HRV-004); the
         record itself is signed by a key the repository trusts for roles.app_owner (#215)."""
         shown = {k: v for k, v in self.doc.items() if k != 'schema_version'}
         return {**self.ref, **shown, 'extra_approvals': self.doc.get('extra_approvals', []), 'identity_verified': False,
-                'checked_at': self.checked_at, 'signature': self.signature}
+                'checked_at': self.checked_at, 'signature': self.signature, 'current_versions': self.current}
 
 
 @dataclass(frozen=True)

@@ -12,6 +12,12 @@ key, which toolkit/trusted-signers must list (〈定義：測試授權紀錄〉 
 
     ssh-keygen -Y sign -f OWNER_KEY -n MultiAgentZeta-authorization CONTROL_DIR/authorization.json
 
+The owner also writes and signs a pointer to the versions in force, current-versions.json, valid for at most 7 days
+(〈定義：測試授權紀錄〉 目前版本, #220): {"schema_version": "1", "issued_at", "valid_until", "authorizations": [the
+digests of the authorizations in force], "confirmation_lists": [those of the lists]}, signed with
+-n MultiAgentZeta-current-versions. A record it does not list is not current: a run under an authorization it does
+not list starts nothing, and a list it does not list counts none of its decisions.
+
 The tool never signs. The third writes a BuildRecipe template for the
 project: what its files show is filled in, what a person must state is blank, and a run refuses it as it is.
 
@@ -33,6 +39,7 @@ if str(REPO) not in sys.path:
 from toolkit import authorization, control, e1, signature, transport  # noqa: E402
 
 MANIFEST, SALT, AUTHORIZATION, TEMPLATE = 'manifest.json', 'secret-salt.json', 'authorization.json', 'authorization.template.json'
+CURRENT = 'current-versions.json'
 
 
 class Refused(Exception):
@@ -80,6 +87,8 @@ def scaffold(project_dir, control_dir, *, manifest_id='scan-manifest-1', commit=
         'confirmation_list': {'path': str(out / 'confirmation-list.json')},
         # No digest: the record does not exist until the application owner issues it, and no run starts without one
         'authorization': {'path': str(out / AUTHORIZATION), 'digest': None},
+        # 〈定義：測試授權紀錄〉 目前版本 (#220): the owner's signed pointer to the versions in force, by path only
+        'current_versions': {'path': str(out / CURRENT)},
         'secret_salt': {'path': str(salt_path), 'digest': control.file_digest(salt_path)},
         'scope': {
             'endpoints': ['/rest/v1/documents'],
@@ -215,8 +224,9 @@ def main(argv=None):
     for name, path in paths.items():
         print(f'{name}: {path}')
     print(f'next: the application owner fills in {TEMPLATE}, saves it as {AUTHORIZATION}, signs it with '
-          f'ssh-keygen -Y sign -n {signature.AUTHORIZATION} (their key listed in toolkit/trusted-signers), and '
-          f'--reference-authorization puts its digest into {MANIFEST}; no run starts before that', file=sys.stderr)
+          f'ssh-keygen -Y sign -n {signature.AUTHORIZATION} (their key listed in toolkit/trusted-signers), '
+          f'--reference-authorization puts its digest into {MANIFEST}, and they sign {CURRENT} listing it '
+          f'(-n {signature.CURRENT_VERSIONS}, valid at most 7 days); no run starts before that', file=sys.stderr)
     return 0
 
 

@@ -179,7 +179,10 @@ def _authorization_section(doc):
              f'執行者 {_inline(a["roles"]["operator"])}'
              '（身分未經驗證：是宣告的名稱，TK-HRV-004 的經驗證身分目前只用於覆核紀錄）',
              f'- **簽章**：應用負責人 {_inline(a["signature"]["principal"])} 的金鑰 {_code(a["signature"]["key_fingerprint"])}'
-             '（repo 的 trusted-signers 所列；驗證的是紀錄由這把金鑰簽署，紀錄中的名稱仍是宣告的）']
+             '（repo 的 trusted-signers 所列；驗證的是紀錄由這把金鑰簽署，紀錄中的名稱仍是宣告的）',
+             f'- **目前版本**：{_code(a["current_versions"]["path"])}（{_code(a["current_versions"]["digest"])}），'
+             f'{_inline(a["current_versions"]["issued_at"])} 簽發、至 {_inline(a["current_versions"]["valid_until"])}；'
+             '負責人以同一把金鑰簽署，列出這份授權紀錄為目前版本（不在其中的版本即被取代；舊指標在到期前仍可被引用）']
     used = {}
     for e in doc['execution_records']:
         if e.get('approval_id'):

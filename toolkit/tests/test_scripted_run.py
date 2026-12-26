@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from toolkit import environment, report, scan, transport
-from toolkit.tests import scripted
+from toolkit.tests import scripted, signing
 from toolkit.tests.test_e1 import SAMPLES, failing_copy
 from toolkit.tests.test_scan import AUTHORIZATION, DELETE_APPROVAL, TENANT_ITEM, authorized, manifest
 
@@ -990,6 +990,8 @@ class TheAuthorizationIsCheckedAgainBeforeEachSend(unittest.TestCase):
 
     def scan(self, m, **authorization):
         m['authorization'] = authorized(SAMPLES / 'vulnerable', {**AUTHORIZATION, **authorization})
+        # #220: the owner's pointer in force when this clock starts, listing what they signed
+        m['current_versions'] = signing.current_versions(issued_at=self.START - timedelta(hours=1))
         prepare, _ = scripted.prepare_with(scripted.World(attempt=(403, [])))
         rep = scan.run(m, prepare=prepare, wall=self.wall()).report
         self.assertEqual(report.validate(rep), [])
@@ -1037,6 +1039,7 @@ class AnExceptionThatExpiresDuringTheRun(unittest.TestCase):
         m = cases(*specs)
         with mock.patch.object(test_scan, 'EXPIRY', self.EXPIRY):
             m['confirmation_list'] = test_scan.reviewed_list(SAMPLES / 'vulnerable')
+        m['current_versions'] = signing.current_versions(issued_at=self.START - timedelta(hours=1))  # #220
         listed = Path(m['confirmation_list']['path']).read_bytes()
         prepare, _ = scripted.prepare_with(scripted.World(attempt=attempt))
         rep = scan.run(m, prepare=prepare, wall=self.wall()).report

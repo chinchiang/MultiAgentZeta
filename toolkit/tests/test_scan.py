@@ -179,6 +179,7 @@ def manifest(version):
         'requirements': [copy.deepcopy(S1_PUBLIC)],
         'confirmation_list': reviewed_list(project),
         'authorization': authorized(project),
+        'current_versions': {'path': str(signing.POINTER)},  # the owner's versions in force (#220)
         'secret_salt': project_salt(project),
         'scope': copy.deepcopy(SCOPE),
         'limits': copy.deepcopy(LIMITS),
@@ -1227,6 +1228,13 @@ class ConfirmationListInScan(unittest.TestCase):
                 self.assertIn(f'- **簽章**：不成立（{rep["confirmation_list"]["signature"]["problem"]}），本次所有處理都當待確認',
                               report.render_markdown(rep))
 
+    def test_the_decisions_of_a_list_the_owner_no_longer_lists_as_current_do_not_count(self):
+        # #220: signed once, replaced since; the pointer lists another version
+        self.m['current_versions'] = signing.current_versions(confirmation_lists=[])
+        rep = self.blocked(self.m)
+        self.assertIn('is not one of the current versions', rep['confirmation_list']['signature']['problem'])
+        self.assertEqual({r['status'] for r in rep['requirements']}, {'pending'})
+
     def test_a_list_the_run_writes_anew_keeps_what_the_owner_wrote_and_needs_signing_again(self):
         # #215: the file written back is the list brought up to date, with the owner's decisions as they wrote
         # them, never the version this run took as pending; the report says the signature covers the version read
@@ -1763,11 +1771,59 @@ class AuthorizationInScan(unittest.TestCase):
                 self.preflight_blocked(f'test authorization unusable: {Path(ref["path"])}')
                 self.preflight_blocked(reason)
 
+    def test_a_record_the_owner_no_longer_lists_as_current_is_not_started(self):
+        # #220: an older version the owner signed once and has since replaced is not authorized any more
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        cases = {
+            'current_versions (目前版本) is missing': None,
+            'has been superseded': signing.current_versions(authorizations=[]),
+            'expired at': signing.current_versions(issued_at=now - timedelta(days=8)),
+            'more than 7 days after it was issued': signing.current_versions(days=8),
+            'is issued at': signing.current_versions(issued_at=now + timedelta(days=1)),
+            'has no signature': signing.current_versions(signed=False),
+            'is not a signature of app-owner': signing.current_versions(key=signing.new_key('stranger')[0]),
+        }
+        for reason, ref in cases.items():
+            with self.subTest(reason):
+                m = copy.deepcopy(self.m)
+                if ref is None:
+                    del m['current_versions']
+                else:
+                    m['current_versions'] = ref
+                self.preflight_blocked(reason, m)
+
+    def test_a_pointer_that_cannot_be_read_or_is_no_pointer_is_not_started(self):
+        # 〈定義：JSON 檔的巢狀上限〉 and the pointer's shape: refused with a reason, never an exception
+        def written(text, where=None):
+            path = Path(where or tempfile.mkdtemp(dir=CONTROL)) / 'current-versions.json'
+            path.write_text(text, encoding='utf-8')
+            signing._sign(path, signing.signature.CURRENT_VERSIONS)
+            return {'path': str(path)}
+        good = json.loads(Path(signing.POINTER).read_text(encoding='utf-8'))
+        cases = {
+            'cannot be read': written('not json'),
+            'cannot be read: ': written('[' * 5000 + ']' * 5000),
+            'is no pointer to current versions': written(json.dumps({**good, 'extra': 1})),
+            'must be a list of digests': written(json.dumps({**good, 'authorizations': ['sha256:' + 'Z' * 64]})),
+            'inside the sample source': written(json.dumps(good), where=self.tmp.name),
+            'current_versions (目前版本) is missing': {'path': str(signing.POINTER), 'digest': 'sha256:' + '0' * 64},
+        }
+        for reason, ref in cases.items():
+            with self.subTest(reason):
+                m = copy.deepcopy(self.m)
+                m['target']['source_digest'] = e1.source_digest(self.tmp.name)  # it holds the pointer written into it
+                m['current_versions'] = ref
+                self.preflight_blocked(reason, m)
+
     def test_the_report_names_the_key_that_signed_the_authorization(self):
         rep = self.run_scan()
         said = rep['authorization']['signature']
         self.assertEqual(said['principal'], 'app-owner')
         self.assertRegex(said['key_fingerprint'], r'^SHA256:')
+        current = rep['authorization']['current_versions']  # #220: and the pointer that lists it as current
+        self.assertIn(rep['authorization']['digest'], current['authorizations'])
+        self.assertEqual(current['signature']['principal'], 'app-owner')
 
     def test_a_run_outside_the_authorized_period_is_not_started(self):
         self.authorize(valid_from='2026-01-01T00:00:00Z', valid_until='2026-02-01T00:00:00Z', extra_approvals=[])

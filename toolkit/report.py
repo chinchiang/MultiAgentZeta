@@ -12,7 +12,7 @@ from pathlib import Path
 
 import jsonschema
 
-from toolkit import authorization, control, feedback_state, item_rule, policy, secrets_scan, threats
+from toolkit import authorization, control, current_versions, feedback_state, item_rule, policy, secrets_scan, threats
 
 SCHEMA = json.loads((Path(__file__).parent / 'schemas' / 'report-v1.json').read_text(encoding='utf-8'))
 _VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
@@ -1072,6 +1072,16 @@ def _approval_problems(doc):
                         f'(TK-ENV-002, #215)')
     if signed.get('digest') != granted.get('digest'):
         problems.append('authorization: its signature covers other bytes than the record it references (#215)')
+    current = granted.get('current_versions') if isinstance(granted.get('current_versions'), dict) else {}
+    if granted.get('digest') not in (current.get('authorizations') or []):  # 〈定義：測試授權紀錄〉 目前版本 (#220)
+        problems.append('authorization: it is not one of the current versions the owner\'s pointer lists (#220)')
+    lapsed = current_versions.problem(current, checked) if current and checked else None
+    if lapsed:  # 〈定義：測試授權紀錄〉 目前版本: valid when the run checked it
+        problems.append(f'authorization: its current versions were not valid when the run checked them: {lapsed} (#220)')
+    pointer_signed = current.get('signature') if isinstance(current.get('signature'), dict) else {}
+    if pointer_signed.get('principal') != owner or pointer_signed.get('digest') != current.get('digest'):
+        problems.append(f'authorization: its current versions are signed by {pointer_signed.get("principal")}, not by '
+                        f'the application owner {owner!r} over the pointer it names (#220)')
     if checked and start and end and not start <= checked < end and any(e.get('result') in RAN for _, e in records):
         problems.append(f'authorization: checked at {granted["checked_at"]}, outside its period (TK-ENV-001)')
     for i, e in records:
@@ -1137,6 +1147,11 @@ def _requirement_problems(doc):
     if 'key_fingerprint' in signed and signed.get('digest') != listed.get('digest') and listed.get('updated') is not True:
         problems.append('confirmation_list: its signature covers other bytes than the list, which the run did not '
                         'write anew (〈定義：確認清單〉 簽章, #215)')
+    granted = doc.get('authorization') if isinstance(doc.get('authorization'), dict) else {}
+    current = granted.get('current_versions') if isinstance(granted.get('current_versions'), dict) else {}
+    if 'key_fingerprint' in signed and signed.get('digest') not in (current.get('confirmation_lists') or []):
+        problems.append('confirmation_list: the version the run read was not a current version the owner\'s pointer '
+                        'lists, so none of its decisions count (〈定義：確認清單〉 目前版本, #220)')
     if listed and 'key_fingerprint' not in signed:  # 〈定義：確認清單〉 簽章 (#215): no decision of the owner counts
         problems += [f'requirements: {r["id"]!r} is {r.get("status")!r}, but the confirmation list was not signed by '
                      f'the owner, so every item is pending (#215)'
