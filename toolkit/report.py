@@ -506,6 +506,26 @@ def _model_review_problems(doc):
         elif isinstance(d.get('before'), list) and d['after'] != list(dict.fromkeys(map(str, d['before']))):
             problems.append(f'model_review: candidate {c.get("candidate_id")!r}: preconditions_deduplicated after is not its '
                             'preconditions before with the repeats taken out')
+    # #225 (〈定義：模型審查的最小路徑〉 內部格式): the requirement a candidate's id was completed to is the one it
+    # holds, and is that id and @ and more; a refused candidate keeps none of its content. The report's requirements
+    # are some of the list the review was given, not all: they can show a completion was wrong, never that it was right.
+    listed_ids = {r.get('id') for r in doc.get('requirements') or [] if isinstance(r, dict)}
+    for c in candidates:
+        d = c.get('requirement_id_completed')
+        if not isinstance(d, dict):
+            continue
+        if c.get('decision') == 'rejected':
+            problems.append(f'model_review: candidate {c.get("candidate_id")!r}: a refused candidate keeps no requirement_id_completed')
+        elif d.get('after') != c.get('requirement_id'):
+            problems.append(f'model_review: candidate {c.get("candidate_id")!r}: requirement_id_completed after is not its requirement_id')
+        elif not (isinstance(d.get('before'), str) and isinstance(d.get('after'), str)
+                  and d['after'].startswith(d['before'] + '@') and len(d['after']) > len(d['before']) + 1):
+            problems.append(f'model_review: candidate {c.get("candidate_id")!r}: requirement_id_completed after is not before and @ and more')
+        elif d['before'] in listed_ids:
+            problems.append(f'model_review: candidate {c.get("candidate_id")!r}: requirement_id_completed before is one of the requirements')
+        elif any(isinstance(r, str) and r.startswith(d['before'] + '@') and r != d['after'] for r in listed_ids):
+            problems.append(f'model_review: candidate {c.get("candidate_id")!r}: requirement_id_completed after is not the only requirement '
+                            'that before and @ begin')
     # TK-DAT-006: the evidence queue is the groups that were not accepted.
     queue = sorted(str(q.get('group_id')) for q in (reviewed or {}).get('evidence_queue') or [] if isinstance(q, dict))
     if queue != sorted(str(g.get('group_id')) for g in grouped if g.get('status') != 'accepted'):

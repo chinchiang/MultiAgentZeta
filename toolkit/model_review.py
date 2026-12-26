@@ -315,7 +315,7 @@ def evidence_missing(candidate, files, inventory, requirements):
 def without_repeated_preconditions(candidate):
     """The candidate with the repeats taken out of its preconditions, each value kept where it first came, and
     {'before', 'after'} when any were taken out, else None, before the gate (TK-REV-020). Why this change to
-    what a model wrote, and only this one besides masking: 〈定義：模型審查的最小路徑〉 內部格式 (#224)."""
+    what a model wrote, one of the two besides masking: 〈定義：模型審查的最小路徑〉 內部格式 (#224)."""
     before = candidate.get('preconditions') if isinstance(candidate, dict) else None
     if not isinstance(before, list) or not all(isinstance(v, str) for v in before):
         return candidate, None
@@ -323,6 +323,20 @@ def without_repeated_preconditions(candidate):
     if after == before:
         return candidate, None
     return {**candidate, 'preconditions': after}, {'before': before, 'after': after}
+
+
+def with_completed_requirement(candidate, requirements):
+    """The candidate with the requirement of the confirmation list its requirement id and @ begin, when the id is
+    not one of the list's and exactly one is, and {'before', 'after'}; else the candidate as it is and None (#225,
+    〈定義：模型審查的最小路徑〉 內部格式), before the gate (TK-REV-020). With none or more than one, the gate
+    decides on the id as written."""
+    before = candidate.get('requirement_id') if isinstance(candidate, dict) else None
+    if not isinstance(before, str) or not before or before in requirements:
+        return candidate, None
+    matches = [r for r in requirements if isinstance(r, str) and r.startswith(before + '@')]
+    if len(matches) != 1:
+        return candidate, None
+    return {**candidate, 'requirement_id': matches[0]}, {'before': before, 'after': matches[0]}
 
 
 def gate(candidate, task, files, inventory, requirements, checklist):
@@ -662,6 +676,7 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
         tasks.append(record)
         for n, (part_idx, candidate) in enumerate(raw, 1):
             candidate, deduplicated = without_repeated_preconditions(candidate)
+            candidate, completed = with_completed_requirement(candidate, requirements)
             decision, reason = gate(candidate, task, files, inventory, requirements, review_bundle['checklist'])
             shown = candidate if isinstance(candidate, dict) else {}
             kept = decision != 'rejected'
@@ -682,6 +697,7 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                                'claim': shown.get('claim') if decision != 'rejected' and isinstance(shown.get('claim'), str) else None,
                                'confidence': shown.get('confidence') if decision != 'rejected' else None,
                                'preconditions_deduplicated': deduplicated if decision != 'rejected' else None,
+                               'requirement_id_completed': completed if decision != 'rejected' else None,
                                'missing': missing, 'path': path_state(candidate, files) if kept else None})
     found = groups(candidates)
     rejected = sum(c['decision'] == 'rejected' for c in candidates)

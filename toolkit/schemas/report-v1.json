@@ -547,9 +547,12 @@
               "required": ["candidate_id", "task_id", "bundle_version", "family", "decision", "reason", "checklist_item",
                            "root_cause", "object_ref", "requirement_id", "suggested_template", "location", "preconditions",
                            "claim", "confidence", "missing", "path", "group_id", "adapter_id", "input_digest", "injection_signals",
-                           "preconditions_deduplicated"],
+                           "preconditions_deduplicated", "requirement_id_completed"],
               "properties": {
                 "part": {"type": "integer", "minimum": 1},
+                "requirement_id_completed": {"description": "#225 (〈定義：模型審查的最小路徑〉 內部格式): the requirement id as the model wrote it and the one requirement of the confirmation list it and @ begin, which the candidate was given before the gate; null when nothing was given or the candidate was refused.",
+                                             "oneOf": [{"type": "null"}, {"type": "object", "additionalProperties": false, "required": ["before", "after"],
+                                                                          "properties": {"before": {"$ref": "#/$defs/text"}, "after": {"$ref": "#/$defs/text"}}}]},
                 "preconditions_deduplicated": {"description": "#224 (〈定義：模型審查的最小路徑〉 內部格式): the preconditions as the model wrote them and with the repeats taken out before the gate; null when none repeated or the candidate was refused.",
                                                "oneOf": [{"type": "null"}, {"type": "object", "additionalProperties": false, "required": ["before", "after"],
                                                                             "properties": {"before": {"type": "array", "minItems": 2, "not": {"uniqueItems": true}, "items": {"$ref": "#/$defs/text"}},

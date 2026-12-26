@@ -400,6 +400,9 @@ def _model_review_section(doc):
         if c['preconditions_deduplicated']:  # #224: taken out before the gate
             d = c['preconditions_deduplicated']
             lines.append(f'    - 前置條件去掉重複值：{_codes(d["before"])} → {_codes(d["after"])}（在門檻之前，#224）')
+        if c['requirement_id_completed']:  # #225: given before the gate
+            d = c['requirement_id_completed']
+            lines.append(f'    - 需求識別碼補上資源：{_code(d["before"])} → {_code(d["after"])}（確認清單中唯一符合者，在門檻之前，#225）')
         if c['claim']:
             lines.append(f'    - 模型的主張（原文，僅供閱讀，不參與任何判定）：{_inline(c["claim"])}')
     merged = [g for g in reviewed['groups'] if len(g['members']) > 1]

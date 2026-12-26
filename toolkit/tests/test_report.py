@@ -443,6 +443,52 @@ class RepeatedPreconditions(unittest.TestCase):
                 self.assertTrue(any(said in p for p in report.validate(doc)), report.validate(doc))
 
 
+class RequirementSuffix(unittest.TestCase):
+    """#225: the record says which requirement a candidate's id was completed to before the gate."""
+    def run_with_short_id(self):
+        """A run's report with one candidate, recorded as completed from S2-OWNER-ONLY. The scripted run's list holds
+        S2-OWNER-ONLY@announcements too, so the run itself would not complete it (test_requirement_completion.py does)."""
+        from toolkit.tests.test_model_review_path import CANDIDATE, blocks, output, recorded, scan_with
+        doc, _ = scan_with(recorded(documents=blocks(output([CANDIDATE], **{'CL-AUTHZ-OBJ-001': 'candidate'}))))
+        candidate = doc['model_review']['candidates'][0]
+        candidate['requirement_id_completed'] = {'before': 'S2-OWNER-ONLY', 'after': 'S2-OWNER-ONLY@documents'}
+        return doc, candidate
+
+    def test_the_report_is_valid_and_the_markdown_says_before_and_after(self):
+        doc, _ = self.run_with_short_id()
+        self.assertEqual(report.validate(doc), [])
+        self.assertIn('需求識別碼補上資源：`S2-OWNER-ONLY` → `S2-OWNER-ONLY@documents`', report.render_markdown(doc))
+
+    def test_a_completion_the_report_shows_was_not_the_only_one_is_invalid(self):
+        """The report's requirements hold S2-TENANT-ISOLATION@documents: a candidate completed from S2-TENANT-ISOLATION
+        to another id cannot have had the only one."""
+        doc, candidate = self.run_with_short_id()
+        self.assertIn('S2-TENANT-ISOLATION@documents', [r['id'] for r in doc['requirements']])
+        candidate.update(requirement_id='S2-TENANT-ISOLATION@announcements')
+        candidate['requirement_id_completed'] = {'before': 'S2-TENANT-ISOLATION', 'after': 'S2-TENANT-ISOLATION@announcements'}
+        self.assertTrue(any('not the only requirement' in p for p in report.validate(doc)), report.validate(doc))
+
+    def test_a_candidate_record_without_the_field_is_invalid(self):
+        doc, candidate = self.run_with_short_id()
+        del candidate['requirement_id_completed']
+        self.assertTrue(report.validate(doc))
+
+    def test_what_was_given_is_what_the_record_says(self):
+        for change, said in ((lambda c, d: d.update(after='S2-TENANT-ISOLATION@documents'), 'after is not its requirement_id'),
+                             (lambda c, d: d.update(before='S2-OWNER'), 'after is not before and @'),
+                             # what the report's own requirements show: before is one of them, or another begins like after
+                             (lambda c, d: (d.update(before='S2-TENANT-ISOLATION@documents', after='S2-TENANT-ISOLATION@documents@x'),
+                                            c.update(requirement_id='S2-TENANT-ISOLATION@documents@x')),
+                              'before is one of the requirements'),
+                             (lambda c, d: c.update(decision='rejected', reason='x', location=None, preconditions=None, claim=None,
+                                                    confidence=None, path=None, group_id=None, preconditions_deduplicated=None),
+                              'a refused candidate keeps no requirement_id_completed')):
+            with self.subTest(said=said):
+                doc, candidate = self.run_with_short_id()
+                change(candidate, candidate['requirement_id_completed'])
+                self.assertTrue(any(said in p for p in report.validate(doc)), report.validate(doc))
+
+
 class Authorization(unittest.TestCase):
     """〈定義：測試授權紀錄〉 in the report (TK-ENV-001, TK-ENV-002, TK-ENV-006)."""
 
