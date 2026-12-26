@@ -94,16 +94,17 @@
                            "version": {"type": "integer", "minimum": 1},
                            "allowed_tests": {"type": "array", "items": {"$ref": "#/$defs/text"}, "minItems": 1,
                                              "description": "Given for a 合法例外 only: the tests on the item judged by allow; rule is the one of every other test (TK-DYN-003)."},
-                           "expiry": {"type": "string", "description": "Expiry time of the 合法例外."}}
+                           "expiry": {"type": "string", "description": "Expiry time of the 合法例外."},
+                           "expired_during_run": {"const": true, "description": "〈定義：確認清單〉 到期 (#219): the 合法例外 expired after the run started and before one of its tests was sent. The allowed cases it lets run were blocked from then on, and findings sent after it are at most evidence_pending; the list in the control zone is not rewritten, and the next run resets the item to pending."}}
           }
         }
       }
     },
     "authorization": {
-      "description": "〈定義：測試授權紀錄〉 the run was authorized by: its control-zone reference and content. The names in it are declared, not verified (identity_verified false, TK-HRV-004).",
+      "description": "〈定義：測試授權紀錄〉 the run was authorized by: its control-zone reference and content. The names in it are declared, not verified (identity_verified false, TK-HRV-004); the record is signed by the key the repository's trusted signers list for roles.app_owner (signature, #215).",
       "type": "object",
       "required": ["path", "digest", "targets", "environment", "data_scope", "valid_from", "valid_until", "operations",
-                   "roles", "issued_by", "issued_at", "extra_approvals", "identity_verified", "checked_at"],
+                   "roles", "issued_by", "issued_at", "extra_approvals", "identity_verified", "checked_at", "signature", "current_versions"],
       "additionalProperties": false,
       "properties": {
         "path": {"$ref": "#/$defs/text"},
@@ -127,7 +128,19 @@
                          "reason": {"$ref": "#/$defs/text"}, "valid_until": {"$ref": "#/$defs/text"}}}},
         "identity_verified": {"const": false},
         "checked_at": {"description": "When the run checked the record: its start, the time every extra approval was checked against (#114).",
-                       "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"}
+                       "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"},
+        "signature": {"$ref": "#/$defs/signature"},
+        "current_versions": {
+          "description": "〈定義：測試授權紀錄〉 目前版本 (#220): the owner's signed pointer to the versions in force, which lists this authorization; valid for at most 7 days after it was issued. validate() requires the authorization's digest among authorizations, and a confirmation list whose decisions counted among confirmation_lists.",
+          "type": "object", "additionalProperties": false,
+          "required": ["path", "digest", "issued_at", "valid_until", "authorizations", "confirmation_lists", "signature"],
+          "properties": {"path": {"$ref": "#/$defs/text"},
+                         "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+                         "issued_at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"}, "valid_until": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"},
+                         "authorizations": {"type": "array", "items": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}},
+                         "confirmation_lists": {"type": "array", "items": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}},
+                         "signature": {"$ref": "#/$defs/signature"}}
+        }
       }
     },
     "candidate_declarations": {
@@ -258,7 +271,7 @@
     "confirmation_list": {
       "description": "〈定義：確認清單〉: the list this run used or handed over, in the control zone. digest is the file as it is after the run: a list the run generated or updated (updated true) needs the owner's review and a new ScanManifest reference.",
       "type": "object",
-      "required": ["path", "digest", "list_version", "updated", "s2_template", "summary", "out_of_scope", "single_approval"],
+      "required": ["path", "digest", "list_version", "updated", "s2_template", "summary", "out_of_scope", "single_approval", "signature"],
       "additionalProperties": false,
       "properties": {
         "path": {"$ref": "#/$defs/text"},
@@ -292,6 +305,12 @@
           "description": "〈定義：第二人核准〉 單人核准: the S2 items in scope whose relaxation (not applicable, or a 合法例外) no second person has approved or rejected (TK-REQ-014). validate() requires it to be the single approvals of relaxations.",
           "type": "array",
           "items": {"$ref": "#/$defs/text"}
+        },
+        "signature": {
+          "description": "〈定義：確認清單〉 簽章 (#215): the owner's key that signed the list this run read, or why it did not (no signature, another key, a list the run generated); then none of its decisions counted and every item was taken as pending. validate() refuses a decision in requirements without a signature.",
+          "oneOf": [{"$ref": "#/$defs/signature"},
+                    {"type": "object", "additionalProperties": false, "required": ["problem"],
+                     "properties": {"problem": {"$ref": "#/$defs/text"}}}]
         }
       }
     },
@@ -445,6 +464,7 @@
         "else": {"properties": {"disposition": {"const": "held"}}}
       }
     },
+    "project_secrets": {"$ref": "#/properties/model_review/oneOf/1/properties/secrets/properties/project"},
     "model_review": {
       "description": "〈定義：模型審查的最小路徑〉 (TK-REV-014, TK-REV-019, TK-REV-020, TK-MOD-006, TK-MOD-013): null when no model was given to the run. Otherwise the review bundle version and the digests of its parts, the adapter and the model families asked, the limits of a single family, one record per review task and every candidate with where the gate sent it. A task's coverage comes from facts only: full when an answer in the internal format came back for the whole slice, blocked for anything else. item_states are the model's own words: they are no coverage and no evidence of safety.",
       "oneOf": [{"type": "null"}, {
@@ -479,13 +499,13 @@
                          "then": {"required": ["omitted_symbols"], "properties": {"omitted_symbols": {"minItems": 1}}}}],
               "type": "object", "unevaluatedProperties": false,
               "required": ["task_id", "kind", "unit", "slice_digest", "bundle_version", "adapter_id", "family", "outcome",
-                           "detail", "coverage", "item_states", "secrets", "input_digest", "injection_signals"],
+                           "detail", "coverage", "item_states", "secrets", "input_digest", "injection_signals", "answering_model"],
               "properties": {
                 "task_id": {"$ref": "#/$defs/text"}, "kind": {"enum": ["entry", "database"]}, "unit": {"$ref": "#/$defs/text"},
                 "slice_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
                 "bundle_version": {"type": "string", "pattern": "^rb-[0-9a-f]{12}$"},
                 "adapter_id": {"$ref": "#/$defs/text"}, "family": {"$ref": "#/$defs/text"},
-                "outcome": {"enum": ["answered", "refusal", "empty", "truncated", "rate_limited", "timeout", "unavailable", "format_error", "secret_scan_failed"]},
+                "outcome": {"enum": ["answered", "refusal", "empty", "truncated", "rate_limited", "timeout", "unavailable", "format_error", "model_mismatch", "secret_scan_failed"]},
                 "input_digest": {"description": "TK-PIJ-005: the digest of exactly what the worker was sent (after masking); null when nothing was sent.",
                                  "type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
                 "injection_signals": {"description": "TK-PIJ-004: text of the slice (input) or of the answer (output) that reads like an instruction. A signal for review: it changes no decision.",
@@ -496,9 +516,10 @@
                             "type": "object", "additionalProperties": false, "required": ["sent", "input_masked", "output_masked"],
                             "properties": {"sent": {"type": "boolean"}, "input_masked": {"type": "integer", "minimum": 0}, "output_masked": {"type": "integer", "minimum": 0}}},
                 "detail": {"type": ["string", "null"]},
+                "answering_model": {"$ref": "#/$defs/answering_model"},
                 "coverage": {"enum": ["full", "partial", "blocked"]},
                 "parts": {"type": "array", "minItems": 2, "items": {
-                  "type": "object", "additionalProperties": false, "required": ["sent", "input_digest", "outcome", "item_states"],
+                  "type": "object", "additionalProperties": false, "required": ["sent", "input_digest", "outcome", "item_states", "answering_model"],
                   "properties": {"sent": {"type": "boolean"},
                                  "item_states": {"description": "TK-REV-019: what this part said of each checklist item, as it said it; empty when the part got no answer.",
                                                  "type": "array", "items": {
@@ -506,7 +527,8 @@
                                    "properties": {"item_id": {"$ref": "#/$defs/text"}, "state": {"enum": ["candidate", "checked_none", "undetermined"]},
                                                   "reason": {"type": "string"}}}},
                                  "input_digest": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
-                                 "outcome": {"enum": ["answered", "refusal", "empty", "truncated", "rate_limited", "timeout", "unavailable", "format_error", "secret_scan_failed"]}}}},
+                                 "answering_model": {"$ref": "#/$defs/answering_model"},
+                                 "outcome": {"enum": ["answered", "refusal", "empty", "truncated", "rate_limited", "timeout", "unavailable", "format_error", "model_mismatch", "secret_scan_failed"]}}}},
                 "omitted_symbols": {"type": "array", "items": {"$ref": "#/$defs/text"}},
                 "item_states": {"type": "array", "items": {
                   "type": "object", "additionalProperties": false, "required": ["item_id", "state"],
@@ -576,14 +598,15 @@
                                                                "properties": {"file": {"$ref": "#/$defs/text"}, "reason": {"$ref": "#/$defs/text"}}}},
                   "findings": {"type": "array", "items": {
                     "type": "object", "additionalProperties": false,
-                    "required": ["type", "file", "kind", "line", "fingerprint", "rule_version", "validity", "frontend"],
+                    "required": ["type", "file", "kind", "line", "fingerprint", "rule_version", "validity", "frontend", "detection", "exposure"],
                     "properties": {"type": {"type": "string", "pattern": "^[a-z_]+$"}, "file": {"$ref": "#/$defs/text"},
                                    "kind": {"enum": ["source", "config", "build_artifact"]}, "line": {"type": "integer", "minimum": 1},
                                    "fingerprint": {"type": "string", "pattern": "^[0-9a-f]{16}$"}, "rule_version": {"$ref": "#/$defs/text"},
-                                   "validity": {"const": "assumed_valid"}, "frontend": {"type": "boolean"}}}}
+                                   "validity": {"const": "assumed_valid"}, "frontend": {"type": "boolean"},
+                                   "detection": {"const": "detected"}, "exposure": {"enum": ["potentially_exposed", "unverified"]}}}}
                 },
                 "if": {"properties": {"scanned": {"const": true}}},
-                "then": {"required": ["rule_version", "ignored", "files", "not_scanned", "findings"], "properties": {"problem": {"type": "null"}}},
+                "then": {"required": ["rule_version", "ignored", "skipped_directories", "files", "not_scanned", "findings"], "properties": {"problem": {"type": "null"}}},
                 "else": {"properties": {"problem": {"type": "string", "minLength": 1}}}
               }
             }
@@ -796,10 +819,18 @@
     "coverage": {"$ref": "#/$defs/coverage"}
   },
   "$defs": {
+    "signature": {
+      "description": "〈定義：測試授權紀錄〉 簽章 (#215): the key that signed a control-zone record, as ssh-keygen -Y verify gave it: the principal the trusted signers list it for, its SHA-256 fingerprint, and the digest of the bytes it signed (the record as the run read it; a list the run wrote anew has another digest and needs signing again).",
+      "type": "object", "additionalProperties": false, "required": ["principal", "key_fingerprint", "digest"],
+      "properties": {"principal": {"$ref": "#/$defs/text"},
+                     "key_fingerprint": {"type": "string", "pattern": "^SHA256:[A-Za-z0-9+/]{43}$"},
+                     "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}
+    },
     "candidate_source": {"type": "object", "additionalProperties": false, "required": ["group_id", "run_id", "confirmer", "decided_at", "reason"],
                         "properties": {"group_id": {"$ref": "#/$defs/text"}, "run_id": {"type": ["string", "null"]}, "confirmer": {"type": ["string", "null"]},
                                        "decided_at": {"type": ["string", "null"]}, "reason": {"type": ["string", "null"]}}},
     "text": {"type": "string", "minLength": 1},
+    "answering_model": {"description": "#222, TK-MOD-007: the model the response says answered it, masked and cut like detail; null when nothing was answered or the response names none. A task whose response does not confirm the registered model is model_mismatch.", "type": ["string", "null"]},
     "attempts": {
       "description": "〈定義：環境建置的量測〉: how often a part was attempted and how often it completed.",
       "type": "object", "additionalProperties": false, "required": ["attempts", "successes"],
@@ -922,6 +953,10 @@
         "candidate": {"$ref": "#/$defs/candidate_source"},
         "approval_id": {
           "description": "〈定義：測試授權紀錄〉: the extra approval that let the test past the authorization; it is one of authorization.extra_approvals (TK-ENV-001).",
+          "$ref": "#/$defs/text"
+        },
+        "authorization_checked_at": {
+          "description": "〈定義：測試授權紀錄〉 涵蓋每個測試 (#216): when the authorization was checked again, just before the test was sent (ISO 8601 UTC). A test this run sent has it; validate() requires the time to be in the authorized period and the extra approval it names unexpired then.",
           "$ref": "#/$defs/text"
         },
         "fault": {

@@ -10,6 +10,7 @@ from toolkit.tests.test_model_review_path import CANDIDATE, DOCUMENTS, ITEMS, RE
 class ModelRegistryTests(unittest.TestCase):
     """TK-MOD-001, TK-MOD-010: externalized registry; missing fields prevent dispatch."""
 
+    # TK-MOD-001
     def test_default_registry_loads_and_validates(self):
         reg = model_registry.load_registry()
         self.assertTrue(reg['models'])
@@ -17,6 +18,7 @@ class ModelRegistryTests(unittest.TestCase):
             with self.subTest(model=entry.get('id')):
                 self.assertEqual(model_registry.entry_problems(entry), [])
 
+    # TK-MOD-010
     def test_missing_any_required_field_blocks_dispatch(self):
         base = model_registry.find_model(model_registry.load_registry(), 'replay-v1')
         for field in model_registry.REQUIRED_FIELDS:
@@ -38,6 +40,40 @@ class ModelRegistryTests(unittest.TestCase):
         no_struct['structured_output']['supported'] = False
         ok2, _ = model_registry.check_capabilities(no_struct, now='2026-11-30T00:00:00Z')
         self.assertFalse(ok2)
+
+
+class AnEndpointTheOperatorGives(unittest.TestCase):
+    """TK-MOD-001: an intranet endpoint is the operator's to give, not the public registry's: an entry names the
+    environment variable that holds it (env:NAME), and the URL is read when the entry is used."""
+
+    def test_an_env_endpoint_is_read_from_the_environment_when_the_entry_is_used(self):
+        from unittest import mock
+        entry = {'id': 'x', 'endpoint': 'env:MAZ_TEST_ENDPOINT'}
+        with mock.patch.dict('os.environ', {'MAZ_TEST_ENDPOINT': 'https://llm.example.internal/v1/chat/completions'}):
+            self.assertEqual(model_registry.with_endpoint(entry)['endpoint'],
+                             'https://llm.example.internal/v1/chat/completions')
+        self.assertEqual(entry['endpoint'], 'env:MAZ_TEST_ENDPOINT')  # the registry entry is left as it is
+
+    def test_an_env_endpoint_whose_variable_is_unset_is_refused(self):
+        from unittest import mock
+        with mock.patch.dict('os.environ', {}, clear=True), self.assertRaisesRegex(ValueError, 'MAZ_TEST_ENDPOINT is not set'):
+            model_registry.with_endpoint({'id': 'x', 'endpoint': 'env:MAZ_TEST_ENDPOINT'})
+
+    def test_a_url_endpoint_is_used_as_it_is(self):
+        entry = model_registry.find_model(model_registry.load_registry(), 'gemini-3.8-flash')
+        self.assertEqual(model_registry.with_endpoint(entry), entry)
+
+    def test_the_intranet_entries_name_their_endpoint_by_variable_and_their_adapter(self):
+        for name, model_id in (('intranet-glm', 'glm'), ('intranet-qwen35', 'qwen35'),
+                               ('intranet-deepseek', 'deepseek')):
+            with self.subTest(name=name):
+                entry = model_registry.find_model(model_registry.load_registry(), name)
+                self.assertEqual(model_registry.entry_problems(entry), [])
+                self.assertEqual(entry['model_id'], model_id)  # the name the service takes, not LiteLLM's openai/…
+                self.assertTrue(entry['endpoint'].startswith('env:'))  # no intranet host in this public file
+                self.assertIs(adapters.PROVIDERS[entry['provider']], adapters.OpenAICompatAdapter)
+        self.assertEqual(model_registry.entry_problems(
+            model_registry.find_model(model_registry.load_registry(), 'gemini-3.8-flash')), [])
 
 
 class CapabilityCheckTests(unittest.TestCase):

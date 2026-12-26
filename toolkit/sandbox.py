@@ -12,6 +12,7 @@ mounted and no variable of this process is passed in. The container is removed w
 The record is free of command output except for the last lines of each command, which are untrusted text.
 """
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -22,6 +23,7 @@ from toolkit import transport
 
 USER = '65534:65534'  # nobody: no account of the host, no capability
 SOURCE, WORK = '/src', '/work'
+CONTROLLER_FORMAT = '{{.MemoryLimit}} {{.CPUCfsQuota}} {{.PidsLimit}}'
 LIMIT_NAMES = ('cpus', 'memory_mb', 'pids', 'disk_mb', 'seconds')
 DEFAULT = {'cpus': 2, 'memory_mb': 2048, 'pids': 256, 'disk_mb': 1024, 'seconds': 600}
 MAXIMUM = {'cpus': 4, 'memory_mb': 8192, 'pids': 1024, 'disk_mb': 4096, 'seconds': 3600}
@@ -34,6 +36,11 @@ NOT_COVERED = (
     'the CPU limit slows a build down, it does not end it; the time limit ends it (TK-SBX-003)',
     'no download is possible in the sandbox: a build that fetches packages fails (TK-SBX-004)',
 )
+
+
+def controllers_available(code, output):
+    # Rootless Docker can silently ignore resource flags. Require explicit support (TK-SBX-003).
+    return code == 0 and output.split() == ['true', 'true', 'true']
 
 
 def limits(resources):
@@ -73,7 +80,7 @@ def _docker(args, timeout=60):
     """(exit code, output) of a short Docker command; (None, why) when it did not complete."""
     try:
         r = subprocess.run(['docker', *args], capture_output=True, text=True, timeout=timeout,
-                           env=transport.child_env(), start_new_session=True)  # #118: no terminal signal
+                           env=transport.docker_env(), start_new_session=True)  # #118: no terminal signal
     except (subprocess.TimeoutExpired, OSError, UnicodeDecodeError) as e:
         return None, type(e).__name__
     return r.returncode, (r.stdout + r.stderr).strip()
@@ -85,7 +92,7 @@ def _bounded(argv, timeout):
     build's, and a build may print without end."""
     try:
         p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             env=transport.child_env(), start_new_session=True)  # #118: no terminal signal
+                             env=transport.docker_env(), start_new_session=True)  # #118: no terminal signal
     except OSError as e:
         return 127, type(e).__name__
     kept = deque()
@@ -166,6 +173,7 @@ def _limit_hit(name, failed):
     return None
 
 
+# TK-ARC-002: keep build code outside the control and observer zones.
 def run(project_dir, name, image, commands, limit):
     """Run the build commands, in order, in one sandbox named `name` from `image` (a reference with its digest).
 
@@ -176,8 +184,14 @@ def run(project_dir, name, image, commands, limit):
     the first command that did not. `removed` says whether the container is gone."""
     record = {'image': image, 'user': USER, 'network': 'none', 'limits': dict(limit),
               'not_covered': list(NOT_COVERED), 'commands': [], 'problem': None, 'removed': False}
+    if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+', name):
+        record.update(problem=f'invalid sandbox container name: {name!r}', removed=True)
+        return record
     if ',' in str(project_dir):
         record.update(problem='the source path holds a comma and cannot be mounted', removed=True)
+        return record
+    if not controllers_available(*_docker(['info', '--format', CONTROLLER_FORMAT])):
+        record.update(problem='Docker cannot confirm memory, CPU and PID limits before build', removed=True)
         return record
     _docker(['rm', '-f', name])
     try:
@@ -206,5 +220,5 @@ def run(project_dir, name, image, commands, limit):
     finally:
         _docker(['kill', name])
         _docker(['rm', '-f', name])
-        code, listed = _docker(['ps', '-a', '--filter', f'name=^{name}$', '--format', '{{.Names}}'])
+        code, listed = _docker(['ps', '-a', '--filter', f'name=^{re.escape(name)}$', '--format', '{{.Names}}'])
         record['removed'] = code == 0 and not listed

@@ -8,12 +8,13 @@ by the environment tests against a real Supabase stack.
 import shutil
 import subprocess
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from toolkit import environment, report, scan, transport
-from toolkit.tests import scripted
+from toolkit.tests import scripted, signing
 from toolkit.tests.test_e1 import SAMPLES, failing_copy
-from toolkit.tests.test_scan import AUTHORIZATION, authorized, manifest
+from toolkit.tests.test_scan import AUTHORIZATION, DELETE_APPROVAL, TENANT_ITEM, authorized, manifest
 
 
 def one_case(test_id, **changes):
@@ -975,6 +976,115 @@ class WhenTheEnvironmentCannotBeDestroyed(unittest.TestCase):
         self.assertEqual(rep['cleanup'], {'environment': 'destroyed', 'leftovers': []})
 
 
+class TheAuthorizationIsCheckedAgainBeforeEachSend(unittest.TestCase):
+    """〈定義：測試授權紀錄〉 涵蓋每個測試 (#216, TK-ENV-001, TK-ENV-002): the period and the extra approval a test
+    runs under are checked when the run starts and again just before the test is sent. One that has ended by
+    then blocks the test unsent; the tests before it stand, and the run goes on to its cleanup."""
+
+    START = datetime(2026, 11, 1, 10, 0, tzinfo=timezone.utc)
+
+    def wall(self):
+        """A wall clock one hour on each time it is read: the run's start, then once before each send."""
+        moments = iter(self.START + timedelta(hours=n) for n in range(100))
+        return lambda: next(moments)
+
+    def scan(self, m, **authorization):
+        m['authorization'] = authorized(SAMPLES / 'vulnerable', {**AUTHORIZATION, **authorization})
+        # #220: the owner's pointer in force when this clock starts, listing what they signed
+        m['current_versions'] = signing.current_versions(issued_at=self.START - timedelta(hours=1))
+        prepare, _ = scripted.prepare_with(scripted.World(attempt=(403, [])))
+        rep = scan.run(m, prepare=prepare, wall=self.wall()).report
+        self.assertEqual(report.validate(rep), [])
+        return rep, {e['test_id']: e for e in rep['execution_records']}
+
+    def test_a_period_that_ends_between_two_tests_blocks_the_later_one_unsent(self):
+        until = {'valid_from': '2026-11-01T09:00:00Z', 'valid_until': '2026-11-01T11:30:00Z', 'extra_approvals': []}
+        one, _ = self.scan(cases(('READ-other-tenant', 'READ-1', {})), **until)
+        rep, by = self.scan(cases(('READ-other-tenant', 'READ-1', {}), ('READ-other-tenant', 'READ-2', {})), **until)
+        self.assertEqual((by['READ-1']['result'], by['READ-1']['authorization_checked_at']),
+                         ('passed', '2026-11-01T11:00:00Z'))
+        self.assertEqual(by['READ-2']['result'], 'blocked')
+        self.assertIn('the authorized period ended before the test was sent', by['READ-2']['error'])
+        self.assertNotIn('authorization_checked_at', by['READ-2'])
+        self.assertEqual(rep['limits']['requests'], one['limits']['requests'])  # READ-2 sent nothing
+        self.assertEqual(rep['status'], 'partial')  # some tests have no definite result: not completed
+
+    def test_an_approval_that_expires_during_the_run_blocks_only_the_tests_that_rest_on_it(self):
+        approval = {**DELETE_APPROVAL, 'valid_until': '2026-11-01T11:30:00Z'}
+        _, by = self.scan(cases(('READ-other-tenant', 'READ-1', {}), ('DELETE-other-tenant', 'DELETE-1', {}),
+                                ('READ-other-tenant', 'READ-2', {})), extra_approvals=[approval])
+        self.assertEqual(by['DELETE-1']['result'], 'blocked')
+        self.assertIn('APR-DELETE expired at 2026-11-01T11:30:00Z, before the test was sent', by['DELETE-1']['error'])
+        self.assertNotIn('approval_id', by['DELETE-1'])
+        self.assertEqual([by[t]['result'] for t in ('READ-1', 'READ-2')], ['passed', 'passed'])
+        self.assertEqual(by['READ-2']['authorization_checked_at'], '2026-11-01T13:00:00Z')
+
+
+class AnExceptionThatExpiresDuringTheRun(unittest.TestCase):
+    """〈定義：確認清單〉 到期 (#219, TK-DYN-003, TK-REQ-003, TK-ENV-002): a 合法例外 is judged again just before each
+    test is sent. Expired by then, the allowed cases it lets run are blocked unsent, and a finding of a later test
+    on its item is at most 證據待補, as on the pending item the next run resets it to; the list is not rewritten."""
+
+    START = datetime(2026, 11, 1, 10, 0, tzinfo=timezone.utc)
+    EXPIRY = '2026-11-01T11:30:00Z'  # after the first test is sent (11:00), before the second (12:00)
+
+    def wall(self):
+        """A wall clock one hour on each time it is read: the run's start, then once before each send."""
+        moments = iter(self.START + timedelta(hours=n) for n in range(100))
+        return lambda: next(moments)
+
+    def scan(self, *specs, attempt=(200, [{'title': 'MARK-A-ALICE-PRIVATE', 'body': 'b'}])):
+        from unittest import mock
+        from toolkit.tests import test_scan
+        m = cases(*specs)
+        with mock.patch.object(test_scan, 'EXPIRY', self.EXPIRY):
+            m['confirmation_list'] = test_scan.reviewed_list(SAMPLES / 'vulnerable')
+        m['current_versions'] = signing.current_versions(issued_at=self.START - timedelta(hours=1))  # #220
+        listed = Path(m['confirmation_list']['path']).read_bytes()
+        prepare, _ = scripted.prepare_with(scripted.World(attempt=attempt))
+        rep = scan.run(m, prepare=prepare, wall=self.wall()).report
+        self.assertEqual(report.validate(rep), [])
+        self.assertEqual(Path(m['confirmation_list']['path']).read_bytes(), listed)  # not rewritten in the run
+        return rep, {e['test_id']: e for e in rep['execution_records']}
+
+    def test_an_allowed_case_after_the_expiry_is_blocked_unsent(self):
+        rep, by = self.scan(('READ-other-tenant', 'READ-1', {}), ('SHARED-READ-other-tenant', 'SHARED-READ-other-tenant', {}))
+        self.assertEqual(by['SHARED-READ-other-tenant']['result'], 'blocked')
+        self.assertIn(f'the 合法例外 of confirmation item {TENANT_ITEM} expired at {self.EXPIRY}, before the test '
+                      f'was sent', by['SHARED-READ-other-tenant']['error'])
+        one, _ = self.scan(('READ-other-tenant', 'READ-1', {}))
+        self.assertEqual(rep['limits']['requests'], one['limits']['requests'])  # the allowed case sent nothing
+        item = next(r for r in rep['requirements'] if r['id'] == TENANT_ITEM)
+        self.assertEqual(item['confirmation']['expired_during_run'], True)
+        self.assertIn('本次執行中到期', report.render_markdown(rep))
+
+    def test_a_finding_sent_after_the_expiry_is_at_most_evidence_pending(self):
+        def status_of(rep, test_id):
+            ids = {e['id'] for e in rep['execution_records'] if e['test_id'] == test_id}
+            return [f['status'] for f in rep['findings'] if ids & set(f['execution_record_ids'])]
+        before, _ = self.scan(('READ-other-tenant', 'READ-1', {}))  # sent at 11:00, before the expiry
+        self.assertEqual(status_of(before, 'READ-1'), ['confirmed'])
+        after, _ = self.scan(('UPDATE-other-tenant', 'UPDATE-1', {}), ('READ-other-tenant', 'READ-2', {}))  # READ-2 at 12:00
+        self.assertEqual(status_of(after, 'READ-2'), ['evidence_pending'])
+
+    def test_a_finding_proved_before_the_expiry_stays_confirmed_when_a_later_record_joins_it(self):
+        # the same attempt with the other API key format, after the expiry, adds its record to the same finding
+        rep, by = self.scan(('READ-other-tenant', 'READ-1', {}),
+                            ('READ-other-tenant', 'READ-1-publishable', {'api_key': 'publishable'}))
+        ids = {by['READ-1']['id'], by['READ-1-publishable']['id']}
+        joined = [f for f in rep['findings'] if ids <= set(f['execution_record_ids'])]
+        self.assertEqual([f['status'] for f in joined], ['confirmed'])
+
+    def test_with_no_expiry_in_the_run_nothing_changes(self):
+        from unittest import mock
+        with mock.patch.object(self, 'EXPIRY', '2099-01-01T00:00:00Z'):
+            rep, by = self.scan(('READ-other-tenant', 'READ-1', {}), ('SHARED-READ-other-tenant', 'SHARED-READ-other-tenant', {}),
+                                attempt=(200, []))
+        self.assertNotEqual(by['SHARED-READ-other-tenant']['result'], 'blocked')
+        item = next(r for r in rep['requirements'] if r['id'] == TENANT_ITEM)
+        self.assertNotIn('expired_during_run', item['confirmation'])
+
+
 def passing_read(version='vulnerable'):
     """A one-test plan on a sample, answered the way a correct policy answers: the other tenant's read is denied."""
     m = manifest(version)
@@ -1007,9 +1117,9 @@ class TheCoverageComesFromTheInventory(unittest.TestCase):
     def test_the_rates_of_one_passed_case(self):
         m, world = passing_read()
         cov = run(m, world)[0]['coverage']
-        self.assertEqual((cov['denominator'], cov['executed'], cov['valid_judgements'], cov['unsupported']), (11, 1, 1, 10))
-        self.assertAlmostEqual(cov['effective_judgement_rate'], 1 / 11)
-        self.assertAlmostEqual(cov['tool_support_rate'], 1 / 11)
+        self.assertEqual((cov['denominator'], cov['executed'], cov['valid_judgements'], cov['unsupported']), (15, 1, 1, 14))
+        self.assertAlmostEqual(cov['effective_judgement_rate'], 1 / 15)
+        self.assertAlmostEqual(cov['tool_support_rate'], 1 / 15)
         self.assertEqual(cov['required_test_completion_rate'], 1)
         self.assertEqual((cov['excluded'], cov['rejected_exclusions']), ([], []))
 
@@ -1071,7 +1181,7 @@ class ExclusionsComeFromTheScanManifest(unittest.TestCase):
 
     def test_a_complete_exclusion_takes_its_item_out_of_the_denominator_and_is_reported(self):
         rep, cov = self.coverage_with([self.ROUTES])
-        self.assertEqual((cov['denominator'], cov['unsupported']), (10, 9))
+        self.assertEqual((cov['denominator'], cov['unsupported']), (14, 13))
         self.assertEqual((cov['excluded'], cov['rejected_exclusions'], cov['excluded_record_ids']), ([self.ROUTES], [], []))
         self.assertIn('nextjs-routes', {u['scope'] for u in cov['unsupported_items']})  # still listed, not hidden
         self.assertIn('排除：`nextjs-routes`', report.render_markdown(rep))
@@ -1081,16 +1191,16 @@ class ExclusionsComeFromTheScanManifest(unittest.TestCase):
             for incomplete in ({k: v for k, v in self.ROUTES.items() if k != field}, {**self.ROUTES, field: '  '}):
                 with self.subTest(field=field, given=field in incomplete):
                     _, cov = self.coverage_with([incomplete])
-                    self.assertEqual((cov['denominator'], cov['excluded']), (11, []))
+                    self.assertEqual((cov['denominator'], cov['excluded']), (15, []))
                     self.assertEqual(cov['rejected_exclusions'], [{'ref': 'nextjs-routes', 'problem': f'missing {field}'}])
         _, cov = self.coverage_with([{**self.ROUTES, 'ref': 'public.no_such_table'}])
-        self.assertEqual((cov['denominator'], cov['excluded']), (11, []))
+        self.assertEqual((cov['denominator'], cov['excluded']), (15, []))
         self.assertEqual(cov['rejected_exclusions'], [{'ref': 'public.no_such_table', 'problem': 'not in the inventory'}])
 
     def test_excluding_everything_a_test_exercises_leaves_its_record_out_and_names_it(self):
         rep, cov = self.coverage_with([{**self.ROUTES, 'ref': ref} for ref in self.DOCUMENT_READ])
         self.assertEqual(cov['excluded_record_ids'], [rep['execution_records'][0]['id']])
-        self.assertEqual((cov['denominator'], cov['executed']), (10, 0))
+        self.assertEqual((cov['denominator'], cov['executed']), (14, 0))
         self.assertIsNone(cov['required_test_completion_rate'])
         self.assertEqual(cov['states']['required_test_completion_rate'], 'not_applicable')
         self.assertEqual(rep['execution_records'][0]['result'], 'passed')  # the test still ran and is still reported
@@ -1098,7 +1208,7 @@ class ExclusionsComeFromTheScanManifest(unittest.TestCase):
 
     def test_excluding_only_part_of_what_a_test_exercises_keeps_its_record(self):
         _, cov = self.coverage_with([{**self.ROUTES, 'ref': 'public.documents'}])
-        self.assertEqual((cov['excluded_record_ids'], cov['denominator'], cov['executed']), ([], 11, 1))
+        self.assertEqual((cov['excluded_record_ids'], cov['denominator'], cov['executed']), ([], 15, 1))
 
     def test_exclusions_of_the_wrong_shape_block_the_run_in_preflight(self):
         for wrong, said in (('nextjs-routes', 'must be a list'),
@@ -1122,7 +1232,7 @@ class ExclusionsComeFromTheScanManifest(unittest.TestCase):
                 if exclusions is not None:
                     m['scope']['exclusions'] = exclusions
                 cov = run(m, world)[0]['coverage']
-                self.assertEqual((cov['denominator'], cov['excluded'], cov['excluded_record_ids']), (11, [], []))
+                self.assertEqual((cov['denominator'], cov['excluded'], cov['excluded_record_ids']), (15, [], []))
 
 
 class DuplicateTestIdsAreRefusedInPreflight(unittest.TestCase):
@@ -1211,8 +1321,8 @@ class EnvironmentSupportMatrixAndKnownDifferences(unittest.TestCase):
         cov = rep['coverage']
         self.assertEqual(cov['claim'], 'known_scope_only')
         self.assertIn(f'environment:{bad_ver}', {u['scope'] for u in cov['unsupported_items']})
-        # 2 scheduled tests (1 blocked, 1 unsupported) + 11 unsupported scopes (10 fixed + 1 environment) = 13
-        self.assertEqual((cov['denominator'], cov['blocked'], cov['unsupported'], cov['executed']), (13, 1, 12, 0))
+        # 2 scheduled tests (1 blocked, 1 unsupported) + 15 unsupported scopes (14 fixed + 1 environment) = 17
+        self.assertEqual((cov['denominator'], cov['blocked'], cov['unsupported'], cov['executed']), (17, 1, 16, 0))
         self.assertIn('支援矩陣外版本', res.markdown)
         self.assertIn(bad_ver, res.markdown)
 
@@ -1235,7 +1345,9 @@ class DisclosureInNonTargetRowsAndNonArrayBodies(unittest.TestCase):
                 self.assertFalse(rec['checks']['no_disclosure_or_change'])
                 self.assertEqual(len(rep['findings']), 1)
                 self.assertEqual(rep['findings'][0]['status'], 'confirmed')
-                self.assertNotIn('secret', str(rep))
+                # The local scan adds project_secrets metadata. No raw response value may be retained.
+                for value in attempt[1][0].values():
+                    self.assertNotIn(value, str(rep))
 
     def test_marker_in_json_object_array_or_plain_text_under_any_status_fails_and_creates_finding(self):
         marker = 'MARK-A-ALICE-PRIVATE'

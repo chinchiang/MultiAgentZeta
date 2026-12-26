@@ -11,6 +11,7 @@
 # after both digests matched: a failed or interrupted fetch leaves no DEST_DIR/supabase behind (TK-SUP-002).
 # The matrix pins the Linux x86_64 build only. Progress goes to stderr; stdout carries only the path.
 set -eu
+umask 077
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 dest=${1:-"$repo/scratch/tools/sbcli"}
 matrix="$repo/toolkit/support-matrix.json"
@@ -33,7 +34,7 @@ else
   tmp=$(mktemp -d "$dest/.fetch.XXXXXX")
   trap 'rm -rf "$tmp"' EXIT
   echo "fetching supabase-cli $ver into $dest" >&2
-  curl -fsSL -o "$tmp/cli.tar.gz" "https://github.com/supabase/cli/releases/download/v$ver/supabase_linux_amd64.tar.gz"
+  curl --fail --silent --show-error --location --proto '=https' --max-time 300 -o "$tmp/cli.tar.gz" "https://github.com/supabase/cli/releases/download/v$ver/supabase_linux_amd64.tar.gz"
   echo "$archive_sha  $tmp/cli.tar.gz" | sha256sum -c - >&2
   tar -xzf "$tmp/cli.tar.gz" -C "$tmp" supabase
   echo "$binary_sha  $tmp/supabase" | sha256sum -c - >&2

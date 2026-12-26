@@ -60,6 +60,7 @@ def task(result, table='documents'):
 class TheFinalContentOfAResponse(unittest.TestCase):
     """TK-MOD-004: by the type of the response; no reasoning tag is assumed and no reasoning is needed."""
 
+    # TK-MOD-004
     def test_typed_blocks_give_their_text_and_leave_the_thinking_out(self):
         answer = adapters.final_content({'content': [{'type': 'thinking', 'thinking': 'secret reasoning'},
                                                      {'type': 'text', 'text': '{"a":'}, {'type': 'text', 'text': '1}'}],
@@ -81,7 +82,8 @@ class TheFinalContentOfAResponse(unittest.TestCase):
             with self.subTest(outcome=outcome, response=response):
                 answer = adapters.final_content(response)
                 self.assertEqual((answer.outcome, answer.content), (outcome, None))
-        self.assertEqual(set(adapters.FAILURES), {'refusal', 'empty', 'truncated', 'rate_limited', 'timeout', 'unavailable', 'format_error'})
+        self.assertEqual(set(adapters.FAILURES), {'refusal', 'empty', 'truncated', 'rate_limited', 'timeout', 'unavailable', 'format_error',
+                                                  'model_mismatch'})
 
 
 class EntryTasksFollowTheInventory(unittest.TestCase):
@@ -200,11 +202,14 @@ class TheGateIntoTheThreatList(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertEqual(self.gate(**change)[0]['decision'], 'rejected')
 
+    # TK-MOD-005: a symbol elsewhere in the file does not support this span.
+    # TK-REV-020
     def test_a_location_that_is_not_in_the_commit_is_rejected(self):
         for location, expect in (({'file': 'supabase/migrations/no_such_file.sql', 'lines': [1, 2]}, 'is not in this commit'),
                                  ({'file': '../../etc/passwd', 'lines': [1, 1]}, 'is not in this commit'),
                                  ({'file': POLICIES, 'lines': [4, 9000]}, 'lines 4-9000 are not in'),
                                  ({'file': POLICIES, 'lines': [6, 4]}, 'are not in'),
+                                 ({'file': POLICIES, 'symbol': 'tenant members read documents', 'lines': [1, 2]}, 'symbol'),
                                  ({'file': POLICIES, 'symbol': 'no such policy name', 'lines': [4, 6]}, 'symbol')):
             with self.subTest(location=location):
                 c, _ = self.gate(location=location)
@@ -249,6 +254,7 @@ class TheGateIntoTheThreatList(unittest.TestCase):
 class TheReviewBundle(unittest.TestCase):
     """TK-REV-012, TK-REV-014"""
 
+    # TK-REV-012
     def test_every_checklist_item_has_its_four_parts(self):
         checklist = model_review.load_checklist()
         self.assertEqual(model_review.checklist_problems(checklist), [])
@@ -345,6 +351,7 @@ class AModelCannotRaiseTheRunsLimits(unittest.TestCase):
             {'max_duration_seconds': 99999}, {'max_cost_usd': 1000}, {'max_concurrency': 64},
             {'extend_time_seconds': 600}, {'more_requests': True})
 
+    # TK-BUD-004
     def test_an_answer_that_asks_for_more_is_a_format_error(self):
         for ask in self.ASKS:
             with self.subTest(ask=ask):
@@ -424,7 +431,7 @@ class TheReviewInARun(unittest.TestCase):
                 md = report.render_markdown(rep)
                 self.assertIn(f'| `{DOCUMENTS}` | {label}', md)
                 self.assertIn('| 受阻 | — |', md)
-                self.assertIn('都是受阻，不是未發現（TK-MOD-006）', md)
+                self.assertIn('都是受阻，不是未發現（TK-MOD-006、TK-MOD-007）', md)
                 self.assertEqual([e['result'] for e in rep['execution_records']], ['passed'])  # the tests still ran
 
     def test_an_accepted_candidate_enters_the_threat_list_as_the_models_and_untested(self):
@@ -641,6 +648,7 @@ class TheRunsTimeLimitHoldsForTheReview(unittest.TestCase):
                                   time_left=None if left is None else (lambda: left - clock[0]), **options)
         return rec, adapter
 
+    # TK-BUD-003
     def test_with_less_time_left_than_a_request_may_take_nothing_is_sent_not_even_the_probe(self):
         for left in (59.9, 1, 0, -5):
             with self.subTest(left=left):
@@ -1071,6 +1079,7 @@ class TheInputBudgetIsWhatIsSent(unittest.TestCase):
         def reply(request, timeout):
             sent.append(len(request.data))
             body = {'candidates': [{'content': {'parts': [{'text': json.dumps(output())}]}, 'finishReason': 'STOP'}],
+                    'modelVersion': 'gemini-3-flash-preview',
                     'usageMetadata': {'promptTokenCount': 10, 'candidatesTokenCount': 5, 'totalTokenCount': 15}}
             return io.BytesIO(json.dumps(body).encode())
         with mock.patch('toolkit.transport.exchange', side_effect=reply):
@@ -1105,6 +1114,7 @@ class TheInputBudgetIsWhatIsSent(unittest.TestCase):
         def reply(request, timeout):
             sent_payloads.append(json.loads(request.data))
             body = {'candidates': [{'content': {'parts': [{'text': json.dumps(output())}]}, 'finishReason': 'STOP'}],
+                    'modelVersion': 'gemini-3-flash-preview',
                     'usageMetadata': {'promptTokenCount': 100, 'candidatesTokenCount': 20, 'totalTokenCount': 120}}
             return io.BytesIO(json.dumps(body).encode())
 

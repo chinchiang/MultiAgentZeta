@@ -1,0 +1,14 @@
+{
+  "auth": {
+    "sha256": "6dd965f1ab16cea5e3d848e738acd953f89ad9683c093d0754a5abfc50580cf2",
+    "path": "usr/local/bin/auth",
+    "version": "2.200.0-maz.1",
+    "layer": "sha256:60df83fd01220750ae09138205207171ead88ce70ef0fad7395f8a4616cec4f6"
+  },
+  "rest": {
+    "sha256": "44204ddf9556b0d0ee96138b27c2cfb5d39c218a321c5ebc47be107535789a45",
+    "path": "bin/postgrest",
+    "version": "16.8-maz.3",
+    "base_id": "sha256:471ab3e35906f71ebb52d4c36a68269a16e203571b9ea87d7f2261edf605aebe"
+  }
+}

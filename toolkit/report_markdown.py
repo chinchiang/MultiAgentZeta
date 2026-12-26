@@ -68,8 +68,13 @@ from toolkit.report import (
     PACKAGE_STATUS_LABELS,
     PACKAGE_ITEM_LABELS,
     INCOMPLETE_NOTE,
+    ACCEPTANCE_MODE_LABELS,
+    INDEPENDENT_REVIEW_LABELS,
+    BASELINE_LABELS,
+    CONFIDENCE_LABELS,
     ACCEPTANCE_OVERALL_LABELS,
     ACCEPTANCE_RESULT_LABELS,
+    GROUP_CASE_LABELS,
     ACCEPTANCE_GROUP_LABELS,
     ACCEPTANCE_EXPECTED_LABELS,
     ACCEPTANCE_KIND_LABELS,
@@ -85,9 +90,16 @@ from toolkit.report import (
 # Every text of a report that a person or a file outside the toolkit wrote (a ScanManifest, a BuildRecipe, a
 # control-zone record, the platform) goes through one of these before it reaches the Markdown (TK-EVD-002).
 
+# One pass, so no escape is escaped again: the backslash is escaped too, or `\![x](url)` would come out as `\\![x](url)`,
+# a literal backslash followed by an image. Brackets and `!` are escaped wherever they are, which leaves no image, link
+# or link reference definition (`[r]: url`) to the text, and `<`, `>`, `&` leave no raw HTML, autolink or entity.
+_INLINE_ESCAPES = str.maketrans({'\\': '\\\\', '[': '\\[', ']': '\\]', '!': '\\!',
+                                 '&': '&amp;', '<': '&lt;', '>': '&gt;'})
+
+
 def _inline(text):
-    """Single-line escaped text safe in Markdown prose (no line break and no raw HTML, TK-EVD-002)."""
-    return ' '.join(str(text).split()).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    """Single-line escaped text safe in Markdown prose: no line break, no raw HTML, no image and no link (TK-EVD-002)."""
+    return ' '.join(str(text).split()).translate(_INLINE_ESCAPES)
 
 
 def _code(text):
@@ -122,7 +134,8 @@ def _confirmation_summary(listed):
              f'- **確認清單**：{_code(listed["path"])} v{_inline(listed["list_version"])}（{_code(listed["digest"])}）'
              + ('；本次產生或更新，待負責人處理：處理其中待確認的項目，再以此路徑與摘要更新 ScanManifest 的引用'
                 if listed['updated'] else ''),
-             f'- **S2 範本**：{_code(t["policy_template_id"])} v{_inline(t["version"])}（{_code(t["digest"])}）', '',
+             f'- **S2 範本**：{_code(t["policy_template_id"])} v{_inline(t["version"])}（{_code(t["digest"])}）',
+             *_list_signature_lines(listed), '',
              '| 來源 | ' + ' | '.join(REVIEW_LABELS.values()) + ' |',
              '| :--- |' + ' ---: |' * len(REVIEW_LABELS)]
     for source, counts in listed['summary'].items():
@@ -131,6 +144,19 @@ def _confirmation_summary(listed):
     if listed['single_approval']:
         lines.append('- 單人核准（放寬預設的不適用與合法例外，尚無第二人核准，TK-REQ-014）：'
                      + _codes(listed['single_approval']))
+    return lines
+
+
+def _list_signature_lines(listed):
+    """The lines on the owner's signature of the list the run read (〈定義：確認清單〉 簽章, #215), and that a list
+    the run wrote anew needs signing again."""
+    signed = listed['signature']
+    if 'key_fingerprint' not in signed:
+        return [f'- **簽章**：不成立（{_inline(signed["problem"])}），本次所有處理都當待確認']
+    lines = [f'- **簽章**：應用負責人 {_inline(signed["principal"])} 的金鑰 {_code(signed["key_fingerprint"])}']
+    if signed['digest'] != listed['digest']:
+        lines.append(f'- 簽章涵蓋的是本次讀取的版本（{_code(signed["digest"])}）；本次寫回的版本須由負責人審閱後重新簽署，'
+                     '否則下一次執行不採用其中的處理')
     return lines
 
 
@@ -151,7 +177,12 @@ def _authorization_section(doc):
              '- **允許操作**：' + _operations(a['operations']),
              f'- **簽發**：{_inline(a["issued_by"])} {_inline(a["issued_at"])}；應用負責人 {_inline(a["roles"]["app_owner"])}，'
              f'執行者 {_inline(a["roles"]["operator"])}'
-             '（身分未經驗證：是宣告的名稱，TK-HRV-004 的經驗證身分目前只用於覆核紀錄）']
+             '（身分未經驗證：是宣告的名稱，TK-HRV-004 的經驗證身分目前只用於覆核紀錄）',
+             f'- **簽章**：應用負責人 {_inline(a["signature"]["principal"])} 的金鑰 {_code(a["signature"]["key_fingerprint"])}'
+             '（repo 的 trusted-signers 所列；驗證的是紀錄由這把金鑰簽署，紀錄中的名稱仍是宣告的）',
+             f'- **目前版本**：{_code(a["current_versions"]["path"])}（{_code(a["current_versions"]["digest"])}），'
+             f'{_inline(a["current_versions"]["issued_at"])} 簽發、至 {_inline(a["current_versions"]["valid_until"])}；'
+             '負責人以同一把金鑰簽署，列出這份授權紀錄為目前版本（不在其中的版本即被取代；舊指標在到期前仍可被引用）']
     used = {}
     for e in doc['execution_records']:
         if e.get('approval_id'):
@@ -283,7 +314,11 @@ def _secrets_lines(found):
              + (f'沒有送出的任務：{_codes(found["not_sent"])}（受阻，未改送原文，TK-SEC-002）。' if found['not_sent'] else '')
              + '找到的機密一律視為仍然有效，工具不以任何方式拿它去登入或驗證（TK-SEC-006）。',
              *[f'  - {_inline(x)}' for x in found['limitations']]]
-    project = found['project']
+    return lines + _project_secret_lines(found['project'])
+
+
+def _project_secret_lines(project):
+    lines = []
     if not project['scanned']:
         return lines + [f'  - 專案檔案的機密掃描沒有完成：{_inline(project["problem"])}。沒有掃描不代表沒有機密。']
     files = '、'.join(f'{SECRET_KIND_LABELS[k]} {project["files"][k]} 個' for k in ('source', 'config', 'build_artifact'))
@@ -293,7 +328,8 @@ def _secrets_lines(found):
     lines.append('  - 忽略規則清單：' + '；'.join(f'{_code(i["pattern"])}（{_inline(i["reason"])}）' for i in project['ignored']))
     lines.append(f'  - 專案檔案中的機密：{len(project["findings"])} 處' + ('。' if project['findings'] else '（規則沒有命中不代表沒有機密）。'))
     for f in project['findings']:
-        front = '；**出現在前端產物：瀏覽器可下載，視同資料庫可被任意存取（TK-SEC-011）**' if f['frontend'] else ''
+        front = ('；**可能出現在前端產物，尚未驗證是否可下載（TK-SEC-011）**'
+                 if f.get('exposure') == 'potentially_exposed' else '；公開狀態未驗證')
         lines.append(f'    - {_code(f["type"])}：{_code(f["file"])} 第 {f["line"]} 行（{SECRET_KIND_LABELS[f["kind"]]}），'
                      f'指紋 {_code(f["fingerprint"])}，視為有效{front}')
     return lines
@@ -332,7 +368,7 @@ def _model_review_section(doc):
     lines += ['- **單一模型家族的限制（TK-MOD-013）**：',
               *[f'  - {_inline(x)}' for x in reviewed['limitations']],
               f'- **審查任務**：{len(reviewed["tasks"])} 個，完整審查 {full} 個、部分審查 {partial} 個、受阻 {blocked_cnt} 個。'
-              '拒答、空回應、截斷、限流、逾時、端點不可用與格式錯誤都是受阻，不是未發現（TK-MOD-006）。', '',
+              '拒答、空回應、截斷、限流、逾時、端點不可用、格式錯誤與應答模型不符都是受阻，不是未發現（TK-MOD-006、TK-MOD-007）。', '',
               '| 任務 | 結果 | 審查狀態 | 模型逐項的說法（不計入覆蓋率，不是安全證據） |', '| :--- | :--- | :--- | :--- |']
     for t in reviewed['tasks']:
         said = '、'.join(f'{_tcode(i["item_id"])} {ITEM_STATE_LABELS[i["state"]]}' for i in t['item_states']) or '—'
@@ -852,6 +888,8 @@ def render_markdown(doc):
             if c.get('allowed_tests'):
                 state += ('（合法例外：放行 ' + _codes(c['allowed_tests'], cell=True)
                           + f'，到期 {_cell(c.get("expiry", "（未填）"))}）')
+            if c.get('expired_during_run'):  # #219: blocked from then on; the list is reset by the next run
+                state += '（本次執行中到期，之後的放行測試受阻；下一次執行重設為待確認）'
             who = f'{_cell(c["by"])} {_cell(c["at"])}' if c['by'] else '（未確認）'
             lines.append(f'| {_tcode(r["id"])} v{_cell(c["version"])} | {r["source"]} | {_cell(r["statement"])} '
                          f'| {state} | {who} |')
@@ -863,6 +901,8 @@ def render_markdown(doc):
         lines += _authorization_section(doc)
 
     lines += _observations_section(doc)
+    if 'project_secrets' in doc:
+        lines += ['', '## 專案機密掃描（本機，未呼叫模型）', ''] + _project_secret_lines(doc['project_secrets'])
     lines += _model_review_section(doc)
     lines += _threats_section(doc)
     lines += _relaxations_section(doc)
@@ -911,13 +951,43 @@ def render_markdown(doc):
 
 
 
+def _seal_line(seals):
+    """The line on whether the seal of each report was authenticated by the control zone's key (〈定義：v0.1 驗收〉
+    命令列 seals, #218); none for a record that says nothing of it or was given no report."""
+    if not seals:
+        return []
+    lone = sorted(name for name, state in seals.items() if state != 'authenticated')
+    if not lone:
+        return ['- **封存鑑別**：每份報告的封存紀錄都經控制區金鑰鑑別']
+    return [f'- **封存鑑別**：未經控制區金鑰鑑別：{_codes(lone)}（只核對了內容摘要，能寫入輸出目錄的人可以連同封存紀錄一起改寫）']
+
+
 def render_acceptance_markdown(record):
     """The acceptance record as Markdown (TK-VAL-003, TK-VAL-004): what the set is, how many cases each group
     has, which case was not met, and what a pass does not mean. No ratio is shown: the groups are finite sets."""
-    lines = ['# 工具包驗收紀錄', '',
-             f'- **整體結果**：{ACCEPTANCE_RESULT_LABELS[record["result"]]}',
+    decision = []
+    if 'mode' in record:
+        mode = ACCEPTANCE_MODE_LABELS[record['mode']]
+        decision.append(f'- **{mode}驗收**：{ACCEPTANCE_RESULT_LABELS[record["decision"]]}')
+        if 'independent_review' in record:
+            review = record['independent_review']
+            decision.append(f'- **逐條獨立覆核** {INDEPENDENT_REVIEW_LABELS[review["result"]]}')
+            if review.get('receipt'):
+                receipt = review['receipt']
+                decision.append(f'- 覆核者 {receipt["reviewer"]}，到期日 {_code(receipt["expires"])}，'
+                                f'決定摘要 {_code(receipt["decision"])}')
+            state = BASELINE_LABELS[record['baseline']['decision']]
+            decision.append(f'- **已知缺口基準線** {state}')
+        if 'confidence' in record:
+            verdict = CONFIDENCE_LABELS[record['confidence']['result']]
+            decision.append(f'- **分組信賴區間（Wilson 95%）** {verdict}')
+        if record['blockers']:
+            decision.append(f'- **發布受阻項目**：{_codes(record["blockers"])}')
+    lines = ['# 工具包驗收紀錄', '', *decision,
+             f'- **已評估群組結果**：{ACCEPTANCE_RESULT_LABELS[record["result"]]}',
              *([f'- **階段驗收狀態**：{ACCEPTANCE_OVERALL_LABELS[record["overall_status"]]}'] if 'overall_status' in record else []),
              f'- **工具包版本**：{_code(record["toolkit_version"])}，產生時間 {_code(record["created_at"])}',
+             *_seal_line(record.get('seals')),
              '', '> 本紀錄只說明下列驗收集合的結果。集合全部通過，表示這些案例通過，'
              '不表示對集合以外的未知漏洞有任何偵測率（TK-VAL-003）。各群組是有限案例集合：'
              '任一案例不符即該群組未通過，不以比例或平均判定（TK-VAL-004）。',
@@ -931,6 +1001,8 @@ def render_acceptance_markdown(record):
                      + (f'{_code(run["run_id"])} | {RUN_LABELS[run["status"]]} |' if not run['problem']
                         else f'（無） | 沒有可用的報告：{_inline(run["problem"])} |'))
     lines += ['', '## 各驗收群組', '']
+    if 'controls_commit' in record:
+        lines += [f'補充案例的提交為 {_code(record["controls_commit"])}。個別測試名稱與結果列於 acceptance.json。', '']
     for group in record['groups']:
         lines.append(f'### {group["group"]} {ACCEPTANCE_GROUP_LABELS[group["group"]]}：{ACCEPTANCE_RESULT_LABELS[group["result"]]}')
         lines += ['', f'- **案例數**：{group["cases"]} 個，其中 {group["met"]} 個符合']
@@ -962,6 +1034,15 @@ def render_acceptance_markdown(record):
     for c in record['components']:
         cells = [_code(c[f]) if c[f] else '（未固定）' for f in ('component', 'version', 'source', 'digest')]
         lines.append(f'| {ACCEPTANCE_KIND_LABELS[c["kind"]]} | ' + ' | '.join(cells) + ' |')
+    if 'group_evidence' in record:
+        lines += ['', '## 本機、回放與 E1 補充案例', '',
+                  '下表只核對指定案例。條文須另行逐項驗收，仍待獨立覆核。', '',
+                  '| 群組 | 名稱 | 必做條文數 | 指定案例數 | 案例結果 |',
+                  '| --- | --- | ---: | ---: | --- |']
+        for name, item in record['group_evidence']['groups'].items():
+            result = GROUP_CASE_LABELS[item.get('case_result', 'not_evaluated')]
+            lines.append(f'| {_code(name)} | {_inline(item["name"])} | {len(item["requirements"])} | '
+                         f'{len(item["cases"])} | {result} |')
     lines += ['', '## 待處理事項', '']
     lines += [f'- {ACCEPTANCE_OPEN_LABELS[item]}' for item in record['open_items']] or ['- （無）']
     lines += ['', '## 本紀錄未評估的範圍', '']

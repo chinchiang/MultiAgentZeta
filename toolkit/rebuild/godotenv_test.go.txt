@@ -1,0 +1,43 @@
+package godotenv
+
+import (
+    "os"
+    "path/filepath"
+    "strings"
+    "testing"
+)
+
+// Local references stay literal in Auth's pinned fork. Use synthetic data only.
+func TestAuthLiteralReferences(t *testing.T) {
+    t.Setenv("MAZ_MARK", "process")
+    for _, raw := range []string{"$MAZ_MARK", "${MAZ_MARK}", "$(MAZ_MARK)", "$MISSING"} {
+        for _, q := range []string{"", "'", "\""} {
+            values, err := Parse(strings.NewReader("MAZ_MARK=file\nTARGET=" + q + raw + q + "\n"))
+            if err != nil || values["TARGET"] != raw || os.Getenv("MAZ_MARK") != "process" {
+                t.Fatal("unexpected interpolation or process modification")
+            }
+        }
+    }
+}
+
+func TestAuthLoadPrecedence(t *testing.T) {
+    t.Setenv("MAZ_MARK", "process")
+    t.Setenv("MAZ_DEST", "original")
+    file := filepath.Join(t.TempDir(), "fixture")
+    write := func(text string) {
+        if err := os.WriteFile(file, []byte(text), 0600); err != nil {
+            t.Fatal(err)
+        }
+    }
+    write("MAZ_MARK=file\nMAZ_DEST=$MAZ_MARK\n")
+    if Load(file) != nil || os.Getenv("MAZ_MARK") != "process" {
+        t.Fatal("Load changed a pre-existing setting")
+    }
+    if Overload(file) != nil || os.Getenv("MAZ_MARK") != "file" || os.Getenv("MAZ_DEST") != "$MAZ_MARK" {
+        t.Fatal("Overload did not preserve the literal setting")
+    }
+    write("MAZ_MARK=changed\nBROKEN=\"unterminated\n")
+    if Overload(file) == nil || os.Getenv("MAZ_MARK") != "file" {
+        t.Fatal("invalid input partially applied")
+    }
+}

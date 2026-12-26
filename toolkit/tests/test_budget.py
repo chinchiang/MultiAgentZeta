@@ -8,6 +8,7 @@ from toolkit import budget
 class InputBudgetTests(unittest.TestCase):
     """TK-REV-006, TK-REV-007, TK-REV-008, TK-REV-009."""
 
+    # TK-REV-007
     def test_budget_too_small_for_mandatory_prefix_is_blocked(self):
         sections = {
             'instructions_and_schema': 'A' * 50,
@@ -19,6 +20,7 @@ class InputBudgetTests(unittest.TestCase):
         self.assertEqual(res['status'], 'blocked')
         self.assertEqual(res['slices'], [])
 
+    # TK-REV-009
     def test_oversized_slice_splits_deterministically_and_repeats_header(self):
         sections = {
             'instructions_and_schema': 'I' * 20,
@@ -31,10 +33,13 @@ class InputBudgetTests(unittest.TestCase):
         res = budget.assemble_slices(sections, budget=150)
         self.assertEqual(res['status'], 'split')
         self.assertEqual(len(res['slices']), 2)
+        self.assertEqual([part for sl in res['slices'] for part in sl['data_access_code']],
+                         sections['data_access_code'])
         for sl in res['slices']:
             self.assertEqual(sl['instructions_and_schema'][0]['content'], 'I' * 20)
             self.assertEqual(sl['entry_code'][0]['content'], 'E' * 20)
 
+    # TK-REV-008
     def test_unfit_symbol_is_omitted_and_disclosed_as_partial(self):
         sections = {
             'instructions_and_schema': 'I' * 20,

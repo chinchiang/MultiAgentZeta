@@ -60,11 +60,12 @@ def _template_ref(template):
 
 
 def generate(template, resources, s1_entries):
-    """A new confirmation list: every item pending, review fields empty, version 1 (TK-REQ-001).
+    """A new confirmation list: every item pending, review fields empty, version 1 (TK-REQ-001, TK-REQ-015).
 
     resources are the resources under test as scope.resources gives them, {name, impact}.
     """
     in_scope = _s2_items(template, resources) + _s1_items(s1_entries, resources)
+    # TK-REQ-015: no pre-approval when generating the list.
     produced = {i['item_id'] for i in in_scope}
     unknown = [{'name': r, 'impact': []} for e in s1_entries for r in e['resources']]  # not under test: no categories
     out = [i for i in _s1_items(s1_entries, unknown) if i['item_id'] not in produced]
@@ -110,7 +111,7 @@ def update(existing, template, resources, s1_entries, *, now):
         else:
             items.append(_next_version(old, **new, out_of_scope=False))
     items += [_new(i) for i in fresh.values()]
-    items = [_expired(i) if _has_expired(i, now) else i for i in items]
+    items = [_expired(i) if has_expired(i, now) else i for i in items]
     doc = {**existing, 's2_template': _template_ref(template), 'items': _ordered(items)}
     if doc != {**existing, 'items': _ordered(existing['items'])}:  # a new order alone is no change
         doc['list_version'] = existing['list_version'] + 1
@@ -129,9 +130,10 @@ def _next_version(old, **fields):
 RESET_EXPIRED = 'expired'  # reset_reason of a version made because a 合法例外 expired (〈定義：確認清單〉 到期)
 
 
-def _has_expired(item, now):
+def has_expired(item, now):
     """〈定義：確認清單〉 到期: a 合法例外 in scope whose expiry is not later than now. An item out of scope keeps
-    its review state and version (〈定義：確認清單〉 更新); back in scope, its expiry is judged again."""
+    its review state and version (〈定義：確認清單〉 更新); back in scope, its expiry is judged again. The run asks
+    it at the start, when it reads the list, and again before each test is sent (#219)."""
     expiry = expiry_time(item['review']) if item_rule.is_exception(item) and not item['out_of_scope'] else None
     return expiry is not None and expiry <= now
 
@@ -178,6 +180,13 @@ def relaxes(item):
     approve: an S2 clause set aside as not applicable, or modified into a 合法例外. Accepting a clause, or a
     modification that keeps or tightens its rule, does not."""
     return item['source'] == 'S2' and (item['status'] == item_rule.NOT_APPLICABLE or item_rule.is_exception(item))
+
+
+def without_decisions(doc):
+    """doc with every decision of the owner taken back: each item pending with an empty review, its version and
+    history kept (〈定義：確認清單〉 簽章, #215). What a run goes by when the list does not carry the owner's
+    signature: nothing in it relaxes the S2 template, and the findings it gives are at most 證據待補."""
+    return {**doc, 'items': [{**i, 'status': PENDING, 'review': _empty_review()} for i in doc['items']]}
 
 
 def summary(doc):

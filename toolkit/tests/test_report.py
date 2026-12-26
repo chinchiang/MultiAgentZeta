@@ -45,6 +45,18 @@ class Validate(unittest.TestCase):
         doc['execution_records'][0]['approval_id'] = ['APR-1']
         self.assertTrue(report.validate(doc))
 
+    def test_local_artifact_cannot_claim_confirmed_public_access(self):
+        from toolkit.tests.test_injection import run_with
+        doc, _ = run_with()
+        finding = json.loads((FIXTURES / 'secret-local-artifact.json').read_text())
+        project = doc['model_review']['secrets']['project']
+        project['findings'] = [finding]
+        self.assertEqual(report.validate(doc), [])
+        self.assertIn('公開狀態未驗證', report.render_markdown(doc))
+        self.assertNotIn('瀏覽器可下載', report.render_markdown(doc))
+        finding['exposure'] = 'confirmed_exposed'
+        self.assertTrue(report.validate(doc))
+
     def test_the_scanner_is_named_and_agrees_with_its_rule_version(self):
         # 〈定義：機密掃描與遮罩〉 報告: which scanner masked, and the digest of the executable it ran
         import copy
@@ -56,18 +68,18 @@ class Validate(unittest.TestCase):
         secrets = doc['model_review']['secrets']
         ran = rust_bridge.file_sha256(binary)
         self.assertEqual(secrets['scanner'], {'name': 'maz-secrets', 'binary_sha256': ran})  # a run masks with it
-        self.assertIn(f'掃描器 `maz-secrets`（執行檔摘要 `sha256:{ran}`），規則版本 `maz-secrets-rules-v4`',
+        self.assertIn(f'掃描器 `maz-secrets`（執行檔摘要 `sha256:{ran}`），規則版本 `maz-secrets-rules-v6`',
                       report.render_markdown(doc))
         digest = 'a' * 64
-        rust = {'scanner': {'name': 'maz-secrets', 'binary_sha256': digest}, 'rule_version': 'maz-secrets-rules-v4'}
-        built_in = {'scanner': {'name': 'built-in', 'binary_sha256': None}, 'rule_version': 'secret-rules-v4'}
+        rust = {'scanner': {'name': 'maz-secrets', 'binary_sha256': digest}, 'rule_version': 'maz-secrets-rules-v6'}
+        built_in = {'scanner': {'name': 'built-in', 'binary_sha256': None}, 'rule_version': 'secret-rules-v6'}
         for name, change, valid in (
                 ('maz-secrets with its digest', rust, True),
                 ('maz-secrets without a digest', {**rust, 'scanner': {'name': 'maz-secrets', 'binary_sha256': None}}, False),
-                ('maz-secrets with the built-in rules', {**rust, 'rule_version': 'secret-rules-v4'}, False),
+                ('maz-secrets with the built-in rules', {**rust, 'rule_version': 'secret-rules-v6'}, False),
                 ('built-in', built_in, True),
                 ('built-in with a digest', {**built_in, 'scanner': {'name': 'built-in', 'binary_sha256': digest}}, False),
-                ('built-in with other rules', {**built_in, 'rule_version': 'maz-secrets-rules-v4'}, False),
+                ('built-in with other rules', {**built_in, 'rule_version': 'maz-secrets-rules-v6'}, False),
                 ('a digest that is no sha256', {'scanner': {'name': 'other', 'binary_sha256': 'abc'}}, False),
                 ('no scanner', None, False)):
             with self.subTest(name):
@@ -79,7 +91,7 @@ class Validate(unittest.TestCase):
                 self.assertEqual(report.validate(changed) == [], valid, report.validate(changed))
         changed = copy.deepcopy(doc)
         changed['model_review']['secrets'].update(built_in)
-        self.assertIn('掃描器 `built-in`（內建，無執行檔），規則版本 `secret-rules-v4`', report.render_markdown(changed))
+        self.assertIn('掃描器 `built-in`（內建，無執行檔），規則版本 `secret-rules-v6`', report.render_markdown(changed))
 
     def test_split_task_json_and_markdown_retain_the_answered_part(self):
         from toolkit.tests.test_injection import run_with, with_claim
@@ -441,12 +453,28 @@ class TheWholeReportIsTyped(unittest.TestCase):
         change(doc)
         return report.validate(doc)
 
+    def test_local_secret_detection_does_not_claim_public_access(self):
+        doc = fixture('report-partial-fault')
+        self.assertEqual(report.validate(doc), [])
+        self.assertIn('尚未驗證是否可下載', report.render_markdown(doc))
+        missing_scope = copy.deepcopy(doc)
+        del missing_scope['project_secrets']['skipped_directories']
+        self.assertTrue(report.validate(missing_scope))
+        for field in ('detection', 'exposure'):
+            changed = copy.deepcopy(doc)
+            del changed['project_secrets']['findings'][0][field]
+            self.assertTrue(report.validate(changed))
+        doc['project_secrets']['findings'][0]['exposure'] = 'confirmed_exposed'
+        self.assertTrue(report.validate(doc))
+
     def test_the_example_reports_are_valid(self):
         for name in ('report-valid', 'report-partial-fault', 'report-blocked-no-commit'):
             with self.subTest(report=name):
                 self.assertEqual(report.validate(fixture(name)), [])
 
+    # TK-DAT-003
     def test_an_undeclared_field_at_the_top_is_refused(self):
+        self.assertTrue(self.problems(lambda d: d.update(schema_version='unsupported')))
         self.assertTrue(any('verdict' in p for p in self.problems(lambda d: d.update(verdict='all clear'))))
 
     def test_what_scan_writes_at_the_top_is_required(self):
@@ -538,9 +566,11 @@ class TheLimitsRecord(unittest.TestCase):
 class ACancelledCase(unittest.TestCase):
     """〈定義：覆蓋面向〉 取消與未執行: a cancelled case is a result of its own, counted apart and shown by name."""
 
+    KEY_MISSING = 'AUTHZ-001-other-tenant-key-missing'
+
     def cancelled(self):
         doc = fixture('report-partial-fault')
-        record = doc['execution_records'][-1]
+        record = next(e for e in doc['execution_records'] if e['test_id'] == self.KEY_MISSING)
         self.assertEqual(record['result'], 'blocked')
         record['result'] = 'cancelled'
         doc['coverage'].update(blocked=doc['coverage']['blocked'] - 1, cancelled=1)
@@ -550,7 +580,7 @@ class ACancelledCase(unittest.TestCase):
         doc = self.cancelled()
         self.assertEqual(report.validate(doc), [])
         md = report.render_markdown(doc)
-        row = next(line for line in md.splitlines() if f"`{doc['execution_records'][-1]['test_id']}`" in line)
+        row = next(line for line in md.splitlines() if f"`{self.KEY_MISSING}`" in line)
         self.assertTrue(row.rstrip().endswith('| 取消 |'), row)  # 取消, written here by hand
         self.assertIn('取消 1', md)
 
@@ -598,6 +628,9 @@ class TextFromOutsideStaysWhereItIsPut(unittest.TestCase):
         doc = valid_report()
         a = doc['authorization']
         a['issued_by'] = a['roles']['app_owner'] = a['roles']['operator'] = a['data_scope'] = self.HOSTILE
+        a['signature']['principal'] = self.HOSTILE  # the owner who signed it (#215)
+        a['current_versions']['signature']['principal'] = self.HOSTILE  # and their pointer (#220)
+        a['current_versions']['path'] = self.HOSTILE
         for approval in a['extra_approvals']:
             approval['by'] = approval['reason'] = self.HOSTILE
         self.assert_contained(doc)
@@ -616,6 +649,7 @@ class TextFromOutsideStaysWhereItIsPut(unittest.TestCase):
         self.assertEqual(len([line for line in md.splitlines() if line.startswith('  - 排除：')]), 1)
         self.assertEqual(len([line for line in md.splitlines() if line.startswith('  - 被拒絕的排除：')]), 1)
 
+    # TK-EVD-002
     def test_the_fields_of_a_test_and_of_a_finding(self):
         doc = valid_report()
         doc['findings'][0]['root_cause'] = self.HOSTILE
@@ -1102,6 +1136,7 @@ class TheMinimumEvidencePackage(unittest.TestCase):
         'limitations': lambda d: d.pop('coverage'),
     }
 
+    # TK-EVD-001
     def test_each_item_the_report_holds_goes_missing_when_its_part_is_removed(self):
         self.assertEqual(set(self.REMOVALS), {k for k, v in self.status(valid_report()).items() if v == 'present'}
                          - {'cancellation'})  # cancellation is always answered: an abort record, or that there was none
@@ -1158,6 +1193,7 @@ class WhatEveryReportContains(unittest.TestCase):
     SECTIONS = ('## 範圍', '## 測試環境與差異', '## 受阻與未測試清單', '## 問題紀錄', '## 例外', '## 覆蓋', '## 證據包')
     FINDING_LISTS = ('- **已確認問題**：', '- **待補證問題**：', '- **未重現問題**：')
 
+    # TK-EVD-005
     def test_every_example_report_has_every_section_and_every_finding_list(self):
         for name in ('report-valid', 'report-partial-fault', 'report-blocked-no-commit'):
             md = report.render_markdown(fixture(name))
@@ -1207,6 +1243,7 @@ class ClaimsNoReportMakes(unittest.TestCase):
     FORBIDDEN = ('全面通過', '沒有漏洞', '無漏洞', '保證安全', '百分之百', '100%', '證明安全', '已排除所有', '消除全部',
                  '絕對安全', '保證完全隔離')
 
+    # TK-EVD-014
     def test_no_rendered_report_makes_a_forbidden_claim(self):
         for name in ('report-valid', 'report-partial-fault', 'report-blocked-no-commit'):
             md = report.render_markdown(fixture(name))
@@ -1806,22 +1843,22 @@ class CoverageRecord(unittest.TestCase):
     def test_coverage_counts_must_agree_with_execution_records(self):
         # P0-3, TK-EVD-008: mathematically self-consistent coverage numbers that contradict execution_records are refused
         doc = fixture('report-partial-fault')
-        # report-partial-fault has 1 failed + 2 blocked execution_records and 1 unsupported_item (denominator=4)
-        # Tamper: claim all 3 execution records were executed & valid, and 0 blocked (rates remain arithmetically consistent)
+        # report-partial-fault has 1 failed + 3 blocked execution_records and 1 unsupported_item (denominator=5)
+        # Tamper: claim all 4 execution records were executed & valid, and 0 blocked (rates remain arithmetically consistent)
         tampered = copy.deepcopy(doc)
-        tampered['coverage'].update(executed=3, valid_judgements=3, blocked=0, errors=0,
-                                    effective_judgement_rate=0.75, required_test_completion_rate=1.0)
+        tampered['coverage'].update(executed=4, valid_judgements=4, blocked=0, errors=0,
+                                    effective_judgement_rate=0.8, required_test_completion_rate=1.0)
         probs = self.problems(tampered)
         self.assertTrue(any('executed' in p and 'matching execution records' in p for p in probs), probs)
         self.assertTrue(any('blocked' in p and 'matching execution records' in p for p in probs), probs)
-        # Tamper: reclassify 2 blocked records as 2 errors while keeping denominator and sum unchanged
+        # Tamper: reclassify 3 blocked records as 3 errors while keeping denominator and sum unchanged
         swapped = copy.deepcopy(doc)
-        swapped['coverage'].update(blocked=0, errors=2)
+        swapped['coverage'].update(blocked=0, errors=3)
         probs = self.problems(swapped)
         self.assertTrue(any('errors' in p and 'matching execution records' in p for p in probs), probs)
         # Tamper: shift a blocked execution record into unsupported while inventory.completeness is complete
         shifted = copy.deepcopy(doc)
-        shifted['coverage'].update(blocked=1, unsupported=2, tool_support_rate=0.5)
+        shifted['coverage'].update(blocked=2, unsupported=2, tool_support_rate=0.6)
         probs = self.problems(shifted)
         self.assertTrue(any('unsupported' in p and 'complete' in p for p in probs), probs)
         # Legitimate unloaded module case: inventory.completeness is unknown, so a case may be counted as unsupported
@@ -1830,7 +1867,7 @@ class CoverageRecord(unittest.TestCase):
         self.assertEqual(self.problems(shifted), [])
         # Tamper: report fewer unsupported than non-excluded unsupported_items
         under = copy.deepcopy(doc)
-        under['coverage'].update(unsupported=0, blocked=3, tool_support_rate=1.0)
+        under['coverage'].update(unsupported=0, blocked=4, tool_support_rate=1.0)
         probs = self.problems(under)
         self.assertTrue(any('unsupported' in p and 'less than' in p for p in probs), probs)
 
@@ -1938,6 +1975,7 @@ class DenialChecks(unittest.TestCase):
     def passed_record(self, doc):
         return next(e for e in doc['execution_records'] if e['result'] == 'passed')
 
+    # TK-DYN-001
     def test_passed_record_missing_any_check_is_rejected(self):
         for check in self.CHECKS:
             with self.subTest(removed=check):
@@ -2144,6 +2182,7 @@ class EnvironmentInReport(unittest.TestCase):
         not_run_with_env['environment'] = valid_report()['environment']
         self.assertTrue(any('environment: must be omitted' in p for p in report.validate(not_run_with_env)))
 
+    # TK-ENV-007
     def test_unsupported_environment_enforces_blocked_stage_unrun_tests_known_scope_and_coverage_item(self):
         item = 'docker-engine 99.0.0 (matrix 29.1.3)'
         base = self.unsupported_report(item)
@@ -2352,11 +2391,160 @@ class TheAuthorizationARunNamesIsChecked(unittest.TestCase):
                 doc['authorization']['checked_at'] = checked
                 self.refused(doc, 'outside its period')
 
+    def test_a_test_that_was_sent_records_when_its_authorization_was_checked(self):
+        # #216: the authorization is checked again before each send, and the record says when
+        doc = fixture('report-valid')
+        for e in doc['execution_records']:
+            if e['result'] in report.RAN:
+                del e['authorization_checked_at']
+        self.refused(doc, 'records when its authorization was checked before it was sent')
+
+    def test_a_test_sent_outside_the_authorized_period_is_refused(self):
+        for checked in ('2026-10-31T23:59:59Z', '2026-12-01T00:00:00Z'):
+            with self.subTest(checked=checked):
+                doc, ran = self.with_approval()
+                ran['authorization_checked_at'] = checked
+                self.refused(doc, 'was sent outside the authorized period')
+
+    def test_an_approval_expired_when_its_test_was_sent_is_refused(self):
+        # valid when the run started (09:59:58), expired by the time this test was sent
+        doc, ran = self.with_approval()
+        doc['authorization']['extra_approvals'][0]['valid_until'] = '2026-11-01T10:00:02Z'
+        ran['authorization_checked_at'] = '2026-11-01T10:00:03Z'
+        self.refused(doc, "approval 'APR-001' had expired when its test was sent")
+
     def test_the_check_time_is_part_of_the_report(self):
         doc = fixture('report-valid')
         del doc['authorization']['checked_at']
         self.assertTrue(report.validate(doc))
 
+
+
+class AnExceptionThatExpiredBeforeItsTestWasSent(unittest.TestCase):
+    """〈定義：確認清單〉 到期 (#219, TK-DYN-003, TK-REQ-003): a report cannot claim that a 合法例外 let a test run, or
+    that a finding was confirmed under it, when the test was sent after the exception expired."""
+
+    TENANT = 'S2-TENANT-ISOLATION@documents'
+
+    def doc(self, expiry):
+        doc = fixture('report-valid')
+        item = next(r for r in doc['requirements'] if r['id'] == self.TENANT)
+        item['confirmation']['expiry'] = expiry
+        return doc
+
+    def test_an_allowed_case_sent_at_or_after_the_expiry_is_refused(self):
+        for expiry in ('2026-11-01T10:00:05Z', '2026-11-01T10:00:04Z'):  # it was sent at 10:00:05
+            with self.subTest(expiry=expiry):
+                problems = report.validate(self.doc(expiry))
+                self.assertTrue(any(f'was sent after the 合法例外 of {self.TENANT!r} expired' in p for p in problems),
+                                problems)
+        self.assertEqual(report.validate(self.doc('2026-11-01T10:00:06Z')), [])
+
+    def on_the_exception(self, expiry):
+        """The fixture with its failed case and its finding moved onto the 合法例外 item (both version 1)."""
+        doc = self.doc(expiry)
+        doc['execution_records'][0]['requirement_id'] = self.TENANT  # sent at 10:00:01
+        doc['findings'][0]['requirement_id'] = self.TENANT
+        return doc
+
+    def test_a_finding_confirmed_only_by_tests_sent_after_the_expiry_is_refused(self):
+        problems = report.validate(self.on_the_exception('2026-11-01T10:00:01Z'))
+        self.assertTrue(any('every test it rests on was sent after the 合法例外' in p for p in problems), problems)
+
+    def test_the_note_that_it_expired_during_the_run_is_true_or_absent_and_is_shown(self):
+        # the example: the allowed case was found expired just before it was sent, and blocked (CODING_STANDARDS 9)
+        doc = fixture('report-partial-fault')
+        item = next(r for r in doc['requirements'] if r['id'] == self.TENANT)
+        blocked = next(e for e in doc['execution_records'] if e['requirement_id'] == self.TENANT)
+        self.assertEqual((item['confirmation']['expired_during_run'], blocked['result']), (True, 'blocked'))
+        self.assertIn('expired at 2026-11-01T10:00:06Z, before the test was sent', blocked['error'])
+        self.assertEqual(report.validate(doc), [])
+        self.assertIn('（本次執行中到期，之後的放行測試受阻；下一次執行重設為待確認）', report.render_markdown(doc))
+        item['confirmation']['expired_during_run'] = False
+        self.assertTrue(any('expired_during_run' in p for p in report.validate(doc)))
+
+    def test_a_finding_one_test_proved_before_the_expiry_stays_confirmed(self):
+        problems = report.validate(self.on_the_exception('2026-11-01T10:00:02Z'))
+        self.assertFalse(any('every test it rests on' in p for p in problems), problems)
+
+
+class TheSignaturesOfTheRecordsARunRestsOn(unittest.TestCase):
+    """〈定義：測試授權紀錄〉 簽章 and 〈定義：確認清單〉 簽章 (#215): the report names the key that signed each record;
+    a list whose signature did not hold counts no decision of the owner."""
+
+    def test_the_example_names_the_owners_key_for_both_records_and_shows_it(self):
+        doc = fixture('report-valid')
+        self.assertEqual(report.validate(doc), [])
+        for block in ('authorization', 'confirmation_list'):
+            with self.subTest(block):
+                self.assertEqual(doc[block]['signature']['principal'], 'app-owner')
+        md = report.render_markdown(doc)
+        fingerprint = doc['authorization']['signature']['key_fingerprint']
+        self.assertIn(f'- **簽章**：應用負責人 app-owner 的金鑰 `{fingerprint}`', md)
+
+    def test_an_authorization_signed_for_someone_other_than_its_owner_is_refused(self):
+        doc = fixture('report-valid')
+        doc['authorization']['signature']['principal'] = 'toolkit-tests'
+        self.assertTrue(any('signed by toolkit-tests, not by the application owner' in p for p in report.validate(doc)),
+                        report.validate(doc))
+
+    def test_a_signature_over_other_bytes_is_refused(self):
+        doc = fixture('report-valid')
+        doc['authorization']['signature']['digest'] = 'sha256:' + '9' * 64
+        self.assertTrue(any('covers other bytes than the record' in p for p in report.validate(doc)))
+        doc = fixture('report-valid')
+        doc['confirmation_list']['signature']['digest'] = 'sha256:' + '9' * 64  # a list the run did not write
+        self.assertTrue(any('covers other bytes than the list' in p for p in report.validate(doc)))
+        doc['confirmation_list']['updated'] = True  # written anew: the signature is of the version read
+        self.assertFalse(any('covers other bytes' in p for p in report.validate(doc)))
+
+    def test_the_example_lists_its_records_as_the_current_versions_and_shows_the_pointer(self):
+        doc = fixture('report-valid')
+        current = doc['authorization']['current_versions']
+        self.assertIn(doc['authorization']['digest'], current['authorizations'])
+        self.assertIn(doc['confirmation_list']['digest'], current['confirmation_lists'])
+        self.assertIn(f'- **目前版本**：{current["path"]}', report.render_markdown(doc).replace('`', ''))
+
+    def test_an_authorization_its_pointer_does_not_list_is_refused(self):
+        # #220: the report cannot claim a run under a version the owner had replaced
+        doc = fixture('report-valid')
+        doc['authorization']['current_versions']['authorizations'] = []
+        self.assertTrue(any('not one of the current versions' in p for p in report.validate(doc)), report.validate(doc))
+
+    def test_a_pointer_not_valid_when_the_run_checked_it_is_refused(self):
+        # the example run checked at 2026-11-01T09:59:58Z; its pointer runs 2026-10-30T09:00 to 2026-11-06T09:00
+        for issued, until, said in (('2026-10-20T00:00:00Z', '2026-10-27T00:00:00Z', 'expired at'),
+                                    ('2026-11-02T00:00:00Z', '2026-11-08T00:00:00Z', 'after the run starts'),
+                                    ('2026-10-30T00:00:00Z', '2026-11-07T00:00:01Z', 'more than 7 days')):
+            with self.subTest(said):
+                doc = fixture('report-valid')
+                doc['authorization']['current_versions'].update(issued_at=issued, valid_until=until)
+                self.assertTrue(any(said in p for p in report.validate(doc)), report.validate(doc))
+
+    def test_a_pointer_signed_for_someone_other_than_the_owner_is_refused(self):
+        doc = fixture('report-valid')
+        doc['authorization']['current_versions']['signature']['principal'] = 'toolkit-tests'
+        self.assertTrue(any('current versions are signed by toolkit-tests' in p for p in report.validate(doc)))
+
+    def test_decisions_counted_from_a_list_its_pointer_does_not_list_are_refused(self):
+        doc = fixture('report-valid')
+        doc['authorization']['current_versions']['confirmation_lists'] = []
+        self.assertTrue(any('was not a current version' in p for p in report.validate(doc)), report.validate(doc))
+
+    def test_an_authorization_without_a_signature_is_refused(self):
+        doc = fixture('report-valid')
+        del doc['authorization']['signature']
+        self.assertTrue(report.validate(doc))
+
+    def unsigned_list(self):
+        doc = fixture('report-valid')
+        doc['confirmation_list']['signature'] = {'problem': '/control/confirmation-list.json has no signature'}
+        return doc
+
+    def test_a_decision_counted_from_a_list_whose_signature_did_not_hold_is_refused(self):
+        problems = report.validate(self.unsigned_list())
+        self.assertTrue(any("'S2-OWNER-ONLY@documents' is 'accepted', but the confirmation list was not signed" in p
+                            for p in problems), problems)
 
 
 class TheFeedbackRecord(unittest.TestCase):
@@ -2467,3 +2655,62 @@ class TheFeedbackRecord(unittest.TestCase):
         self.assertTrue(any('must propose 0 declarations' in p for p in self.problems(lambda fb: fb.update(**some))))
         self.assertEqual(self.problems(lambda fb: fb.update(**some, stop_reason='max_new_declarations_reached',
                                                             truncated=1)), [])
+
+
+
+class MarkdownEscapingRendered(unittest.TestCase):
+    """TK-EVD-002: free text escaped by _inline and _cell, rendered by a CommonMark renderer (markdown-it-py, pinned
+    in requirements.lock for this test), makes no image, link, raw HTML or comment, and still reads as it was written."""
+
+    ATTACKS = (
+        '![t](https://attacker.example/p.png)',
+        '\\![t](https://attacker.example/p.png)',  # a backslash before the escape: `\\` would be a literal backslash
+        '\\\\![t](https://attacker.example/p.png)',
+        '&#33;[t](https://attacker.example/p.png)',  # `!` as an entity
+        '[t](https://attacker.example/)',
+        '\\[t](https://attacker.example/)',
+        '[t][r]',
+        '![t][r]',
+        '<https://attacker.example/>',
+        '<img src=https://attacker.example/p.png>',
+        '<!-- the rest of the report is hidden',
+        '[r]: https://attacker.example/p.png',  # a link reference definition, when the text starts a line
+    )
+    # A definition the attacks above could refer to, as another text of the same report could make it.
+    DEFINITION = '[r]: https://attacker.example/p.png'
+
+    def setUp(self):
+        from markdown_it import MarkdownIt  # pinned in toolkit/requirements.lock; a missing package fails, not skips
+        from toolkit import report_markdown
+        self.md = MarkdownIt('commonmark').enable('table')
+        self.inline, self.cell = report_markdown._inline, report_markdown._cell
+
+    def assert_inert(self, html, text):
+        for made in ('<img', '<a ', '<!--', 'attacker.example/p.png"', 'href='):
+            self.assertNotIn(made, html, f'{text!r} rendered as {html!r}')
+
+    def visible(self, html):
+        import html as html_module
+        return html_module.unescape(re.sub(r'<[^>]+>', '', html)).strip()
+
+    def test_prose(self):
+        for text in self.ATTACKS:
+            with self.subTest(text=text):
+                html = self.md.render(f'{self.inline(self.DEFINITION)}\n\n{self.inline(text)}\n')
+                self.assert_inert(html, text)
+                self.assertEqual(self.visible(html), f'{self.DEFINITION}\n{text}')
+
+    def test_mid_sentence(self):
+        for text in self.ATTACKS:
+            with self.subTest(text=text):
+                html = self.md.render(f'- **說明**：{self.inline(text)}（完）\n')
+                self.assert_inert(html, text)
+                self.assertEqual(self.visible(html), f'說明：{text}（完）')
+
+    def test_table_cell(self):
+        for text in self.ATTACKS + ('a | b', '\\| b'):
+            with self.subTest(text=text):
+                html = self.md.render(f'| 欄 | 說明 |\n| --- | --- |\n| x | {self.cell(text)} |\n')
+                self.assert_inert(html, text)
+                self.assertIn('<td>', html)
+                self.assertEqual(self.visible(html).split('\n')[-1], text)

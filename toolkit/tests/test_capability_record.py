@@ -326,9 +326,9 @@ class TheReviewKeepsWhatItsProbeFound(Workspace):
 
 
 class TheCommandLine(Workspace):
-    PROBE_REPLY = {'candidates': [{'content': {'parts': [{'text': '{"ok": true}'}]}, 'finishReason': 'STOP'}],
+    PROBE_REPLY = {'modelVersion': 'gemini-3-flash-preview', 'candidates': [{'content': {'parts': [{'text': '{"ok": true}'}]}, 'finishReason': 'STOP'}],
                    'usageMetadata': {'promptTokenCount': 9, 'candidatesTokenCount': 4, 'totalTokenCount': 13}}
-    REVIEW_REPLY = {'usageMetadata': {'promptTokenCount': 11, 'candidatesTokenCount': 4, 'totalTokenCount': 15},
+    REVIEW_REPLY = {'modelVersion': 'gemini-3-flash-preview', 'usageMetadata': {'promptTokenCount': 11, 'candidatesTokenCount': 4, 'totalTokenCount': 15},
                     'promptFeedback': {'blockReason': 'SAFETY'}}
 
     def run_cli(self, name, *more, key='test-only', change=None):

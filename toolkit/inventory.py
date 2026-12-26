@@ -30,13 +30,18 @@ MODULES = {
         ],
     },
 }
-# Surfaces no v0.1 module covers: listed as unsupported, and routes and Server Actions need supplementary
-# observation because no extraction rule resolves them (TK-ARC-004).
+# The P0 attack surfaces no v0.1 module covers (〈定義：首批技術棧 P0 攻擊面〉, TK-SCP-006, #217): listed as
+# unsupported, so no report reads as if the first stack were covered. Routes and Server Actions also need
+# supplementary observation because no extraction rule resolves them (TK-ARC-004); the others are only unsupported.
 UNCOVERED = [
     {'scope': 'nextjs-routes', 'reason': NO_MODULE + '; dynamic routes need supplementary observation',
      'needs_supplement': True},
     {'scope': 'nextjs-server-actions', 'reason': NO_MODULE + '; Server Actions need supplementary observation',
      'needs_supplement': True},
+    {'scope': 'nextjs-middleware-proxy', 'reason': NO_MODULE},
+    {'scope': 'supabase-storage', 'reason': NO_MODULE},
+    {'scope': 'supabase-edge-functions', 'reason': NO_MODULE},
+    {'scope': 'webhooks-and-callbacks', 'reason': NO_MODULE},
 ]
 DEFAULT_MODULES = tuple(MODULES)
 

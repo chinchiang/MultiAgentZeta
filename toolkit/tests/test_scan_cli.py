@@ -2,6 +2,7 @@
 (tests/scripted.py), so no Docker is needed; one environment test runs it against a real stack."""
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,24 @@ from toolkit.tests.test_scripted_run import one_case, passing_read
 from toolkit.tests.verdicts import why_not_judged
 
 REPO = Path(__file__).resolve().parents[2]
+
+
+def resealed(directory, name, data, code=False):
+    """Write data to the file name of a sealed report directory and the seal anew with the new digest, as one who
+    can write the output directory but has not the control zone's key would (#218): the seal's keyed code is
+    dropped, or with code=True left as it was. Returns the directory."""
+    from toolkit import control
+    directory = Path(directory)
+    os.chmod(directory / name, 0o644)
+    (directory / name).write_bytes(data)
+    seal = directory / scan_cli.SEAL
+    doc = json.loads(seal.read_text(encoding='utf-8'))
+    doc['files'][name] = control.file_digest(directory / name)
+    if not code:
+        doc.pop('mac', None)
+    os.chmod(seal, 0o644)
+    seal.write_text(json.dumps(doc), encoding='utf-8')
+    return directory
 
 
 class CommandLine(unittest.TestCase):
@@ -144,7 +163,8 @@ class CommandLine(unittest.TestCase):
                 prepare, _ = scripted.prepare_with(world)
                 args = ['--model', 'gemini-flash', '--manifest', str(self.manifest_file(m)),
                         '--out', str(self.work / name)]
-                body = json.dumps({'usageMetadata': usage, 'promptFeedback': {'blockReason': 'SAFETY'}}).encode()
+                body = json.dumps({'usageMetadata': usage, 'promptFeedback': {'blockReason': 'SAFETY'},
+                                   'modelVersion': 'gemini-3-flash-preview'}).encode()
                 def reply(req, timeout):
                     payload = json.loads(req.data)
                     self.assertEqual(payload['generationConfig']['maxOutputTokens'], 128)
@@ -349,7 +369,7 @@ class CommandLine(unittest.TestCase):
                     self.assertEqual((code, out), (3, ''))
                     self.assertIn('no report was written', err)
                     self.assertEqual(sorted(p.name for p in out_dir.iterdir()), ['journal.jsonl'])
-                    self.assertEqual(scan_cli.load_resume(out_dir).source, 'journal')
+                    self.assertEqual(scan_cli.load_resume(out_dir, scan_cli.journal_key(m)).source, 'journal')
 
     def destroyed_with_signals(self, world, sends):
         """A `prepare` whose stack gets `sends` signals while it is being destroyed (e1.stopping() is true then,
@@ -598,6 +618,21 @@ class CommandLine(unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout), (2, ''), done.stderr)
         self.assertIn('does not exist', done.stderr)
         self.assertEqual(self.written(), [])
+
+    def test_seal_respects_restrictive_umask_and_removes_write_bits(self):
+        import os
+        import stat
+        m, world = passing_read()
+        old_umask = os.umask(0o077)
+        try:
+            code, _, err, _ = self.run_main(m, world=world)
+        finally:
+            os.umask(old_umask)
+        self.assertEqual((code, err), (0, ''))
+        for name in (scan_cli.REPORT_JSON, scan_cli.REPORT_MARKDOWN, scan_cli.SEAL):
+            mode = stat.S_IMODE((self.out / name).stat().st_mode)
+            self.assertEqual(mode & 0o222, 0, f'{name} should be read-only: {oct(mode)}')
+            self.assertEqual(mode & 0o077, 0, f'{name} must not widen permissions beyond umask: {oct(mode)}')
 
 
 @needs_env

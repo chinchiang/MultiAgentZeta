@@ -35,6 +35,32 @@ def setUpModule():
         unittest.addModuleCleanup(patcher.stop)
 
 
+def judged_reply(sql):
+    """What e1.JUDGED_SQL prints on a stack whose judged tables are plain tables with no rule or trigger, with no
+    event trigger of the application's and nothing added to pg_catalog (〈定義：E1 隔離〉 判定所讀的資料庫物件)."""
+    import re
+    names = re.findall(r"\('([A-Za-z0-9_.]+)'\)", sql)
+    return 'SET\n' + json.dumps({'relations': [[n, 'r', 0, []] for n in names], 'event_triggers': [], 'catalog': []}) + '\n'
+
+
+def answering_judged(psql):
+    """A fake e1._psql that answers e1.JUDGED_SQL as judged_reply does and passes every other statement to psql."""
+    return lambda env, sql: judged_reply(sql) if 'pg_event_trigger' in sql else psql(env, sql)
+
+
+def as_the_cli_says(out, env):
+    """The stdout of `supabase status -o json` as CLI 2.122.0 writes it: it shows the JWT secret and secret key
+    it was given in its environment (e1.CREDENTIAL_ENV), as JWT_SECRET and SECRET_KEY."""
+    try:
+        status = json.loads(out[out.index('{'):])
+    except ValueError:
+        return out
+    for name, variable in e1.CREDENTIAL_ENV.items():
+        if variable in (env or {}):
+            status.setdefault(e1.CREDENTIAL_STATUS[name], env[variable])
+    return json.dumps(status)
+
+
 # 〈TK-IDN-001〉 說明: v0.1 identities for object-level authorization.
 V01_IDENTITIES = {'anonymous', 'owner', 'same_tenant_non_owner', 'other_tenant_user'}
 
@@ -196,13 +222,47 @@ class SourcePinned(unittest.TestCase):
             self.assert_digest_blocked(e1.prepare(Path(d)), False)
 
 
+def _setup_diagnostic(blocked):
+    # No free-form Docker output, paths, URLs, environment variables or credentials in annotations.
+    stage = blocked.step if blocked.step in e1.RECIPE_STEPS else 'setup'
+    component = next((s for s in ('postgres', 'postgrest', 'gotrue', 'kong')
+                      if s in blocked.reason.lower()), 'stack')
+    for name in ('auth', 'db', 'kong', 'rest'):
+        if blocked.reason == f'cannot verify {name} security update' and blocked.detail in (
+                'invalid image digest', 'unrecognized base or layer', 'unexpected base image',
+                'unsupported service image', 'invalid layer count', 'invalid layer', 'invalid Docker metadata',
+                'cannot save base', 'runtime digest mismatch', 'cannot load runtime', 'cannot verify runtime',
+                'distribution package checksum mismatch', 'security layer digest mismatch', 'CalledProcessError',
+                'HTTPError', 'KeyError', 'ValueError', 'OSError', 'ReadError'):
+            return f'{stage} / {name} / {blocked.detail}'
+    if 'failed to start' in blocked.reason:
+        markers = ('supabase_kong_', 'supabase_auth_', 'supabase_db_', 'supabase_rest_', 'unhealthy',
+                   'permission denied', 'failed to copy', 'failed to pull', 'manifest unknown',
+                   'starting database', 'starting containers', 'waiting for health checks', 'timed out')
+        matches = [m for m in markers if m in blocked.detail.lower()]
+        if matches:
+            return f'{stage} / stack / failed to start / ' + ', '.join(matches)
+    for label in ('cannot verify local service versions', 'cannot confirm memory',
+                  'cannot pull service image', 'cannot inspect service image', 'does not match the pinned',
+                  'cannot cache verified image', 'cache differs', 'kong security update', 'failed to start', 'not running the verified',
+                  'running service set differs', 'resource limits', 'isolation', 'legit operation failed'):
+        if label in blocked.reason:
+            return f'{stage} / {component} / {label}'
+    return f'{stage} / {component} / preparation blocked'
+
+
 @needs_env
 class PrepareVulnerableEnv(unittest.TestCase):
     """The vulnerable version starts from a clean state and passes its health checks."""
 
     @classmethod
     def setUpClass(cls):
-        cls.result = e1.prepare(SAMPLES / 'vulnerable')
+        from unittest.mock import patch
+        cls.marker = os.urandom(24).hex()
+        with patch.dict(os.environ, {'OPENAI_API_KEY': cls.marker, 'PGPASSWORD': cls.marker}):
+            cls.result = e1.prepare(SAMPLES / 'vulnerable')
+        if isinstance(cls.result, e1.Blocked) and os.environ.get('GITHUB_ACTIONS') == 'true':
+            print('::error title=E1 preparation::' + _setup_diagnostic(cls.result), flush=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -224,6 +284,31 @@ class PrepareVulnerableEnv(unittest.TestCase):
         self.assertTrue({'db', 'auth', 'rest', 'kong'} <= set(services), services)
         for name, s in services.items():
             self.assertTrue(s['image_digest'].startswith('sha256:'), (name, s))
+
+    def test_rest_inspection_rejects_overrides_without_printing_values(self):
+        image = self.profile['services']['rest']['image_digest']
+        for options, command in [
+                (['-e', 'GHCRTS=-M2g'], ['/bin/postgrest']),
+                (['-e', 'LOCPATH=/private'], ['/bin/postgrest']),
+                (['-e', 'LC_ALL=yi_US'], ['/bin/postgrest']),
+                (['-e', 'GCONV_PATH=/private'], ['/bin/postgrest']),
+                (['-e', 'OPENSSL_CONF=/private'], ['/bin/postgrest']),
+                (['-e', 'PGSSLMODE=disable'], ['/bin/postgrest']),
+                (['-e', 'SSL_CERT_FILE=/private'], ['/bin/postgrest']),
+                ([], ['/bin/postgrest', '+RTS', '-M2g', '-RTS']),
+                ([], ['/other'])]:
+            with self.subTest(options=options, command=command):
+                created = e1._run(['docker', 'create', '--network=none', *options, image, *command], timeout=60)
+                self.assertEqual(created.returncode, 0)
+                container = created.stdout.strip()
+                try:
+                    self.assertFalse(e1._rest_runtime_ok(container))
+                    check = e1._run(['docker', 'container', 'inspect', '--format', e1._REST_RUNTIME_CHECK,
+                                     container], timeout=60)
+                    self.assertEqual(check.returncode, 0)
+                    self.assertRegex(check.stdout.strip(), '^[LHX]*X[LHX]*$')
+                finally:
+                    self.assertEqual(e1._run(['docker', 'rm', container], timeout=60).returncode, 0)
 
     def test_every_v01_identity_has_a_recorded_path(self):
         identities = self.profile['identities']
@@ -304,12 +389,39 @@ class PrepareVulnerableEnv(unittest.TestCase):
             self.assertNotIn(tokens['access_token'], text)
             self.assertNotIn(tokens['refresh_token'], text)
 
+    def test_no_control_credentials_in_container_configuration_or_logs(self):
+        # TK-IDN-005. Never print the captured data or a password on failure.
+        import subprocess
+        env = self.result.env
+        password = env.observer['password']
+        self.assertTrue(password)
+        self.assertEqual(set(self.profile['services']), {'auth', 'db', 'kong', 'rest'})
+        for service in self.profile['services']:
+            name = f'supabase_{service}_{env.project_id}'
+            for action in ('inspect', 'logs'):
+                with self.subTest(service=service, action=action):
+                    reply = subprocess.run(['docker', action, name], capture_output=True, timeout=60)
+                    self.assertEqual(reply.returncode, 0)
+                    data = reply.stdout + reply.stderr
+                    if service == 'kong':
+                        self.assertFalse(b'token for request debugging:' in data)
+                        self.assertFalse(b'worker_connections are not enough' in data)
+                        self.assertFalse(b'worker initialization error' in data)
+                        if action == 'inspect':
+                            config = json.loads(reply.stdout)[0]['Config']
+                            self.assertEqual(config['User'], 'kong')
+                            self.assertTrue('KONG_REQUEST_DEBUG=off' in config['Env'])
+                    for value in (self.marker, password):
+                        self.assertFalse(value.encode() in data, 'control credential crossed service boundary')
+        self.assertFalse(self.marker in json.dumps(self.profile))
+
     def test_the_stack_reaches_nothing_outside_by_address_or_by_name(self):
         # TK-SBX-004 negative case, from inside the application's own container. The control is a container on
         # Docker's default network: where that one reaches the outside, the failure below is the network's doing.
         import subprocess
         env = self.result.env
-        image = self.profile['services']['db']['image']
+        db = self.profile['services']['db']
+        image = db['image_digest']
         control = subprocess.run(['docker', 'run', '--rm', '--entrypoint', 'bash', image, '-c',
                                   'timeout 8 bash -c "</dev/tcp/1.1.1.1/443" && echo OPEN; '
                                   'getent hosts example.com && echo RESOLVED'],
@@ -319,6 +431,38 @@ class PrepareVulnerableEnv(unittest.TestCase):
         found = _probe(f'supabase_db_{env.project_id}')
         self.assertIn('CLOSED', found['outbound_ip'], found)
         self.assertIn('UNRESOLVED', found['dns'], found)
+
+    def test_the_clis_public_default_keys_open_nothing(self):
+        """〈定義：E1 隔離〉 堆疊憑證: the stack runs with this run's own JWT secret and secret key, so the CLI's built-in
+        ones, known to anyone, are refused at the data API. The control: this run's own secret key is let in."""
+        import base64
+        import hashlib
+        import hmac
+        env = self.result.env
+
+        def jwt(secret, role):
+            def part(data):
+                return base64.urlsafe_b64encode(data).rstrip(b'=')
+            signed = part(b'{"alg":"HS256","typ":"JWT"}') + b'.' + part(json.dumps(
+                {'role': role, 'iss': 'supabase-demo', 'exp': 4102444800}).encode())
+            return (signed + b'.' + part(hmac.new(secret.encode(), signed, hashlib.sha256).digest())).decode()
+        url = env.api_url + '/rest/v1/documents?select=title'
+        defaults = {'secret key': {'apikey': 'sb_' + 'secret_' + 'N7UND0UgjKTVK-Uodkm0Hg_xSvEMPvz'},
+                    'service_role JWT': {'apikey': env.anon_key, 'Authorization': 'Bearer ' + jwt(
+                        'super-secret-jwt-token-with-at-least-32-characters-long', 'service_role')}}
+        # The gateway may let a key it does not know through as anon, whom row level security shows no row: refused
+        # or an empty list both mean the default opens nothing. A row would mean it is still service_role.
+        for name, headers in defaults.items():
+            with self.subTest(default=name):
+                status, body = e1._http('GET', url, headers)
+                rows = len(body) if status == 200 and isinstance(body, list) else None
+                self.assertTrue(status in (401, 403) or rows == 0,
+                                f'the default {name} got HTTP {status} with {rows} row(s)')
+        status, body = e1._http('GET', url, {'apikey': env.credentials['secret_key']})
+        seeded = sorted(env.recipe['test_data']['markers'])
+        self.assertEqual(status, 200, "this run's own secret key is refused: the check above would prove nothing")
+        self.assertEqual(sorted(row['title'] for row in body if row['title'] in seeded), seeded,
+                         "this run's own secret key does not see every seeded row: it is not service_role")
 
     def test_profile_records_the_isolation_that_was_checked(self):
         isolation = self.profile['isolation']
@@ -363,36 +507,245 @@ class PrepareVulnerableEnv(unittest.TestCase):
 
 @needs_env
 class OutsideSupportMatrixEnv(unittest.TestCase):
-    """TK-SCP-001: a running version outside the support matrix is marked unsupported."""
+    """TK-SCP-001: service version and digest mismatches must block before start."""
 
-    def test_service_version_outside_the_matrix_is_unsupported(self):
-        matrix = json.loads(e1.SUPPORT_MATRIX.read_text(encoding='utf-8'))
+    def test_wrong_service_version_blocks_before_start(self):
+        from unittest import mock
+        matrix = e1.load_matrix()
         matrix['services']['rest']['image'] = 'public.ecr.aws/supabase/postgrest:v0.0.0'
-        result = e1.prepare(SAMPLES / 'vulnerable', matrix=matrix)
-        try:
-            self.assertIsInstance(result, e1.Ready, result)
-            unsupported = result.profile['unsupported']
-            self.assertEqual(len(unsupported), 1, unsupported)
-            self.assertIn('rest', unsupported[0])
-        finally:
-            if isinstance(result, e1.Ready):
-                e1.destroy(result.env)
+        with mock.patch.object(e1, '_create_network') as network:
+            result = e1.prepare(SAMPLES / 'vulnerable', matrix=matrix)
+        self.assertIsInstance(result, e1.Blocked)
+        self.assertEqual(result.step, 'service_init')
+        self.assertIn('postgrest', result.reason)
+        network.assert_not_called()
+
+    # TK-SCP-001
+    def test_wrong_service_digest_blocks_before_start(self):
+        from unittest import mock
+        matrix = e1.load_matrix()
+        matrix['services']['rest']['digest'] = 'sha256:' + '0' * 64
+        with mock.patch.object(e1, '_create_network') as network:
+            result = e1.prepare(SAMPLES / 'vulnerable', matrix=matrix)
+        self.assertIsInstance(result, e1.Blocked)
+        self.assertEqual(result.step, 'service_init')
+        self.assertIn('postgrest', result.reason)
+        network.assert_not_called()
+
+
+class ServiceImageGate(unittest.TestCase):
+    """TK-SUP-002: inspect every pinned service before start and every actual image before use."""
+
+    def setUp(self):
+        from unittest import mock
+        self.matrix = e1.load_matrix()
+        self.controllers = 'true true true'
+        self.versions = (Path(__file__).parent / 'fixtures/supabase-services-2.122.0.json').read_text()
+        self.pins = self.matrix['services']
+        self.env = e1.Environment(SAMPLES / 'patched', 'sample', {'service_init': {'services': list(self.pins)}}, 'cli')
+        self.ids = {name: 'sha256:' + str(i) * 64 for i, name in enumerate(self.pins)}
+        self.images = {pin['image']: [{'Id': self.ids[name], 'RepoDigests': [
+            'other@sha256:' + 'f' * 64, pin['image'].rsplit(':', 1)[0] + '@' + pin['digest']]}]
+            for name, pin in self.pins.items()}
+        self.kong = self.pins['kong']['compatibility']
+        for name in ('kong', 'auth', 'db', 'rest'):
+            pin = self.pins[name]
+            self.images[pin['image']][0]['Id'] = pin['compatibility']['base_id']
+            self.ids[name] = pin['compatibility']['runtime_id']
+        self.cache = {}
+        self.running = dict(self.ids)
+        self.commands = []
+        self.missing = set()
+        self.refs = {pin['image'].rsplit(':', 1)[0] + '@' + pin['digest']: pin['image'] for pin in self.pins.values()}
+        guard = mock.patch('toolkit.image_guard.guard')
+        guard.start().return_value.__enter__.return_value.denied = False
+        self.addCleanup(guard.stop)
+        patcher = mock.patch.object(e1, '_run', side_effect=self.docker)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def docker(self, cmd, **kwargs):
+        import subprocess
+        self.commands.append(cmd)
+        status = 0
+        if cmd[:2] == ['cli', 'services']:
+            result = self.versions
+        elif cmd[:2] == ['docker', 'info']:
+            result = self.controllers
+        elif cmd[:2] == ['cli', 'start'] or cmd[:3] == ['cli', 'db', 'reset']:
+            self.assertEqual(kwargs['registry'], self.env.image_registry)
+            self.assertTrue(kwargs['registry'].endswith('.invalid'))
+            if cmd[1] == 'start':
+                self.assertIn('--exclude', cmd)
+            self.running['db'] = 'sha256:' + 'e' * 64
+            result = ''
+        elif cmd[:3] == ['docker', 'image', 'ls']:
+            result = self.cache.get(cmd[-1], '')
+        elif cmd[:3] == ['docker', 'image', 'tag']:
+            self.cache[cmd[-1]] = cmd[-2]
+            result = ''
+        elif cmd[:4] == ['docker', 'image', 'inspect', '--format']:
+            if cmd[-1] in self.refs:
+                image = self.refs[cmd[-1]]
+                status = int(image in self.missing)
+                rows = self.images[image]
+                result = json.dumps(rows[0] if rows else None)
+            else:
+                result = cmd[-1] if cmd[-1] in self.ids.values() else self.cache[cmd[-1]]
+        elif cmd[:3] == ['docker', 'image', 'inspect']:
+            status = int(cmd[-1] in self.missing)
+            result = json.dumps(self.images[cmd[-1]])
+        elif cmd[:2] == ['docker', 'pull']:
+            self.missing.remove(self.refs[cmd[-1]])
+            result = ''
+        elif cmd[:2] == ['docker', 'ps']:
+            result = ''.join(f'supabase_{n}_sample\t{self.env.image_registry}/'
+                             f'{self.pins[n]["cli_cache"]}\t\n' for n in self.running)
+        elif cmd[:3] == ['docker', 'container', 'inspect'] and cmd[-2] == e1._REST_RUNTIME_CHECK:
+            self.assertEqual(cmd[-1], 'supabase_rest_sample')
+            result = getattr(self, 'runtime_markers', 'LH')
+        elif cmd[:3] == ['docker', 'container', 'inspect']:
+            result = self.running[cmd[-1].split('_')[1]]
+        else:
+            self.fail(f'unexpected command {cmd}')
+        return subprocess.CompletedProcess(cmd, status, result, '')
+
+    def test_missing_tag_is_fetched_and_all_repository_digests_are_considered(self):
+        image = self.pins['auth']['image']
+        self.missing.add(image)
+        self.env.image_ids = e1._service_images(self.env, self.matrix, 'service_init')
+        self.assertEqual(self.env.image_ids, self.ids)
+        self.assertIn(['docker', 'pull', next(ref for ref, tag in self.refs.items() if tag == image)], self.commands)
+        services = e1._running_services(self.env, self.matrix, 'health')
+        self.assertEqual(services['auth']['origin_digest'], self.pins['auth']['digest'])
+
+    def test_diagnostic_never_repeats_external_text(self):
+        blocked = e1.Blocked('service_init', 'cannot pull service image postgres:private', 'secret')
+        failure = e1.Blocked('service_init', 'failed to start', 'supabase_kong_private unhealthy secret')
+        self.assertEqual(_setup_diagnostic(failure), 'service_init / stack / failed to start / supabase_kong_, unhealthy')
+        self.assertEqual(_setup_diagnostic(blocked), 'service_init / postgres / cannot pull service image')
+        self.assertEqual(_setup_diagnostic(e1.Blocked('untrusted', 'unexpected')), 'setup / stack / preparation blocked')
+
+    def test_limits_required_before_pull(self):
+        for self.controllers in ('', 'true false true', 'false true true', 'true true false', '1 1 1'):
+            with self.assertRaisesRegex(e1._Stop, 'limits'):
+                e1._service_images(self.env, self.matrix, 'service_init')
+        self.assertFalse(any(cmd[:2] == ['docker', 'image'] for cmd in self.commands))
+
+    def test_cli_lookup_key_cannot_substitute_for_actual_source(self):
+        self.env.image_ids = e1._service_images(self.env, self.matrix, 'service_init')
+        running = e1._running_services(self.env, self.matrix, 'health')
+        self.assertEqual(running['db']['origin'], self.pins['db']['image'])
+        self.pins['db']['digest'] = 'sha256:' + '0' * 64
+        with self.assertRaisesRegex(e1._Stop, 'verified service image'):
+            e1._running_services(self.env, self.matrix, 'health')
+
+    def test_kong_source_and_runtime_are_distinct_and_both_verified(self):
+        self.env.image_ids = e1._service_images(self.env, self.matrix, 'service_init')
+        kong = e1._running_services(self.env, self.matrix, 'health')['kong']
+        self.assertEqual(kong['image_digest'], self.kong['runtime_id'])
+        self.assertEqual(kong['origin_digest'], self.pins['kong']['digest'])
+        self.running['kong'] = self.kong['base_id']
+        with self.assertRaisesRegex(e1._Stop, 'verified service image'):
+            e1._running_services(self.env, self.matrix, 'health')
+        self.images[self.pins['kong']['image']][0]['Id'] = self.kong['runtime_id']
+        with self.assertRaisesRegex(e1._Stop, 'kong security update'):
+            e1._service_images(self.env, self.matrix, 'service_init')
+
+    def test_postgrest_requires_one_locale_and_heap_marker_without_overrides(self):
+        self.env.image_ids = e1._service_images(self.env, self.matrix, 'service_init')
+        self.runtime_markers = 'HL'
+        e1._running_services(self.env, self.matrix, 'health')
+        for markers in ('', 'L', 'H', 'X', 'LHX', 'XLH', 'LLH', 'LHH', 'unexpected secret'):
+            self.runtime_markers = markers
+            with self.assertRaisesRegex(e1._Stop, 'PostgREST locale') as result:
+                e1._running_services(self.env, self.matrix, 'health')
+            self.assertNotIn('secret', str(result.exception))
+
+    def test_wrong_cli_cache_key_stops_before_pull(self):
+        self.pins['kong']['cli_cache'] = self.pins['auth']['cli_cache']
+        with self.assertRaisesRegex(e1._Stop, 'invalid CLI cache'):
+            e1._service_images(self.env, self.matrix, 'service_init')
+        self.assertEqual(self.commands, [])
+
+    def test_cache_must_point_to_verified_ids_and_is_not_overwritten(self):
+        e1._service_images(self.env, self.matrix, 'service_init')
+        self.assertTrue(self.env.image_registry.endswith('.invalid'))
+        self.assertEqual(set(self.cache.values()), set(self.ids.values()))
+        self.cache[next(iter(self.cache))] = 'sha256:' + 'e' * 64
+        self.commands.clear()
+        with self.assertRaisesRegex(e1._Stop, 'local cache differs'):
+            e1._service_images(self.env, self.matrix, 'snapshot_reset')
+        self.assertFalse(any(cmd[:3] == ['docker', 'image', 'tag'] for cmd in self.commands))
+
+    def test_no_start_on_bad_or_unreadable_image(self):
+        image = self.pins['rest']['image']
+        for bad in ([], None, [{}], [{'Id': self.ids['rest'], 'RepoDigests': None}],
+                    [{'Id': self.ids['rest'], 'RepoDigests': ['wrong@' + self.pins['rest']['digest']]}]):
+            with self.subTest(bad=bad), self.assertRaises(e1._Stop):
+                self.images[image] = bad
+                e1._service_images(self.env, self.matrix, 'service_init')
+        self.assertTrue(all(cmd[:2] in (['cli', 'services'], ['docker', 'info']) or cmd[:3] == ['docker', 'image', 'inspect']
+                            for cmd in self.commands))
+
+    def test_cli_plan_must_be_readable_complete_unique_and_match_local_tags(self):
+        rows = json.loads(self.versions)
+        for bad in ('invalid', '{}', '[null]', '[]', json.dumps(rows[1:]), json.dumps(rows + rows),
+                    json.dumps([{**rows[0], 'local': 'wrong'}, *rows[1:]])):
+            with self.subTest(bad=bad), self.assertRaises(e1._Stop):
+                self.versions = bad
+                e1._service_images(self.env, self.matrix, 'service_init')
+        self.assertTrue(all(cmd[:2] == ['cli', 'services'] for cmd in self.commands))
+
+    def test_service_set_must_be_complete(self):
+        del self.pins['db']
+        with self.assertRaises(e1._Stop):
+            e1._service_images(self.env, self.matrix, 'service_init')
+        self.assertEqual(self.commands, [])
+
+    def test_start_and_reset_use_only_the_cache_and_verify_before_initialization(self):
+        from unittest import mock
+        self.env.image_ids = e1._service_images(self.env, self.matrix, 'service_init')
+        with mock.patch.object(e1, '_create_network'), mock.patch.object(e1, '_open_relays'), \
+                mock.patch.object(e1, '_read_status') as status, self.assertRaisesRegex(e1._Stop, 'verified service image'):
+            e1._start(self.env, self.matrix)
+        status.assert_not_called()
+        self.running = dict(self.ids)
+        with mock.patch.object(e1, '_seeded_markers') as seeded, self.assertRaisesRegex(e1._Stop, 'verified service image'):
+            e1._reset(self.env, self.matrix)
+        seeded.assert_not_called()
+        self.assertEqual([cmd[1] for cmd in self.commands if cmd[0] == 'cli' and cmd[1] != 'services'], ['start', 'db'])
+
+    def test_changed_id_blocks_reset_before_cli(self):
+        self.running['db'] = 'sha256:' + 'e' * 64
+        with self.assertRaisesRegex(e1._Stop, 'verified service image'):
+            e1._reset(self.env, self.matrix)
+        self.assertFalse(any(c[:2] == ['cli', 'db'] for c in self.commands))
+
+    def test_missing_or_changed_running_service_is_refused(self):
+        self.env.image_ids = self.ids
+        self.running['db'] = 'sha256:' + 'e' * 64
+        with self.assertRaises(e1._Stop):
+            e1._running_services(self.env, self.matrix, 'service_init')
+        del self.running['db']
+        with self.assertRaises(e1._Stop):
+            e1._running_services(self.env, self.matrix, 'snapshot_reset')
 
 
 class ServiceImagesAgainstTheMatrix(unittest.TestCase):
     """TK-SCP-001, 〈定義：建置配方最低內容〉 服務初始化與版本核對: a service image is the pinned one when its
-    repository, tag and digest are; the registry it was pulled from is not compared."""
+    registry, repository, tag and digest all match."""
     DIGEST = 'sha256:' + '1' * 64
     PINNED = {'image': 'public.ecr.aws/supabase/postgrest:v16.5', 'digest': DIGEST}
 
     def test_the_pinned_image_is_in_the_matrix(self):
         self.assertTrue(e1.service_in_matrix(self.PINNED, 'public.ecr.aws/supabase/postgrest:v16.5', self.DIGEST))
 
-    def test_the_same_content_from_another_registry_is_in_the_matrix(self):
+    def test_the_same_content_from_another_registry_is_outside_the_matrix(self):
         for image in ('ghcr.io/supabase/postgrest:v16.5', 'supabase/postgrest:v16.5',
                       'localhost:5000/supabase/postgrest:v16.5'):
             with self.subTest(image=image):
-                self.assertTrue(e1.service_in_matrix(self.PINNED, image, self.DIGEST))
+                self.assertFalse(e1.service_in_matrix(self.PINNED, image, self.DIGEST))
 
     def test_another_digest_tag_or_repository_is_outside_the_matrix(self):
         other = 'sha256:' + '2' * 64
@@ -539,6 +892,7 @@ class IsolationProblems(unittest.TestCase):
         settings = {'Networks': {'maz_e1_p': {}}, 'Ports': {'5432/tcp': [{'HostIp': '0.0.0.0', 'HostPort': '54322'}]}}
         self.assertTrue(any('publishes' in p for p in self.problems(NetworkSettings=settings)))
 
+    # TK-ARC-002: the application may not control the host.
     def test_the_docker_control_socket_is_a_problem_whatever_the_mount_type(self):
         for mount in ({'Type': 'bind', 'Source': '/var/run/docker.sock', 'Destination': '/var/run/docker.sock'},
                       {'Type': 'volume', 'Source': '/x', 'Destination': '/run/docker.sock'}):
@@ -563,6 +917,65 @@ class IsolationProblems(unittest.TestCase):
         for containers in ([], None, ['x']):
             with self.subTest(containers=containers):
                 self.assertTrue(e1.isolation_problems({'Internal': True}, containers, 'maz_e1_p', self.PROJECT, self.TOOLKIT))
+
+    def test_extra_capabilities_devices_pid_ipc_and_symlink_mounts_are_problems(self):
+        for field, value, needle in (
+            ('CapAdd', ['SYS_ADMIN'], 'capabilities'),
+            ('Devices', [{'PathOnHost': '/dev/kvm'}], 'devices'),
+            ('PidMode', 'host', 'PidMode'),
+            ('IpcMode', 'host', 'IpcMode'),
+        ):
+            with self.subTest(field=field):
+                found = self.problems(HostConfig={field: value})
+                self.assertTrue(any(needle in p for p in found), found)
+        with tempfile.TemporaryDirectory() as d:
+            proj = Path(d) / 'proj'
+            proj.mkdir()
+            outside = Path(d) / 'secret.txt'
+            outside.write_text('secret')
+            link = proj / 'link.txt'
+            link.symlink_to(outside)
+            net, containers = isolated_stack('p', Mounts=[{'Type': 'bind', 'Source': str(link), 'Destination': '/x'}])
+            found = e1.isolation_problems(net, containers, 'maz_e1_p', proj, self.TOOLKIT)
+            self.assertTrue(any('outside the project' in p for p in found), found)
+
+    def test_source_digest_and_clear_refuse_symlinks_and_bad_project_id(self):
+        with tempfile.TemporaryDirectory() as d:
+            proj = Path(d) / 'proj'
+            (proj / 'supabase').mkdir(parents=True)
+            outside = Path(d) / 'outside.txt'
+            outside.write_text('outside')
+            (proj / 'bad_link').symlink_to(outside)
+            with self.assertRaisesRegex(ValueError, 'symlink'):
+                e1.source_digest(proj)
+            (proj / 'bad_link').unlink()
+            (proj / 'supabase' / 'config.toml').write_text('project_id = "../evil"\n')
+            with self.assertRaisesRegex(RuntimeError, 'project_id'):
+                e1.clear(proj)
+
+    def test_read_status_rejects_non_loopback_api_url(self):
+        import subprocess
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            proj = Path(d) / 'proj'
+            (proj / 'supabase').mkdir(parents=True)
+            (proj / 'supabase' / 'config.toml').write_text('project_id = "ok"\n[api]\nport = 54321\n')
+            env = e1.Environment(proj, 'ok', {}, 'supabase')
+            bad = subprocess.CompletedProcess([], 0, '{"API_URL": "http://169.254.169.254:54321", "ANON_KEY": "k"}', '')
+            with mock.patch.object(e1, '_run', return_value=bad):
+                with self.assertRaisesRegex(e1._Stop, 'does not target the local E1 relay'):
+                    e1._read_status(env)
+
+    def test_create_observer_defaults_unqualified_table_schema_to_public(self):
+        from unittest import mock
+        env = e1.Environment(Path('/tmp'), 'ok', {'observer': {'select_on': ['documents', 'app.items']}}, 'supabase')
+        seen_sql = []
+        with mock.patch.object(e1, '_psql', side_effect=lambda e, sql: seen_sql.append(sql) or ''), \
+                mock.patch.object(e1, '_db_address', return_value='127.0.0.1'):
+            e1._create_observer(env)
+        self.assertIn('grant usage on schema public to maz_observer;', seen_sql[0])
+        self.assertIn('grant usage on schema app to maz_observer;', seen_sql[0])
+        self.assertNotIn('grant usage on schema documents to maz_observer;', seen_sql[0])
 
 
 class Relays(unittest.TestCase):
@@ -637,12 +1050,163 @@ class Relays(unittest.TestCase):
         with self.assertRaises(OSError):
             self.forward.Relay(relay.port, lambda: '127.0.0.1', 1)
 
+    def test_a_connection_of_another_user_is_closed_before_it_reaches_the_stack(self):
+        """〈定義：E1 隔離〉 宿主機入口: the database behind the relay keeps the CLI's default password, so only the
+        toolkit's own user gets through. Here the relay admits another uid than this process's."""
+        looked_up = []
+        relay = self.relay(lambda: looked_up.append(1) or '127.0.0.1')
+        relay.uid = os.getuid() + 1
+        self.assertEqual(self.ask(relay.port), b'')
+        self.assertEqual((relay.refused, looked_up), (1, []))
+        relay.uid = os.getuid()
+        self.assertEqual(self.ask(relay.port), b'cba')
+
+    def test_the_owner_of_a_connection_is_read_from_the_kernels_socket_table(self):
+        with self.socket.create_connection(('127.0.0.1', self.upstream.getsockname()[1]), timeout=5) as s:
+            self.assertEqual(self.forward.peer_uid(s.getsockname()[:2], s.getpeername()[:2]), os.getuid())
+
+    def test_the_socket_tables_are_read_as_the_kernel_writes_them(self):
+        """/proc/net/tcp and tcp6 give addresses as 32-bit words in host byte order; the owner is the eighth field.
+        Only the socket from the peer's address to the listening one counts, not the accepted one beside it."""
+        import struct
+        word = lambda a, b, c, d: f'{struct.unpack("=I", bytes([a, b, c, d]))[0]:08X}'
+        loop = word(127, 0, 0, 1)
+        header = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n'
+        tcp = header + (f'   0: {loop}:D431 {loop}:9C40 01 00000000:00000000 00:00000000 00000000  1000 0 1\n'
+                        f'   1: {loop}:9C40 {loop}:D431 01 00000000:00000000 00:00000000 00000000  1001 0 2\n')
+        mapped = word(0, 0, 0, 0) * 2 + word(0, 0, 0xFF, 0xFF) + loop
+        tcp6 = header + f'   0: {mapped}:D432 {mapped}:9C40 01 00000000:00000000 00:00000000 00000000  1002 0 3\n'
+        tables = {'/proc/net/tcp': tcp, '/proc/net/tcp6': tcp6}
+        read = tables.__getitem__
+        self.assertEqual(self.forward.peer_uid(('127.0.0.1', 0xD431), ('127.0.0.1', 0x9C40), read), 1000)
+        self.assertEqual(self.forward.peer_uid(('127.0.0.1', 0xD432), ('127.0.0.1', 0x9C40), read), 1002)
+        self.assertIsNone(self.forward.peer_uid(('127.0.0.1', 0xD433), ('127.0.0.1', 0x9C40), read))
+
+        def unreadable(path):
+            raise PermissionError(path)
+        self.assertIsNone(self.forward.peer_uid(('127.0.0.1', 0xD431), ('127.0.0.1', 0x9C40), unreadable))
+
+
+class StackCredentialsAndJudgedObjects(unittest.TestCase):
+    """〈定義：E1 隔離〉 堆疊憑證 and 判定所讀的資料庫物件, below prepare: the shapes and the rules themselves."""
+
+    CLEAN = {'relations': [['public.documents', 'r', 0, []]], 'event_triggers': [], 'catalog': []}
+
+    def test_each_run_makes_credentials_of_the_clis_shape_never_the_same_twice(self):
+        a, b = e1.new_credentials(), e1.new_credentials()
+        self.assertRegex(a['jwt_secret'], r'\A[0-9a-f]{64}\Z')
+        self.assertRegex(a['secret_key'], r'\Asb_secret_[A-Za-z0-9]{22}_[A-Za-z0-9]{8}\Z')
+        self.assertNotEqual(a, b)
+        self.assertEqual(set(a), set(e1.CREDENTIAL_ENV))
+        self.assertEqual(set(a), set(e1.CREDENTIAL_STATUS))
+
+    def test_a_command_gets_the_credentials_by_name_past_the_child_environment_filter(self):
+        import subprocess
+        from unittest import mock
+        seen = {}
+
+        def fake(cmd, **kwargs):
+            seen.update(kwargs['env'])
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+        credentials = e1.new_credentials()
+        with mock.patch('subprocess.run', side_effect=fake):
+            e1._run(['supabase', 'status'], credentials=credentials)
+        self.assertEqual(seen['SUPABASE_AUTH_JWT_SECRET'], credentials['jwt_secret'])
+        self.assertEqual(seen['SUPABASE_AUTH_SECRET_KEY'], credentials['secret_key'])
+        seen.clear()
+        with mock.patch('subprocess.run', side_effect=fake):
+            e1._run(['docker', 'ps'])
+        self.assertFalse({'SUPABASE_AUTH_JWT_SECRET', 'SUPABASE_AUTH_SECRET_KEY'} & set(seen))
+
+    def test_the_status_of_a_stack_that_kept_the_default_secret_key_blocks(self):
+        import subprocess
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            proj = Path(d)
+            (proj / 'supabase').mkdir()
+            (proj / 'supabase' / 'config.toml').write_text('project_id = "ok"\n')
+            env = e1.Environment(proj, 'ok', {}, 'supabase', credentials=e1.new_credentials())
+            status = {'API_URL': 'http://127.0.0.1:54321', 'ANON_KEY': 'k', 'JWT_SECRET': env.credentials['jwt_secret'],
+                      'SECRET_KEY': 'sb_' + 'secret_' + 'N7UND0UgjKTVK-Uodkm0Hg_xSvEMPvz'}
+            with mock.patch.object(e1, '_run', return_value=subprocess.CompletedProcess([], 0, json.dumps(status), '')):
+                with self.assertRaisesRegex(e1._Stop, 'does not use the secret_key made for this run') as stopped:
+                    e1._read_status(env)
+            self.assertNotIn('sb_secret_', str(stopped.exception.blocked))
+            bare = {'API_URL': 'http://127.0.0.1:54321', 'ANON_KEY': 'k'}  # a status that shows neither
+            with mock.patch.object(e1, '_run', return_value=subprocess.CompletedProcess([], 0, json.dumps(bare), '')):
+                with self.assertRaisesRegex(e1._Stop, 'does not use the jwt_secret and secret_key made for this run'):
+                    e1._read_status(env)
+            status['SECRET_KEY'] = env.credentials['secret_key']
+            with mock.patch.object(e1, '_run', return_value=subprocess.CompletedProcess([], 0, json.dumps(status), '')):
+                e1._read_status(env)
+            self.assertEqual(env.api_url, 'http://127.0.0.1:54321')
+
+    def test_cli_output_is_masked_of_this_runs_credentials(self):
+        env = e1.Environment(Path('.'), 'ok', {}, 'supabase', credentials=e1.new_credentials())
+        text = f'JWT secret: {env.credentials["jwt_secret"]}\nSecret key: {env.credentials["secret_key"]}\nfailed'
+        self.assertEqual(e1._said(env, text), 'JWT secret: [stack credential]\nSecret key: [stack credential]\nfailed')
+
+    def test_the_judged_tables_are_the_documents_and_what_the_observer_may_read(self):
+        recipe = {'observer': {'select_on': ['documents', 'memberships', 'app.items']}}
+        self.assertEqual(e1.judged_tables(recipe), ['app.items', 'public.documents', 'public.memberships'])
+        self.assertEqual(e1.judged_tables({}), ['public.documents'])
+        sql = e1.JUDGED_SQL.format(names=', '.join(f"('{t}')" for t in e1.judged_tables(recipe)))
+        self.assertIn("values ('app.items'), ('public.documents'), ('public.memberships')", sql)
+        self.assertTrue(sql.startswith('set search_path = pg_catalog, pg_temp;'))
+
+    def found(self, **changes):
+        return {**copy.deepcopy(self.CLEAN), **changes}
+
+    def test_plain_tables_and_nothing_else_pass(self):
+        self.assertEqual(e1.judged_problems(self.found()), ([], []))
+
+    def test_a_view_a_rule_or_a_missing_table_is_a_problem(self):
+        for relation, said in ((['public.documents', 'v', 1, []], "is not a plain table (relkind 'v')"),
+                               (['public.documents', 'm', 0, []], "is not a plain table (relkind 'm')"),
+                               (['public.documents', 'r', 2, []], 'has 2 rule(s)'),
+                               (['public.documents', None, 0, []], 'does not exist')):
+            with self.subTest(relation=relation):
+                problems, _ = e1.judged_problems(self.found(relations=[relation]))
+                self.assertEqual(len(problems), 1)
+                self.assertIn(said, problems[0])
+
+    def test_a_trigger_on_a_judged_table_is_a_note_not_a_problem(self):
+        """The side-effect-on-denial sample makes its side effect with one; the observer reads what it wrote."""
+        problems, notes = e1.judged_problems(self.found(relations=[['public.documents', 'r', 0, ['touch_on_any_update']]]))
+        self.assertEqual(problems, [])
+        self.assertEqual(len(notes), 1)
+        self.assertIn('public.documents: touch_on_any_update', notes[0])
+
+    def test_an_event_trigger_or_an_object_added_to_pg_catalog_is_a_problem(self):
+        problems, _ = e1.judged_problems(self.found(event_triggers=[['on_login', 'login', 'postgres']],
+                                                    catalog=['function pg_catalog.jsonb_build_array(text,text)']))
+        self.assertEqual(len(problems), 2)
+        self.assertIn('event trigger on_login (login, owned by postgres)', problems[0])
+        self.assertIn('function pg_catalog.jsonb_build_array(text,text) in pg_catalog', problems[1])
+
+    def test_a_check_that_cannot_be_read_blocks_the_step_it_runs_in(self):
+        from unittest import mock
+        env = e1.Environment(Path('.'), 'ok', {}, 'supabase')
+        for reply in ('SET\n', 'SET\nnot json\n', 'SET\n{"relations": [["public.documents"]]}\n'):
+            with self.subTest(reply=reply), mock.patch.object(e1, '_psql', return_value=reply):
+                with self.assertRaisesRegex(e1._Stop, 'cannot check the database objects') as stopped:
+                    e1._check_judged_relations(env, 'snapshot_reset')
+                self.assertEqual(stopped.exception.blocked.step, 'snapshot_reset')
+        with mock.patch.object(e1, '_psql', side_effect=e1._CommandFailed('psql: TimeoutExpired')):
+            with self.assertRaisesRegex(e1._Stop, 'cannot check the database objects'):
+                e1._check_judged_relations(env, 'service_init')
+        clean = 'SET\n' + json.dumps({**self.CLEAN, 'relations': [['public.documents', 'r', 0, ['t']]]}) + '\n'
+        with mock.patch.object(e1, '_psql', return_value=clean):
+            notes = e1._check_judged_relations(env, 'service_init')
+        self.assertEqual(len(notes), 1)
+
 
 class SampleVersions(unittest.TestCase):
     """TK-VAL-001: the sample versions differ only in their document policies."""
 
     SHARED = ['supabase/migrations/20261031000001_schema.sql', 'supabase/seed.sql']
 
+    # TK-VAL-001
     def test_shared_schema_and_seed_are_identical(self):
         for rel in self.SHARED:
             with self.subTest(file=rel):
@@ -696,6 +1260,7 @@ def delete_as(env, identity, marker):
 class ResetEnv(unittest.TestCase):
     """快照與重置: after a reset the state equals the initial seed, and the identities work again."""
 
+    # TK-SBX-009: state after a write and reset is the seeded state.
     def test_reset_restores_the_seed_state(self):
         result = e1.prepare(SAMPLES / 'patched')
         self.assertIsInstance(result, e1.Ready, result)
@@ -749,6 +1314,11 @@ class BuildInTheSandboxEnv(unittest.TestCase):
             if resources:
                 r['source_build']['resources'] = resources
         self.src = failing_copy(self.tmp.name, recipe_change=change)
+        # Only the disposable sample needs to be readable by the unprivileged build user.
+        # copytree preserves a restrictive checkout umask (0700/0600 on some hosts).
+        for path in [self.src, *self.src.rglob('*')]:
+            if not path.is_symlink():
+                path.chmod(0o755 if path.is_dir() else 0o644)
         self.before = sorted(p.relative_to(self.src).as_posix() for p in self.src.rglob('*'))
         return e1.prepare(self.src)
 
@@ -759,7 +1329,7 @@ class BuildInTheSandboxEnv(unittest.TestCase):
             build = result.profile['build_sandbox']
             self.assertEqual([(c['exit_code'], c['limit']) for c in build['commands']], [(0, None), (0, None)])
             self.assertEqual((build['network'], build['user']), ('none', '65534:65534'))
-            self.assertRegex(build['image'], r'busybox:[0-9.]+@sha256:[0-9a-f]{64}$')
+            self.assertEqual(build['image'], e1.load_matrix()['build_images']['busybox']['compatibility']['runtime_id'])
             self.assertEqual(build['limits'], {'cpus': 2, 'memory_mb': 2048, 'pids': 256, 'disk_mb': 1024, 'seconds': 600})
             self.assertTrue(build['not_covered'])
             self.assertNotIn('output', json.dumps(build))
@@ -781,6 +1351,7 @@ class BuildInTheSandboxEnv(unittest.TestCase):
         self.assertEqual(result.measure['initialization'], {'attempts': 0, 'successes': 0})
         self.assertEqual(leftovers('maz-failure-sample'), {'containers': [], 'volumes': [], 'networks': []})
 
+    # TK-SBX-008
     def test_a_build_that_tries_to_reach_outside_fails_and_blocks_source_build(self):
         result = self.prepare(['wget -q -T 5 -O /dev/null http://1.1.1.1/'])
         self.assertEqual((type(result), result.step), (e1.Blocked, 'source_build'), result)
@@ -857,14 +1428,16 @@ class DestroyEnv(unittest.TestCase):
             self.assertEqual(ops.destroy(), [])
 
 
-def failing_copy(d, version='vulnerable', recipe_change=None, file_change=None):
-    """Copy a sample into d with one deliberate fault; source changes are re-pinned like a recipe author would."""
+def failing_copy(d, version='vulnerable', recipe_change=None, file_change=None, config_change=None):
+    """Copy a sample into d with one deliberate fault; source changes are re-pinned like a recipe author would.
+    config_change, if given, maps the text of supabase/config.toml to the text it is to have."""
     import shutil
     dst = Path(d) / 'sample'
     shutil.copytree(SAMPLES / version, dst, ignore=shutil.ignore_patterns('.temp', '.branches'))
     config = dst / 'supabase' / 'config.toml'
-    config.write_text(config.read_text(encoding='utf-8').replace(
-        f'project_id = "maz-object-authz-{version}"', 'project_id = "maz-failure-sample"'), encoding='utf-8')
+    text = config.read_text(encoding='utf-8').replace(
+        f'project_id = "maz-object-authz-{version}"', 'project_id = "maz-failure-sample"')
+    config.write_text(config_change(text) if config_change else text, encoding='utf-8')
     if file_change:
         rel, append = file_change
         with open(dst / rel, 'a', encoding='utf-8') as f:
@@ -942,10 +1515,10 @@ def psql_as(env, role, password, sql):
 
     Not 127.0.0.1: the db image trusts loopback connections without checking the password.
     """
-    import subprocess
-    r = subprocess.run(['docker', 'exec', '-e', f'PGPASSWORD={password}', f'supabase_db_{env.project_id}',
-                        'psql', '-h', env.observer['host'], '-U', role, '-d', 'postgres', '-At', '-v', 'ON_ERROR_STOP=1',
-                        '-c', sql], capture_output=True, text=True)
+    from toolkit import transport
+    r = transport.docker_exec(f'supabase_db_{env.project_id}',
+                              ['psql', '-X', '-h', env.observer['host'], '-U', role, '-d', 'postgres', '-At',
+                               '-v', 'ON_ERROR_STOP=1', '-c', sql], env={'PGPASSWORD': password})
     return r.returncode == 0, (r.stdout + r.stderr).strip()
 
 
@@ -988,6 +1561,7 @@ class ObserverRoleEnv(unittest.TestCase):
                 self.assertFalse(ok, out)
                 self.assertIn('permission denied', out)
 
+    # TK-IDN-012
     def test_observer_cannot_write(self):
         statements = [
             "insert into public.documents (tenant_id, owner_id, title, body) select tenant_id, owner_id, 'X', 'x' "
@@ -1029,6 +1603,7 @@ class ObserverRoleEnv(unittest.TestCase):
         self.assertEqual(self.locks_on_documents(), before)
         self.assertEqual(before, [])
 
+    # TK-IDN-004, TK-ARC-003: the observer cannot assume provisioning privileges.
     def test_observer_is_not_privileged_and_cannot_become_service_role(self):
         ok, out = self.query("select rolsuper, rolcreaterole, rolcreatedb from pg_roles where rolname = current_user")
         self.assertEqual((ok, out), (True, 'f|f|f'))
@@ -1185,7 +1760,7 @@ class TheBuildLeavesTheSecurityControlsAlone(unittest.TestCase):
             if 'select title from public.documents' in sql:
                 return '\n'.join(self.MARKERS) + '\n'
             if 'update auth.users' in sql:
-                return 'user-id\n'
+                return 'a' * 48 + '\nUPDATE 1\n'
             return '1\n'
 
         def http(method, url, headers=None, body=None, timeout=15):
@@ -1206,7 +1781,7 @@ class TheBuildLeavesTheSecurityControlsAlone(unittest.TestCase):
                 return 0, '2.122.0\n', ''
             return ACommandThatDoesNotComplete.inspected(self, cmd) or (0, '', '')
         ACommandThatDoesNotComplete.run_commands(self, answer)
-        with mock.patch.object(e1, '_psql', psql), mock.patch.object(e1, '_http', http):
+        with mock.patch.object(e1, '_psql', answering_judged(psql)), mock.patch.object(e1, '_http', http):
             result = e1.prepare(src, matrix={**self.matrix, 'services': {}})
         self.after = {p.relative_to(src).as_posix(): p.read_bytes() for p in src.rglob('*') if p.is_file()}
         self.assertIsInstance(result, e1.Ready, result)
@@ -1224,8 +1799,9 @@ class TheBuildLeavesTheSecurityControlsAlone(unittest.TestCase):
         writes = [sql for sql in self.sql if re.search(r'\b(update|create|drop|grant)\b', sql, re.I)]
         for sql in writes:
             self.assertTrue('maz_observer' in sql or re.fullmatch(
-                r"update auth\.users set encrypted_password = extensions\.crypt\('[^']+', extensions\.gen_salt\('bf'\)\) "
-                r"where email = '[^']+@[^']+\.test' returning id;", sql.strip()), sql)
+                r"with fresh as materialized \(select encode\(extensions\.gen_random_bytes\(24\), 'hex'\) as pw\) "
+                r"update auth\.users set encrypted_password = extensions\.crypt\(fresh\.pw, extensions\.gen_salt\('bf'\)\) "
+                r"from fresh where email = '[^']+@[^']+\.test' returning fresh\.pw;", sql.strip()), sql)
 
     def test_the_build_runs_only_its_own_commands_and_edits_no_file_of_the_project(self):
         self.prepare()
@@ -1314,7 +1890,7 @@ class WhatAPreparationAttempted(unittest.TestCase):
     def test_a_new_session_after_a_fault_is_another_attempt_of_that_identity_only(self):
         from unittest import mock
         result = self.prepare()
-        with mock.patch.object(e1, '_psql', lambda env, sql: 'user-id\n'), \
+        with mock.patch.object(e1, '_psql', lambda env, sql: 'a' * 48 + '\nUPDATE 1\n'), \
                 mock.patch.object(e1, '_http', lambda *a, **k: (200, {'access_token': 'a', 'refresh_token': 'r'})):
             self.assertIsNone(e1.relogin(result.env, 'owner'))
         with mock.patch.object(e1, '_psql', lambda env, sql: ''):  # the account is gone
@@ -1335,7 +1911,7 @@ class WhatAPreparationAttempted(unittest.TestCase):
                 return 0, json.dumps({'maz_e1_maz-failure-sample': {'IPAddress': '172.18.0.2'}}), ''
             return ACommandThatDoesNotComplete.inspected(self, cmd) or (0, '', '')
         ACommandThatDoesNotComplete.run_commands(self, answer)
-        with mock.patch.object(e1, '_psql', psql or (lambda env, sql: 'pgcrypto\n')), \
+        with mock.patch.object(e1, '_psql', answering_judged(psql or (lambda env, sql: 'pgcrypto\n'))), \
                 mock.patch.object(e1, '_http', http or (lambda *a, **k: (500, None))):
             result = e1.prepare(src, matrix={**self.matrix, 'services': {}})
         self.assertIsInstance(result, e1.Blocked, result)
@@ -1371,7 +1947,7 @@ class WhatAPreparationAttempted(unittest.TestCase):
             if 'select title from public.documents' in sql:
                 return '\n'.join(self.MARKERS) + '\n'
             if 'update auth.users' in sql:
-                return '' if 'bob@' in sql else 'user-id\n'  # bob's account is missing
+                return '' if 'bob@' in sql else 'a' * 48 + '\nUPDATE 1\n'  # bob's account is missing
             return 'pgcrypto\n' if 'pg_extension' in sql else '1\n'
         result = self.blocked_measure(psql=psql, http=lambda *a, **k: (200, {'access_token': 'a', 'refresh_token': 'r'}))
         self.assertEqual(result.step, 'auth')
@@ -1379,6 +1955,29 @@ class WhatAPreparationAttempted(unittest.TestCase):
         self.assertEqual((auth['owner'], auth['same_tenant_non_owner'], auth['other_tenant_user']),
                          (self.ONE, self.FAILED, self.NONE))
         self.assertEqual((result.measure['test_data'], result.measure['health']), (self.ONE, self.NONE))
+
+
+class CredentialProvisioning(unittest.TestCase):
+    """TK-IDN-005. Never echo provisioning output or credentials on failure."""
+
+    def test_only_one_valid_password_result_can_reach_login(self):
+        from unittest.mock import patch
+        password = 'a' * 48
+        for reply in ('', 'UPDATE 0', 'invalid\nUPDATE 1', password + '\nUPDATE 2',
+                      password + '\nUPDATE 1\nextra', e1._CommandFailed(password)):
+            with patch.object(e1, '_psql', side_effect=[reply]), patch.object(e1, '_login') as login:
+                with self.assertRaises(e1._Stop) as caught:
+                    e1._open_session(None, 'owner', 'owner@example.test')
+                login.assert_not_called()
+                self.assertNotIn(password, str(caught.exception.blocked))
+
+    def test_a_login_error_cannot_echo_the_password(self):
+        from unittest.mock import patch
+        env = e1.Environment(None, 'test', {}, 'cli')
+        with patch.object(e1, '_http', return_value=(400, {'error': 'synthetic-password'})):
+            with self.assertRaises(e1._Stop) as caught:
+                e1._login(env, 'owner', 'owner@example.test', 'synthetic-password')
+            self.assertNotIn('synthetic-password', str(caught.exception.blocked))
 
 
 class TestDataMustBeSynthetic(unittest.TestCase):
@@ -1544,6 +2143,7 @@ class RecipeValuesInDatabaseCommands(unittest.TestCase):
                 self.assertEqual(result.step, 'auth')
                 self.assertIn('identities', result.reason)
 
+    # TK-ENV-004
     def test_the_recipes_of_the_samples_are_accepted(self):
         for version in SAMPLE_VERSIONS:
             with self.subTest(version=version):
@@ -1573,7 +2173,16 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, {'MAZ_SUPABASE_BIN': str(bin_path)})
         patcher.start()
         self.addCleanup(patcher.stop)
+        # These command simulations describe one container; image verification has its own tests.
+        for check in ('_service_images', '_running_services'):
+            patcher = mock.patch.object(e1, check, return_value={})
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        guard = mock.patch('toolkit.image_guard.guard')
+        guard.start().return_value.__enter__.return_value.denied = False
+        self.addCleanup(guard.stop)
         self.commands = []
+        self.command_envs = []  # the environment each command was run with
         self.relays = []  # no real port in a fast test: (port, inner port) of each relay asked for
 
         def relay(port, lookup, inner):
@@ -1600,7 +2209,12 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
 
         def fake(cmd, **kwargs):
             self.commands.append(list(cmd))
+            self.command_envs.append(kwargs.get('env') or {})
+            if 'psql' in cmd and 'pg_event_trigger' in (kwargs.get('input') or ''):
+                return subprocess.CompletedProcess(cmd, 0, getattr(self, 'judged', judged_reply)(kwargs['input']), '')
             code, out, err = answer(cmd)
+            if cmd[1:2] == ['status'] and code == 0:
+                out = as_the_cli_says(out, kwargs.get('env'))
             return subprocess.CompletedProcess(cmd, code, out, err)
         patcher = self.mock.patch('subprocess.run', side_effect=fake)
         patcher.start()
@@ -1618,7 +2232,7 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
             if 'psql' in cmd:
                 return 1, '', 'ERROR:  relation "pg_extension" does not exist'
             if cmd[1:2] == ['status']:
-                return 0, '{"API_URL": "http://127.0.0.1:1", "ANON_KEY": "k"}', ''
+                return 0, '{"API_URL": "http://127.0.0.1:54321", "ANON_KEY": "k"}', ''
             return self.inspected(cmd) or (0, '', '')
         self.run_commands(answer)
         result = e1.prepare(failing_copy(self.tmp.name), matrix=self.matrix)
@@ -1629,7 +2243,7 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
     def start_with(self, **changes):
         def answer(cmd):
             if cmd[1:2] == ['status']:
-                return 0, '{"API_URL": "http://127.0.0.1:1", "ANON_KEY": "k"}', ''
+                return 0, '{"API_URL": "http://127.0.0.1:54321", "ANON_KEY": "k"}', ''
             return self.inspected(cmd, **changes) or (0, '', '')
         self.run_commands(answer)
         return e1.prepare(failing_copy(self.tmp.name), matrix=self.matrix)
@@ -1661,7 +2275,7 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
             if cmd[:2] == ['docker', 'update']:
                 return 1, '', 'Error response from daemon: Cannot update container'
             if cmd[1:2] == ['status']:
-                return 0, '{"API_URL": "http://127.0.0.1:1", "ANON_KEY": "k"}', ''
+                return 0, '{"API_URL": "http://127.0.0.1:54321", "ANON_KEY": "k"}', ''
             return self.inspected(cmd) or (0, '', '')
         self.run_commands(answer)
         result = e1.prepare(failing_copy(self.tmp.name), matrix=self.matrix)
@@ -1676,10 +2290,83 @@ class ACommandThatDoesNotComplete(unittest.TestCase):
         self.assertIn('resource limits not in force', result.detail)
         self.assertTrue(self.stopped())
 
+    def cli_envs(self):
+        """The environment of each Supabase CLI command run, by its subcommand."""
+        cli = os.environ['MAZ_SUPABASE_BIN']
+        return [(c[1], env) for c, env in zip(self.commands, self.command_envs) if c[0] == cli and c[1] != '--version']
+
+    def test_every_cli_command_gets_the_same_stack_credentials_of_this_run(self):
+        """〈定義：E1 隔離〉 堆疊憑證: one JWT secret and one secret key per run, given to start, status and stop
+        alike (services too: _service_images is replaced here), never the CLI's defaults, never on a command line."""
+        self.start_with()
+        envs = self.cli_envs()
+        self.assertTrue({'start', 'status', 'stop'} <= {name for name, _ in envs}, [name for name, _ in envs])
+        given = {(env.get('SUPABASE_AUTH_JWT_SECRET'), env.get('SUPABASE_AUTH_SECRET_KEY')) for _, env in envs}
+        self.assertEqual(len(given), 1, given)
+        jwt_secret, secret_key = given.pop()
+        self.assertRegex(jwt_secret, r'\A[0-9a-f]{64}\Z')
+        self.assertRegex(secret_key, r'\Asb_secret_[A-Za-z0-9]{22}_[A-Za-z0-9]{8}\Z')
+        self.assertNotEqual(jwt_secret, 'super-secret-jwt-token-with-at-least-32-characters-long')
+        self.assertFalse(any(jwt_secret in arg or secret_key in arg for c in self.commands for arg in c))
+        other = ACommandThatDoesNotComplete('setUp')
+        other.setUp()
+        other.start_with()
+        self.assertNotIn(jwt_secret, {env.get('SUPABASE_AUTH_JWT_SECRET') for _, env in other.cli_envs()})
+
+    def test_a_stack_that_does_not_use_the_credentials_of_this_run_blocks_service_init(self):
+        """A project whose supabase/config.toml or env file sets auth.jwt_secret wins over this run's: the stack
+        then keeps credentials others may know, and the status that says so is not repeated into the report."""
+        default = 'super-secret-jwt-token-with-at-least-32-characters-long'
+
+        def answer(cmd):
+            if cmd[1:2] == ['status']:
+                return 0, json.dumps({'API_URL': 'http://127.0.0.1:54321', 'ANON_KEY': 'k', 'JWT_SECRET': default}), ''
+            return self.inspected(cmd) or (0, '', '')
+        self.run_commands(answer)
+        result = e1.prepare(failing_copy(self.tmp.name), matrix=self.matrix)
+        self.assertEqual((type(result), result.step), (e1.Blocked, 'service_init'))
+        self.assertIn('does not use the jwt_secret made for this run', result.reason)
+        self.assertNotIn(default, result.reason + str(result.detail))
+        self.assertTrue(self.stopped())
+
+    def test_cli_output_in_a_blocked_detail_carries_no_stack_credential(self):
+        def answer(cmd):
+            if cmd[1:2] == ['start']:
+                return 1, '', ('Started supabase local development setup.\nSecret key: '
+                               + self.command_envs[-1]['SUPABASE_AUTH_SECRET_KEY'] + '\nError: migration failed')
+            return self.inspected(cmd) or (0, '', '')
+        self.run_commands(answer)
+        result = e1.prepare(failing_copy(self.tmp.name), matrix=self.matrix)
+        self.assertEqual((type(result), result.step), (e1.Blocked, 'service_init'))
+        self.assertIn('Secret key: [stack credential]', result.detail)
+        self.assertIn('migration failed', result.detail)
+        self.assertNotIn('sb_secret_', result.detail)
+
+    def test_what_the_observer_would_read_through_the_applications_sql_blocks_service_init(self):
+        """〈定義：E1 隔離〉 判定所讀的資料庫物件, checked after start: here the documents table is a view."""
+        def judged(sql):
+            reply = json.loads(judged_reply(sql).splitlines()[-1])
+            reply['relations'] = [[n, 'v' if n == 'public.documents' else 'r', 1, []] for n, *_ in reply['relations']]
+            return 'SET\n' + json.dumps(reply) + '\n'
+        self.judged = judged
+
+        def answer(cmd):
+            if 'psql' in cmd:
+                return 0, 'pgcrypto\n', ''  # the extensions the recipe needs, checked just before
+            if cmd[1:2] == ['status']:
+                return 0, '{"API_URL": "http://127.0.0.1:54321", "ANON_KEY": "k"}', ''
+            return self.inspected(cmd) or (0, '', '')
+        self.run_commands(answer)
+        result = e1.prepare(failing_copy(self.tmp.name), matrix=self.matrix)
+        self.assertEqual((type(result), result.step), (e1.Blocked, 'service_init'))
+        self.assertIn('not only the stored rows', result.reason)
+        self.assertIn("public.documents is not a plain table (relkind 'v')", result.detail)
+        self.assertTrue(self.stopped())
+
     def test_isolation_that_cannot_be_inspected_blocks_service_init(self):
         def answer(cmd):
             if cmd[1:2] == ['status']:
-                return 0, '{"API_URL": "http://127.0.0.1:1", "ANON_KEY": "k"}', ''
+                return 0, '{"API_URL": "http://127.0.0.1:54321", "ANON_KEY": "k"}', ''
             return 0, '', ''  # docker inspect prints nothing
         self.run_commands(answer)
         result = e1.prepare(failing_copy(self.tmp.name), matrix=self.matrix)
@@ -1972,7 +2659,7 @@ class SourceBuildFastChecks(unittest.TestCase):
 
 
 # The steps of a preparation, replaced so that prepare() ends Ready without Docker.
-QUIET_STEPS = ('_check_migrations', '_start', '_check_test_data', '_create_observer', '_check_auth')
+QUIET_STEPS = ('_check_migrations', '_service_images', '_start', '_check_test_data', '_create_observer', '_check_auth')
 
 
 class OneEnvironmentPerHost(unittest.TestCase):
@@ -2031,6 +2718,7 @@ class OneEnvironmentPerHost(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    # TK-SBX-009: a competing run cannot touch this environment.
     def test_a_run_that_cannot_have_the_environment_is_blocked_and_runs_no_command(self):
         self.held_elsewhere()
         result = e1.prepare(SAMPLES / 'patched')

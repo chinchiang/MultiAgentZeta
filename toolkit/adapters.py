@@ -20,13 +20,14 @@ from dataclasses import dataclass, replace
 import http.client
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 
 from toolkit import transport
 
 # TK-MOD-006: what a worker can come back with besides an answer. None of them is "nothing found".
-FAILURES = ('refusal', 'empty', 'truncated', 'rate_limited', 'timeout', 'unavailable', 'format_error')
+FAILURES = ('refusal', 'empty', 'truncated', 'rate_limited', 'timeout', 'unavailable', 'format_error', 'model_mismatch')
 
 
 class ProbeUndetermined(Exception):
@@ -43,6 +44,7 @@ class Answer:
     detail: str = ''
     dispatched: bool = True
     usage: tuple[int, int, int] | None = None  # total input, cached input, generated (including thoughts)
+    model: str | None = None  # the model the response says answered it (#222); None when it says none
 
 
 def final_content(response):
@@ -104,6 +106,14 @@ class Replay:
         return final_content(self.responses[request['task']['id']])
 
 
+# TK-MOD-007 (〈定義：模型審查的最小路徑〉 應答模型, #223): what may follow the registered model id in the name of the
+# model that answered: a date, or a numeric version with or without a v, in ASCII digits ([0-9], not \d, which takes
+# any script's digits). A longer name of the same family (gpt-6.1-sol-mini) is another model.
+ANSWERING_SUFFIX = r'(?:-[0-9]{4}-[0-9]{2}-[0-9]{2}|-v?[0-9]+(?:\.[0-9]+)*)?'
+
+# Bytes of an HTTP error body that are read: set by policy; it only has to tell refusals apart (#214).
+ERROR_BODY_LIMIT = 4096
+
 class _RestAdapter:
     """What the real provider adapters share: one bounded HTTPS request per call, the capability probe and the
     mapping of transport failures to the outcomes of TK-MOD-006. A provider adapter supplies its credential
@@ -113,6 +123,7 @@ class _RestAdapter:
     repository_access = 'none'
     KEY_ENV = ''
     PROBE_MAX_OUTPUT = 1024
+    MODEL_FIELD = 'model'  # where the response names the model that answered it (#222)
 
     def __init__(self, model_id, *, api_key=None, endpoint, timeout=60.0, opener=None):
         self.model_id = model_id
@@ -131,12 +142,20 @@ class _RestAdapter:
 
     @staticmethod
     def _error_body(error):
-        """The start of what the provider said with an HTTP error (at most 4096 bytes, as text), or '' when it cannot
-        be read: what it says is read to tell refusals apart, never trusted further."""
+        """The start of what the provider said with an HTTP error (at most ERROR_BODY_LIMIT bytes, as text), or ''
+        when it cannot be read: what it says is read to tell refusals apart, never trusted further. It is read
+        before anything is masked, so a body the limit cuts loses its last word, which the cut may have split, and
+        says it was cut: a secret across the limit keeps no part of itself too short for a rule to find (#214)."""
         try:
-            return error.read(4096).decode('utf-8', 'replace')
+            raw = error.read(ERROR_BODY_LIMIT + 1)
         except (OSError, http.client.HTTPException):
             return ''
+        text = raw[:ERROR_BODY_LIMIT].decode('utf-8', 'replace')
+        if len(raw) <= ERROR_BODY_LIMIT:
+            return text
+        whole = text if text[-1:].isspace() else text[:max(text.rfind(c) for c in ' \t\r\n') + 1]
+        whole = whole.rstrip()
+        return whole + ' [cut]' if whole else ''
 
     def credential_tag(self, salt):
         """What this adapter's credential is known by in the control zone's capability verification record
@@ -174,7 +193,7 @@ class _RestAdapter:
         if answer.outcome != 'answered':
             raise ProbeUndetermined(f'the probe got no final content: {answer.outcome}')
         try:
-            parsed = json.loads(answer.content)
+            parsed = transport.loads_bounded(answer.content)
             structured = isinstance(parsed, dict) and parsed.get('ok') is True
         except (ValueError, RecursionError):
             structured = False
@@ -185,6 +204,20 @@ class _RestAdapter:
         """The same complete wire payload is bounded before reservation and sent by review()."""
         return json.dumps(self._build_payload(request)).encode('utf-8')
 
+    def _confirmed(self, answer, body):
+        """answer, unless the response does not confirm it came from this adapter's model (#222, TK-MOD-007): a
+        provider or its proxy may hand the request to another model, whose answer is none of the registered one's.
+        A name confirms it when it is the model id, or the model id and a date or version (ANSWERING_SUFFIX).
+        Every response that was read is checked, whatever it came to (〈定義：模型審查的最小路徑〉 應答模型)."""
+        model = body.get(self.MODEL_FIELD) if isinstance(body, dict) else None
+        named = isinstance(model, str) and model
+        if named and re.fullmatch(re.escape(self.model_id) + ANSWERING_SUFFIX, model):
+            return replace(answer, model=model)
+        # whatever the response came to, it is said too; the registered model first, before a long name is cut
+        who = f'answered by {model}' if named else 'the response names no model'
+        return Answer('model_mismatch', detail=f'{self.model_id} was asked for; {who} (the response: {answer.outcome})',
+                      usage=answer.usage, model=model if named else None)
+
     def review(self, request):
         if not self._api_key:
             return Answer('unavailable', detail=f'model capability check failed: {self.KEY_ENV} is not configured '
@@ -193,7 +226,7 @@ class _RestAdapter:
             with self._exchange(self._request(self.encode_request(request))) as resp:
                 raw = transport.read_bounded(resp)
             body = transport.loads_bounded(raw)  # nested too deeply: RecursionError on every stack
-            return replace(self.parse_provider_response(body), usage=self._usage(body))
+            return self._confirmed(replace(self.parse_provider_response(body), usage=self._usage(body)), body)
         except urllib.error.HTTPError as e:
             with e:
                 if e.code == 429:
@@ -234,6 +267,7 @@ class GeminiAdapter(_RestAdapter):
     """
     adapter_id = 'gemini-rest-v1'
     family = 'gemini'
+    MODEL_FIELD = 'modelVersion'  # generateContent's name for the model that answered
     KEY_ENV = 'GEMINI_API_KEY'
 
     def __init__(self, model_id='gemini-3-flash-preview', *, api_key=None, endpoint=None, timeout=60.0, opener=None):
@@ -554,6 +588,114 @@ class ClaudeAdapter(_RestAdapter):
         return prompt + read, read, output
 
 
+class OpenAICompatAdapter(_RestAdapter):
+    """Real provider adapter for OpenAI Chat Completions-compatible self-hosted/intranet endpoints
+    (vLLM, LM Studio, LiteLLM, SGLang; TK-MOD-003, TK-MOD-004, TK-MOD-006, TK-MOD-008).
+
+    Uses `/v1/chat/completions` with `response_format` of type `json_schema` (`strict: false` because
+    the internal review schema has optional fields; the toolkit validates the full schema afterwards).
+    Reasoning fields (`reasoning_content`, `reasoning`) are never treated as the final answer (TK-MOD-004).
+    """
+    adapter_id = 'openai-compat-v1'
+    family = 'openai-compat'
+    KEY_ENV = 'OPENAI_COMPAT_API_KEY'
+    DEFAULT_MODEL = 'local-served-model'
+    DEFAULT_ENDPOINT = 'http://127.0.0.1:8000/v1/chat/completions'
+
+    def __init__(self, model_id=None, *, api_key=None, endpoint=None, timeout=60.0, opener=None,
+                 reasoning_effort=None):
+        resolved_model = model_id or os.environ.get('OPENAI_COMPAT_MODEL_ID') or self.DEFAULT_MODEL
+        resolved_endpoint = endpoint or os.environ.get('OPENAI_COMPAT_BASE_URL') or self.DEFAULT_ENDPOINT
+        self.reasoning_effort = (reasoning_effort if reasoning_effort is not None
+                                 else os.environ.get('OPENAI_COMPAT_REASONING_EFFORT') or None)
+        super().__init__(resolved_model, api_key=api_key, timeout=timeout, opener=opener,
+                         endpoint=resolved_endpoint)
+
+    def _headers(self):
+        return {'Content-Type': 'application/json', 'Authorization': f'Bearer {self._api_key}'}
+
+    def _payload(self, text, max_tokens, schema_name, schema):
+        body = {
+            'model': self.model_id,
+            'messages': [{'role': 'user', 'content': text}],
+            'max_tokens': max_tokens,
+            'temperature': 0,
+            'response_format': {
+                'type': 'json_schema',
+                'json_schema': {'name': schema_name, 'strict': False, 'schema': schema},
+            },
+        }
+        if self.reasoning_effort:
+            body['reasoning_effort'] = self.reasoning_effort
+        return body
+
+    def _build_payload(self, request):
+        return self._payload(_prompt_text(request), request['max_output_tokens'], 'review_output',
+                             request['output_format'])
+
+    def probe_payload(self):
+        """TK-MOD-011: nothing of the project under test; the model is part of the payload."""
+        return self._payload(_PROBE_PROMPT, self.PROBE_MAX_OUTPUT, 'probe', _PROBE_SCHEMA)
+
+    @staticmethod
+    def _probe_refusal(code, said):
+        """Which of the three checks a refused probe settles as False, or None when it settles none."""
+        lower = said.lower()
+        if code == 401:
+            return 'account_available'
+        if code == 403:
+            if 'model' in lower and ('not available' in lower or 'invalid' in lower or 'access_denied' in lower):
+                return 'model_exists'
+            return 'account_available'
+        if code == 404 or (code == 400 and 'model_not_found' in lower):
+            return 'model_exists'
+        if code in (400, 422):
+            return 'structured_output'
+        return None
+
+    @staticmethod
+    def parse_provider_response(body):
+        """Translate a Chat Completions JSON response into an Answer (TK-MOD-004, TK-MOD-006)."""
+        if not isinstance(body, dict):
+            return Answer('format_error', detail='provider body is not a JSON object')
+        choices = body.get('choices')
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            return Answer('format_error', detail='provider response has no choices')
+        choice = choices[0]
+        msg = choice.get('message')
+        if not isinstance(msg, dict):
+            return Answer('format_error', detail='provider choice has no message object')
+        refusal = msg.get('refusal')
+        if isinstance(refusal, str) and refusal.strip():
+            return Answer('refusal', detail=refusal.strip())  # masked, then cut, by model_review (#214)
+        finish = choice.get('finish_reason')
+        if finish == 'content_filter':
+            return Answer('refusal', detail='provider filtered the response')
+        if finish == 'length':
+            return Answer('truncated', detail='the response stopped at max_tokens')
+        if finish != 'stop':
+            return Answer('format_error', detail=f'provider finish_reason is {finish!r}, not stop')
+        content = msg.get('content')
+        if not isinstance(content, str):
+            return Answer('format_error', detail='provider message content is not a string')
+        if not content.strip():
+            return Answer('empty', detail='provider response contained no text')
+        return Answer('answered', content)
+
+    @staticmethod
+    def _usage(body):
+        """TK-BUD-001: account only for complete, consistent token usage."""
+        usage = body.get('usage') if isinstance(body, dict) else None
+        if not isinstance(usage, dict):
+            return None
+        prompt, completion = usage.get('prompt_tokens'), usage.get('completion_tokens')
+        details = usage.get('prompt_tokens_details')
+        cached = details.get('cached_tokens', 0) if isinstance(details, dict) else 0
+        if not all(type(n) is int and n >= 0 for n in (prompt, cached, completion)) or cached > prompt:
+            return None
+        return prompt, cached, completion
+
+
 # The real adapters by the provider of a registry entry: what `--model` can dispatch to.
 # A provider added here also changes (0e01cbc added OpenAI, 31de8c4 Claude; 220377c added what 31de8c4 missed):
 #   - toolkit/model-registry.json: its entry, adapter_version equal to the adapter's adapter_id, pricing.source;
@@ -566,4 +708,5 @@ class ClaudeAdapter(_RestAdapter):
 #     test_real_adapter.py): the request, the response, the capability probe, the command line, LiveProvider
 #     (TK-MOD-009);
 #   - its first live run: toolkit/tools/capture_live.py keeps the responses as fixtures (CODING_STANDARDS.md rule 22).
-PROVIDERS = {'google-gemini': GeminiAdapter, 'openai': OpenAIAdapter, 'anthropic': ClaudeAdapter}
+PROVIDERS = {'google-gemini': GeminiAdapter, 'openai': OpenAIAdapter, 'anthropic': ClaudeAdapter,
+             'local-vllm': OpenAICompatAdapter, 'openai-compat': OpenAICompatAdapter}  # an intranet LiteLLM, say

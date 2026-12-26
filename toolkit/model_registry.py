@@ -11,6 +11,7 @@ Before dispatching, capability verification is checked against its TTL; when exp
 a minimal probe without sensitive data is executed and its cost is reserved on the ledger (TK-MOD-011).
 """
 import json
+import os
 import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -84,6 +85,23 @@ def entry_problems(entry):
     if not isinstance(entry.get('deprecation'), dict) or not isinstance(entry['deprecation'].get('announced'), bool):
         problems.append('deprecation.announced must be a boolean')
     return problems
+
+
+ENV_PREFIX = 'env:'  # an endpoint the operator gives: env:NAME names the variable that holds the URL
+
+
+def with_endpoint(entry):
+    """entry with its endpoint as a URL (TK-MOD-001): an endpoint env:NAME is read from the environment variable
+    NAME when the entry is used, so an intranet URL is the operator's and never written in this public registry.
+    ValueError when that variable is not set. The registry entry itself is left as it is."""
+    endpoint = entry.get('endpoint') if isinstance(entry, dict) else None
+    if not (isinstance(endpoint, str) and endpoint.startswith(ENV_PREFIX)):
+        return entry
+    name = endpoint[len(ENV_PREFIX):]
+    value = os.environ.get(name, '').strip()
+    if not value:
+        raise ValueError(f'{name} is not set: the endpoint of {entry.get("id")!r} is the operator\'s to give')
+    return {**entry, 'endpoint': value}
 
 
 def find_model(registry, model_key):

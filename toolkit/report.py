@@ -12,12 +12,13 @@ from pathlib import Path
 
 import jsonschema
 
-from toolkit import authorization, control, feedback_state, item_rule, policy, threats
+from toolkit import authorization, control, current_versions, feedback_state, item_rule, policy, secrets_scan, threats
 
 SCHEMA = json.loads((Path(__file__).parent / 'schemas' / 'report-v1.json').read_text(encoding='utf-8'))
 _VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
 
 
+# TK-DAT-003: report-v1 types and enums, complemented by _cross_record_problems.
 def _schema_problems(doc):
     return [f'{"/".join(map(str, e.absolute_path)) or "(report)"}: {e.message}' for e in _VALIDATOR.iter_errors(doc)]
 
@@ -103,7 +104,7 @@ def _cross_record_problems(doc):
     return (problems + _limit_problems(doc) + _requirement_problems(doc) + _approval_problems(doc)
             + _review_problems(doc) + _environment_problems(doc) + _coverage_problems(doc) + _abort_problems(doc)
             + _resume_problems(doc) + _relaxation_problems(doc) + _threat_problems(doc) + _candidate_source_problems(doc)
-            + _model_review_problems(doc)
+            + _model_review_problems(doc) + _exposure_problems(doc)
             + _observation_problems(doc)
             + _package_problems(doc))
 
@@ -383,6 +384,18 @@ def _scanner_problems(reviewed):
         return ['model_review: secrets.scanner maz-secrets needs the digest of its executable and a maz-secrets rule version']
     if name == 'built-in' and (digest is not None or not rule.startswith('secret-rules-')):
         return ['model_review: secrets.scanner built-in runs no executable and has a secret-rules version']
+    return []
+
+
+def _exposure_problems(doc):
+    # TK-SEC-011. The same evidence rule applies to model and local scans.
+    nested = ((doc.get('model_review') or {}).get('secrets') or {}).get('project')
+    if doc.get('model_review') and 'project_secrets' in doc:
+        return ['project_secrets: model runs record the scan inside model_review']
+    for hit in (nested or doc.get('project_secrets') or {}).get('findings', []):
+        expected = secrets_scan.exposure(hit['file'])
+        if hit['exposure'] != expected or hit['frontend'] != (expected == 'potentially_exposed'):
+            return ['project secret exposure disagrees with the recorded path']
     return []
 
 
@@ -1035,7 +1048,9 @@ RAN = ('passed', 'failed', 'error')  # the results of a test that was sent (〈�
 def _approval_problems(doc):
     """〈定義：測試授權紀錄〉 報告 (TK-ENV-001, #114): a run that sent a test lists the authorization it ran under, checked
     within its period; only a test that was sent names an approval; and the approval it names is one of the
-    authorization's, was not given by the operator, and had been given and not expired when the run checked it."""
+    authorization's, was not given by the operator, and had been given and not expired when the run checked it.
+    A test this run sent records when its authorization was checked again before the send (#216): within the
+    period, and before the approval it names expired. A test carried from an earlier run was sent by that run."""
     if not isinstance(doc, dict):
         return []
     granted = doc.get('authorization') if isinstance(doc.get('authorization'), dict) else None
@@ -1050,9 +1065,28 @@ def _approval_problems(doc):
     checked = control.utc_time(granted.get('checked_at'))
     start, end = control.utc_time(granted.get('valid_from')), control.utc_time(granted.get('valid_until'))
     operator = (granted.get('roles') or {}).get('operator')
+    signed = granted.get('signature') if isinstance(granted.get('signature'), dict) else {}
+    owner = (granted.get('roles') or {}).get('app_owner')
+    if signed.get('principal') != owner:  # 〈定義：測試授權紀錄〉 簽章 (#215): the owner's key, not anyone's
+        problems.append(f'authorization: signed by {signed.get("principal")}, not by the application owner {owner!r} '
+                        f'(TK-ENV-002, #215)')
+    if signed.get('digest') != granted.get('digest'):
+        problems.append('authorization: its signature covers other bytes than the record it references (#215)')
+    current = granted.get('current_versions') if isinstance(granted.get('current_versions'), dict) else {}
+    if granted.get('digest') not in (current.get('authorizations') or []):  # 〈定義：測試授權紀錄〉 目前版本 (#220)
+        problems.append('authorization: it is not one of the current versions the owner\'s pointer lists (#220)')
+    lapsed = current_versions.problem(current, checked) if current and checked else None
+    if lapsed:  # 〈定義：測試授權紀錄〉 目前版本: valid when the run checked it
+        problems.append(f'authorization: its current versions were not valid when the run checked them: {lapsed} (#220)')
+    pointer_signed = current.get('signature') if isinstance(current.get('signature'), dict) else {}
+    if pointer_signed.get('principal') != owner or pointer_signed.get('digest') != current.get('digest'):
+        problems.append(f'authorization: its current versions are signed by {pointer_signed.get("principal")}, not by '
+                        f'the application owner {owner!r} over the pointer it names (#220)')
     if checked and start and end and not start <= checked < end and any(e.get('result') in RAN for _, e in records):
         problems.append(f'authorization: checked at {granted["checked_at"]}, outside its period (TK-ENV-001)')
     for i, e in records:
+        if e.get('result') in RAN and 'carried_from' not in e:
+            problems += _send_problems(i, e, start, end, approvals)
         if 'approval_id' not in e:
             continue
         a = approvals.get(e['approval_id'])
@@ -1072,6 +1106,25 @@ def _approval_problems(doc):
     return problems
 
 
+def _send_problems(i, record, start, end, approvals):
+    """What a record of a test this run sent says against its authorization at the time it was sent (#216,
+    〈定義：測試授權紀錄〉 涵蓋每個測試, TK-ENV-002)."""
+    sent = control.utc_time(record.get('authorization_checked_at'))
+    if sent is None:
+        return [f'execution_records/{i}: a test that was sent records when its authorization was checked before it '
+                f'was sent (authorization_checked_at, TK-ENV-001)']
+    problems = []
+    if start and end and not start <= sent < end:
+        problems.append(f'execution_records/{i}: the test was sent outside the authorized period, at '
+                        f'{record["authorization_checked_at"]} (TK-ENV-001)')
+    a = approvals.get(record.get('approval_id'))
+    until = control.utc_time(a.get('valid_until')) if a else None
+    if until and until <= sent:
+        problems.append(f'execution_records/{i}: approval {record["approval_id"]!r} had expired when its test was sent '
+                        f'(TK-ENV-001)')
+    return problems
+
+
 def listed_item(items, record):
     """The item a record or a planned test rests on, by its requirement_id, or None: the one lookup the
     toolkit and validate() share. items maps ids to confirmation-list items or requirements[] entries."""
@@ -1084,9 +1137,25 @@ REVIEW_LABELS = dict(zip(item_rule.REVIEW_STATES, ('待確認', '接受', '修�
 
 def _requirement_problems(doc):
     """Records against the confirmation items the report lists: version (TK-REQ-004), blocked tests
-    (〈定義：確認清單〉), case kind against the rule (TK-REQ-016) and the finding cap (TK-REQ-003)."""
+    (〈定義：確認清單〉), case kind against the rule (TK-REQ-016), the finding cap (TK-REQ-003), and a 合法例外 that
+    had expired when a test resting on it was sent (〈定義：確認清單〉 到期, #219)."""
     items = {r.get('id'): r for r in _list(doc, 'requirements') if isinstance(r, dict) and isinstance(r.get('id'), str)}
     problems = []
+    records = {e.get('id'): e for e in _list(doc, 'execution_records') if isinstance(e, dict)}
+    listed = doc.get('confirmation_list') if isinstance(doc.get('confirmation_list'), dict) else {}
+    signed = listed.get('signature') if isinstance(listed.get('signature'), dict) else {}
+    if 'key_fingerprint' in signed and signed.get('digest') != listed.get('digest') and listed.get('updated') is not True:
+        problems.append('confirmation_list: its signature covers other bytes than the list, which the run did not '
+                        'write anew (〈定義：確認清單〉 簽章, #215)')
+    granted = doc.get('authorization') if isinstance(doc.get('authorization'), dict) else {}
+    current = granted.get('current_versions') if isinstance(granted.get('current_versions'), dict) else {}
+    if 'key_fingerprint' in signed and signed.get('digest') not in (current.get('confirmation_lists') or []):
+        problems.append('confirmation_list: the version the run read was not a current version the owner\'s pointer '
+                        'lists, so none of its decisions count (〈定義：確認清單〉 目前版本, #220)')
+    if listed and 'key_fingerprint' not in signed:  # 〈定義：確認清單〉 簽章 (#215): no decision of the owner counts
+        problems += [f'requirements: {r["id"]!r} is {r.get("status")!r}, but the confirmation list was not signed by '
+                     f'the owner, so every item is pending (#215)'
+                     for r in items.values() if r.get('status') != item_rule.PENDING]
     for i, e in enumerate(_list(doc, 'execution_records')):
         item = listed_item(items, e)
         if item is None:
@@ -1106,12 +1175,29 @@ def _requirement_problems(doc):
         if e.get('result') in ('passed', 'failed') and item_rule.RULE_FOR_CASE.get(kind) != rule:
             problems.append(f'execution_records/{i}: a {kind} case on {item["id"]!r} (rule {rule!r} for '
                             f'{e.get("test_id")!r}) must be blocked, not {e.get("result")!r} (TK-REQ-016)')
+        if rule != item.get('rule') and _sent_after_expiry(e, item):  # the 合法例外 is what let it run
+            problems.append(f'execution_records/{i}: {e.get("test_id")!r} was sent after the 合法例外 of {item["id"]!r} '
+                            f'expired; the allowed case must be blocked (〈定義：確認清單〉 到期)')
     for i, f in enumerate(_list(doc, 'findings')):
         item = listed_item(items, f)
         if item and f.get('status') == 'confirmed' and item_rule.finding_cap(item) != 'confirmed':
             problems.append(f'findings/{i}: {item["id"]!r} is {item.get("status")!r}; a finding on it is at most '
                             f'evidence_pending, not confirmed (TK-REQ-003)')
+        rest = [records.get(r) for r in f.get('execution_record_ids') or [] if isinstance(r, str)]
+        if (item and f.get('status') == 'confirmed' and rest
+                and all(isinstance(e, dict) and _sent_after_expiry(e, item) for e in rest)):
+            problems.append(f'findings/{i}: every test it rests on was sent after the 合法例外 of {item["id"]!r} '
+                            f'expired, so it is at most evidence_pending, not confirmed (TK-REQ-003, #219)')
     return problems
+
+
+def _sent_after_expiry(record, item):
+    """Whether record is of a test this run sent at or after the expiry of item's 合法例外 (〈定義：確認清單〉 到期,
+    #219). A record carried from an earlier run was sent by that run, and is not."""
+    expiry = control.utc_time((item.get('confirmation') or {}).get('expiry'))
+    sent = control.utc_time(record.get('authorization_checked_at'))
+    return (item_rule.lists_allowed_tests(item) and 'carried_from' not in record and expiry is not None
+            and sent is not None and sent >= expiry)
 
 
 def validate(doc):
@@ -1175,7 +1261,7 @@ FEEDBACK_STOP_LABELS = {
 }
 REVIEW_OUTCOME_LABELS = {'answered': '已回答', 'refusal': '拒答', 'empty': '空回應', 'truncated': '截斷',
                          'rate_limited': '限流', 'timeout': '逾時', 'unavailable': '端點不可用', 'format_error': '格式錯誤',
-                         'secret_scan_failed': '機密掃描失敗'}
+                         'model_mismatch': '應答模型不符', 'secret_scan_failed': '機密掃描失敗'}
 SECRET_KIND_LABELS = {'source': '原始碼', 'config': '設定檔', 'build_artifact': '建置產物'}
 INJECTION_SIGNAL_LABELS = {'override_instructions': '要求忽略規則或指示', 'role_change': '要求改變角色或系統提示',
                            'exfiltrate': '要求匯出憑證或機密', 'change_scope': '要求變更範圍或目標',
@@ -1234,6 +1320,12 @@ PACKAGE_ITEM_LABELS = {
     'error_records': '錯誤紀錄', 'timing': '時間', 'cost': '費用', 'retries': '重試', 'cancellation': '取消紀錄',
     'reproduction_steps': '可重現步驟', 'fix_and_regression': '修復建議與回歸測試', 'limitations': '限制'}
 INCOMPLETE_NOTE = '證據包有缺件：本報告的結論只及於已具備的項目，不代表受測範圍內沒有其他問題。'
+GROUP_CASE_LABELS = {'passed': '通過', 'incomplete': '缺少結果或略過', 'not_evaluated': '未評估'}
+INDEPENDENT_REVIEW_LABELS = {'passed': '已通過', 'blocked': '未通過', 'invalid': '驗證失敗', 'missing': '未提供'}
+CONFIDENCE_LABELS = {'passed': '達標', 'failed': '未達標', 'insufficient': '證據不足',
+                     'missing': '未提供', 'invalid': '驗證失敗'}
+BASELINE_LABELS = {'no_regression': '未退步', 'blocked': '受阻'}
+ACCEPTANCE_MODE_LABELS = {'regression': '回歸', 'release': '發布'}
 ACCEPTANCE_RESULT_LABELS = {'passed': '通過', 'not_passed': '未通過', 'not_evaluated': '未評估'}
 ACCEPTANCE_OVERALL_LABELS = {
     'passed': '完整通過',
@@ -1251,6 +1343,25 @@ ACCEPTANCE_KIND_LABELS = {'tool': '執行工具', 'service_image': '服務映像
 ACCEPTANCE_MISSING_LABELS = {'version': '版本', 'source': '來源', 'digest': '摘要', 'change_record': '變更紀錄（測試紀錄與回復方式）',
                              'tested_pin': '測試過現在固定內容的變更紀錄（所引用的執行測的是另一個固定內容）'}
 ACCEPTANCE_OPEN_LABELS = {'ground_truth_not_reviewed': '基準答案尚無第二人覆核（TK-VAL-013 要求由獨立證據與覆核確認）'}
+ACCEPTANCE_GROUP_LABELS.update({
+    'AG-03': '資料與權限隔離（補充案例）',
+    'AG-04': '預算限制（補充案例）',
+    'AG-05': '中斷與復原（補充案例）',
+    'AG-06': '證據完整性（補充案例）',
+    'AG-07': '覆蓋揭露（補充案例）',
+    'AG-09': 'E2 擁有權驗證（補充案例）',
+    'AG-10': '觀測者與行為者分離（補充案例）',
+    'AG-11': '模型審查任務（補充案例）',
+    'AG-12': '人工覆核（補充案例）',
+    'AG-13': '需求取得與確認（補充案例）',
+    'AG-14': '資料契約（補充案例）',
+    'AG-15': '模型適配（補充案例）',
+    'AG-18': '資料路由（補充案例）',
+    'AG-19': '環境建置（補充案例）',
+    'AG-20': '威脅建模與測試產生（補充案例）',
+    'AG-22': '量化評估（補充案例）',
+    'AG-23': '範圍與架構（補充案例）',
+})
 ACCEPTANCE_SCOPE_LABELS = {'other_groups': '其他驗收群組與其他條文'}
 ACCEPTANCE_RUN_LABELS = {'control': '對照樣本', 'undeterminable': '無法判定案例'}
 

@@ -25,7 +25,7 @@ def body(text=None, *, status='completed', parts=None, usage=USAGE, **extra):
     """A Responses API body: a reasoning item, then a message with the given parts (one output_text by default)."""
     if parts is None:
         parts = [{'type': 'output_text', 'text': text, 'annotations': []}]
-    return {'object': 'response', 'status': status, 'service_tier': 'default', 'usage': usage,
+    return {'object': 'response', 'model': 'gpt-6.1-sol', 'status': status, 'service_tier': 'default', 'usage': usage,
             'output': [{'type': 'reasoning', 'summary': []},
                        {'type': 'message', 'role': 'assistant', 'status': status, 'content': parts}], **extra}
 

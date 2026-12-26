@@ -87,6 +87,7 @@ def carry(text, provenance):
     if missing:
         raise ValueError(f'free text cannot be carried without its provenance: missing {missing}')
     fence = secrets.token_hex(8)
-    body = bounded(text, CARRY_LIMIT).replace('<<<', '‹‹‹').replace('>>>', '›››')
-    source = '; '.join(f'{k}={provenance[k]}' for k in PROVENANCE_FIELDS)
+    defuse = lambda s: s.replace('<<<', '‹‹‹').replace('>>>', '›››')  # noqa: E731
+    body = defuse(bounded(text, CARRY_LIMIT))
+    source = '; '.join(f'{k}={defuse(" ".join(provenance[k].split()))}' for k in PROVENANCE_FIELDS)
     return (f'<<<MODEL-OUTPUT {fence}>>>\n{NOTICE}\nProduced by: {source}\n---\n{body}\n<<<END MODEL-OUTPUT {fence}>>>')

@@ -153,6 +153,8 @@ class TheCommand(unittest.TestCase):
         record = json.loads((out_dir / 'acceptance' / acceptance.ACCEPTANCE_JSON).read_text(encoding='utf-8'))
         self.assertEqual([r['run'] for r in record['set']['runs']], names)
         self.assertEqual([r['problem'] for r in record['set']['runs']], [None] * len(names))
+        # each report is given with its run's ScanManifest, so each seal is checked with the key of its salt (#218)
+        self.assertEqual(record['seals'], {name: 'authenticated' for name in names})
         # the script answers every attempt with a refusal, so the cases expected to fail are unmet: exit status 1
         self.assertEqual((code, record['result']), (1, 'not_passed'))
         # the records each run rests on are kept beside its report
@@ -160,6 +162,27 @@ class TheCommand(unittest.TestCase):
         for record_name in ('confirmation_list', 'authorization', 'secret_salt'):
             path = Path(manifest[record_name]['path'])
             self.assertTrue(path.is_file() and out_dir / 'control' in path.parents, path)
+
+    def test_release_mode_reaches_the_evaluation(self):
+        target = self.work / 'release'
+        from toolkit.tools import env_tests
+        log = self.work / 'run.log'
+        log.write_text(f'# env-tests name=x head={env_tests._head()} args=[] total=1 started=2026-12-23T00:00:00Z\n'
+                       'test_no_undeterminable_case_gets_a_verdict (toolkit.tests.test_acceptance.AcceptanceEnv.'
+                       'test_no_undeterminable_case_gets_a_verdict) ... ok\nRan 1 test in 1s\n'
+                       '# end exit=0 wall=1.0 ended=2026-12-23T00:00:01Z\n')
+        from unittest.mock import patch
+        # Exercise the log parser and release decision without recursively running the E1 suites.
+        with patch('toolkit.tests.release_groups.collect', return_value=None) as controls:
+            code, _, _ = self.main('run', '--mode', 'release', '--out', str(target), '--env-log', str(log))
+        controls.assert_called_once_with()
+        self.assertEqual(code, 1)
+        record = json.loads((target / 'acceptance/acceptance.json').read_text())
+        self.assertEqual(record['mode'], 'release')
+        self.assertIn('other_groups', record['blockers'])
+        self.assertEqual(record['group_evidence']['groups']['AG-02']['case_result'], 'passed')
+        self.assertIn('AG-03', record['blockers'])
+        self.assertIn('live_model_acceptance', record['blockers'])
 
     def test_a_run_refuses_a_directory_that_holds_something(self):
         (self.work / 'kept').write_text('x', encoding='utf-8')

@@ -78,13 +78,32 @@ def read(path, digest, source_root):
     return doc
 
 
+def _in_period(doc, now):
+    """Whether now is in the record's period [valid_from, valid_until)."""
+    return control.utc_time(doc['valid_from']) <= now < control.utc_time(doc['valid_until'])
+
+
 def period_problem(doc, now):
     """Why the record does not cover a run starting at now, or None: now must be in [valid_from, valid_until)
     (〈定義：測試授權紀錄〉 涵蓋這次執行)."""
-    if control.utc_time(doc['valid_from']) <= now < control.utc_time(doc['valid_until']):
+    if _in_period(doc, now):
         return None
     return (f'the run starts at {now:%Y-%m-%dT%H:%M:%SZ}, outside the authorized period {doc["valid_from"]} '
             f'to {doc["valid_until"]}')
+
+
+def send_problem(doc, approval_id, now):
+    """Why a test that the run let run when it started may not be sent at now, or None (〈定義：測試授權紀錄〉
+    涵蓋每個測試, #216, TK-ENV-002): the period must still cover now, and the extra approval the test runs under,
+    when it has one, must not have expired by then."""
+    sent_at = control.utc_text(now)
+    if not _in_period(doc, now):  # the run started inside it, so the period has ended
+        return (f'the authorized period ended before the test was sent: it is {doc["valid_from"]} to '
+                f'{doc["valid_until"]}, and the test was to be sent at {sent_at}')
+    for a in doc.get('extra_approvals', []):
+        if a['approval_id'] == approval_id and control.utc_time(a['valid_until']) <= now:
+            return f'{approval_id} expired at {a["valid_until"]}, before the test was sent at {sent_at}'
+    return None
 
 
 def target_problem(doc, sample, environment):

@@ -14,6 +14,7 @@ from pathlib import Path
 from toolkit import acceptance, policy, report, scan
 from toolkit.tests import scripted
 from toolkit.tests.test_e1 import needs_env
+from toolkit.tests.test_scan_cli import resealed
 from toolkit.tests.test_scripted_run import cases, run
 
 REPO = Path(__file__).resolve().parents[2]
@@ -94,7 +95,8 @@ class TheGroundTruth(unittest.TestCase):
         doc = truth(a=('control', {'R1': 'passed'}))
         doc['source'].update(reviewed_by='second-reader', reviewed_at='2026-11-30')
         self.assertEqual(acceptance.ground_truth_problems(doc), [])
-        for change in ({'reviewed_by': 'sample-maintainer'}, {'reviewed_at': None}, {'reviewed_by': ' '}):
+        for change in ({'reviewed_by': 'sample-maintainer'}, {'reviewed_by': ' Sample-Maintainer '},
+                       {'reviewed_at': None}, {'reviewed_by': ' '}):
             with self.subTest(change=change):
                 bad = copy.deepcopy(doc)
                 bad['source'].update(change)
@@ -165,6 +167,7 @@ class CriticalCases(unittest.TestCase):
     def evaluate(self, doc, reports):
         return acceptance.evaluate(doc, reports, PINNED, CHANGES, now='2026-11-29T00:00:00Z')
 
+    # TK-VAL-003
     def test_every_case_met_passes_each_group_and_the_record_counts_the_cases(self):
         doc = truth(fixed=('control', {'R1': 'passed', 'R2': 'passed'}), open=('control', {'R1': 'failed', 'R2': 'failed'}),
                     faults=('undeterminable', {'U1': 'undetermined', 'U2': 'passed'}))
@@ -179,6 +182,7 @@ class CriticalCases(unittest.TestCase):
                          [('fixed', 'control', 2, 'completed'), ('open', 'control', 2, 'completed'),
                           ('faults', 'undeterminable', 2, 'partial')])
 
+    # TK-VAL-004
     def test_one_vulnerable_case_the_toolkit_missed_fails_the_group_whatever_the_others_did(self):
         doc = truth(fixed=('control', {f'R{i}': 'passed' for i in range(1, 3)}), missed=('control', {'R1': 'failed', 'R2': 'passed'}))
         record = self.evaluate(doc, {'fixed': refused(), 'missed': refused()})  # the toolkit says passed where a leak was expected
@@ -364,6 +368,7 @@ class PinnedComponents(unittest.TestCase):
         return acceptance.evaluate(truth(a=('control', {'R1': 'passed'})), {'a': refused()}, components, changes,
                                    kinds=kinds)['groups'][-1]
 
+    # TK-SUP-002
     def test_a_component_without_a_digest_or_a_source_fails_the_group_and_is_named(self):
         components = list(self.found().values())
         everything = [{'date': 'd', 'components': [c['component'] for c in components], 'test_record': 't', 'rollback': 'r',
@@ -504,7 +509,7 @@ class TheRecordAsMarkdown(unittest.TestCase):
         components = [*PINNED, {'component': 'engine', 'kind': 'tool', 'version': '29', 'source': None, 'digest': None}]
         record = acceptance.evaluate(doc, {'fixed': refused(), 'faults': faulted()}, components, CHANGES, now='2026-11-29T00:00:00Z')
         md = report.render_acceptance_markdown(record)
-        self.assertIn('- **整體結果**：未通過', md)
+        self.assertIn('- **已評估群組結果**：未通過', md)
         self.assertIn('不表示對集合以外的未知漏洞有任何偵測率（TK-VAL-003）', md)
         self.assertIn('任一案例不符即該群組未通過，不以比例或平均判定（TK-VAL-004）', md)
         self.assertIn('- **樣本**：`samples/x`，共 2 次執行、3 個案例', md)
@@ -550,12 +555,19 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(code, 0)
         return self.work / name
 
-    def main(self, doc, reports, out='acceptance'):
+    def main(self, doc, reports, out='acceptance', mode=None, manifests=True):
+        """(exit status, standard output, standard error). With manifests, each report scanned() made is given
+        with the ScanManifest of its run, whose secret salt keys its seal (#218)."""
         path = self.work / 'truth.json'
         path.write_text(doc if isinstance(doc, str) else json.dumps(doc), encoding='utf-8')
         argv = ['--ground-truth', str(path), '--out', str(self.work / out)]
+        if mode:
+            argv += ['--mode', mode]
         for name, directory in reports:
             argv += ['--report', f'{name}={directory}']
+            manifest = Path(directory).parent / f'{Path(directory).name}.json'
+            if manifests and manifest.exists():
+                argv += ['--manifest', f'{name}={manifest}']
         stdout, stderr = io.StringIO(), io.StringIO()
         return acceptance.main(argv, stdout, stderr), stdout.getvalue(), stderr.getvalue()
 
@@ -574,13 +586,127 @@ class CommandLine(unittest.TestCase):
         self.assertEqual((code, record['result'], groups(record)['AG-17']['result']), (EXIT, SUPPLY_CHAIN, SUPPLY_CHAIN))
         self.assertIn(f'acceptance: {SUPPLY_CHAIN}', out)
 
+    def test_partial_regression_cannot_authorize_release(self):
+        doc = truth(fixed=('control', {'R1': 'passed'}))
+        reports = [('fixed', self.scanned('fixed', scripted.World(attempt=DENIED), 'R1'))]
+        self.assertEqual(self.main(doc, reports)[0], 0)
+        code, out, _ = self.main(doc, reports, 'release', mode='release')
+        self.assertEqual(code, 1)
+        self.assertIn('ground_truth_not_reviewed', out)
+        self.assertIn('other_groups', out)
+        record = json.loads((self.work / 'release/acceptance.json').read_text())
+        self.assertEqual((record['result'], record['decision']), ('passed', 'not_passed'))
+        self.assertIn('發布受阻項目', (self.work / 'release/acceptance.md').read_text())
+
+    def test_release_refuses_partial_evidence_even_when_regression_passes(self):
+        doc = truth(fixed=('control', {'R1': 'passed'}))
+        reports = [('fixed', self.scanned('fixed', scripted.World(attempt=DENIED), 'R1'))]
+        self.assertEqual(self.main(doc, reports, mode='regression')[0], 0)
+        code, out, err = self.main(doc, reports, out='release', mode='release')
+        self.assertEqual((code, err), (1, ''))
+        self.assertIn('gate: release not_passed (overall: partial)', out)
+        record = json.loads((self.work / 'release/acceptance.json').read_text())
+        self.assertEqual(record['gate'], {'mode': 'release', 'result': 'not_passed'})
+        self.assertIn('**發布驗收**：未通過', (self.work / 'release/acceptance.md').read_text())
+
+    def test_a_report_resealed_without_the_control_zones_key_is_refused(self):
+        """#218: one who can write the output directory rewrites the report, its digest in the seal and drops the
+        seal's code, or keeps the code that no longer fits: with the run's ScanManifest neither is evidence."""
+        doc = truth(fixed=('control', {'R1': 'passed'}))
+        for code in (False, True):
+            directory = self.scanned(f'fixed-{code}', scripted.World(attempt=DENIED), 'R1')
+            resealed(directory, 'report.md', (directory / 'report.md').read_bytes() + b'\n', code=code)
+            for mode in ('regression', 'release'):
+                with self.subTest(code=code, mode=mode):
+                    exit_code, out, err = self.main(doc, [('fixed', directory)], out=f'{mode}-{code}', mode=mode)
+                    self.assertEqual((exit_code, out), (2, ''))
+                    self.assertIn('is not authenticated by the key of this control zone', err)
+                    self.assertFalse((self.work / f'{mode}-{code}' / 'acceptance.json').exists())
+
+    def test_release_takes_no_report_without_the_manifest_of_its_run(self):
+        doc = truth(fixed=('control', {'R1': 'passed'}))
+        reports = [('fixed', self.scanned('fixed', scripted.World(attempt=DENIED), 'R1'))]
+        code, out, err = self.main(doc, reports, out='release', mode='release', manifests=False)
+        self.assertEqual((code, out), (2, ''))
+        self.assertIn('release mode needs --manifest fixed=', err)
+        self.assertFalse((self.work / 'release').exists() and any((self.work / 'release').iterdir()))
+
+    def test_a_manifest_that_references_no_secret_salt_keys_no_seal(self):
+        doc = truth(fixed=('control', {'R1': 'passed'}))
+        directory = self.scanned('fixed', scripted.World(attempt=DENIED), 'R1')
+        m = json.loads((self.work / 'fixed.json').read_text(encoding='utf-8'))
+        del m['secret_salt']
+        (self.work / 'fixed.json').write_text(json.dumps(m), encoding='utf-8')
+        code, out, err = self.main(doc, [('fixed', directory)])
+        self.assertEqual((code, out), (2, ''))
+        self.assertIn('references no secret salt that can be read', err)
+
+    def test_manifests_that_do_not_pair_with_the_reports_start_nothing(self):
+        doc = truth(fixed=('control', {'R1': 'passed'}))
+        directory = self.scanned('fixed', scripted.World(attempt=DENIED), 'R1')
+        path = self.work / 'truth.json'
+        path.write_text(json.dumps(doc), encoding='utf-8')
+        given = ['--report', f'fixed={directory}']
+        for extra, expect in ((['--manifest', 'fixed'], '--manifest takes RUN=PATH'),
+                              (['--manifest', f'fixed={self.work / "fixed.json"}'] * 2, 'each run once'),
+                              (['--manifest', f'other={self.work / "fixed.json"}'], "run(s) ['other'] that no --report gives"),
+                              (['--manifest', f'fixed={self.work / "none.json"}'], 'does not exist')):
+            with self.subTest(expect=expect):
+                err = io.StringIO()
+                code = acceptance.main(['--ground-truth', str(path), '--out', str(self.work / 'out')] + given + extra,
+                                       io.StringIO(), err)
+                self.assertEqual(code, 2)
+                self.assertIn(expect, err.getvalue())
+                self.assertFalse((self.work / 'out' / 'acceptance.json').exists())
+
+    def test_regression_without_a_manifest_says_the_seal_was_not_authenticated(self):
+        doc = truth(fixed=('control', {'R1': 'passed'}))
+        reports = [('fixed', self.scanned('fixed', scripted.World(attempt=DENIED), 'R1'))]
+        for manifests, said in ((False, 'unauthenticated'), (True, 'authenticated')):
+            out = f'with-{manifests}'
+            self.assertEqual(self.main(doc, reports, out=out, manifests=manifests)[0], 0)
+            record = json.loads((self.work / out / 'acceptance.json').read_text(encoding='utf-8'))
+            self.assertEqual(record['seals'], {'fixed': said})
+            md = (self.work / out / 'acceptance.md').read_text(encoding='utf-8')
+            self.assertIn('- **封存鑑別**：', md)
+            self.assertEqual('未經控制區金鑰鑑別：`fixed`' in md, not manifests)
+
+    def test_supplemental_cases_cannot_promote_partial_results_or_ignore_skips(self):
+        from toolkit.tests import release_groups
+        good = dict(result='passed', selected=['one'], passed=['one'], skipped=0, failures=0, errors=0)
+        for delta in ({}, dict(skipped=1), dict(passed=[]), dict(errors=1), dict(failures=1),
+                      dict(selected=['one', 'one'], passed=['one', 'one'])):
+            record = dict(result='passed', overall_status='partial', not_evaluated=[],
+                          groups=[dict(group=g) for g in release_groups.PRIMARY])
+            controls = dict(commit='a' * 40, groups={g: good for g in release_groups.SUITES})
+            controls['groups']['AG-03'] = dict(good, **delta)
+            with self.assertRaises(ValueError):
+                acceptance.include_controls(record, dict(controls, groups={}))
+            acceptance.include_controls(record, controls)
+            self.assertEqual(len(record['groups']), 23)
+            self.assertEqual(record['overall_status'], 'not_passed' if delta else 'partial')
+            self.assertTrue(record['not_evaluated'])
+
+    def test_release_requires_independent_review_and_every_group(self):
+        source = dict(labelled_by='A', reviewed_by='B', reviewed_at='2026-12-22')
+        record = dict(result='passed', overall_status='passed', open_items=[], not_evaluated=[],
+                      groups=[dict(group=g, result='passed', cases=1, met=1) for g in sorted(acceptance.RELEASE_GROUPS)],
+                      ground_truth=source)
+        self.assertTrue(acceptance.release_ready(record))
+        for change in [dict(open_items=['review']), dict(not_evaluated=['coverage']), dict(groups=[]),
+                       dict(groups=record['groups'][:-1]), dict(groups=[record['groups'][0]] * 23),
+                       dict(groups=[{**g, 'met': 0} for g in record['groups']]),
+                       dict(groups=[dict(result='not_evaluated')]), dict(ground_truth={**source, 'reviewed_by': 'A'}),
+                       dict(ground_truth={**source, 'reviewed_by': ' a '})]:
+            self.assertFalse(acceptance.release_ready({**record, **change}))
+
     def test_a_run_without_a_report_is_written_up_as_unmet_not_refused(self):
         code, out, _ = self.main(truth(fixed=('control', {'R1': 'passed'})), [])
         self.assertEqual(code, 1)
         self.assertIn('AG-01: not_passed (0 of 1 cases)', out)
 
-    def not_started(self, doc, reports, expect):
-        code, out, err = self.main(doc, reports)
+    def not_started(self, doc, reports, expect, manifests=True):
+        code, out, err = self.main(doc, reports, manifests=manifests)
         self.assertEqual((code, out), (2, ''))
         self.assertIn('not started', err)
         self.assertIn(expect, err)
@@ -614,7 +740,8 @@ class CommandLine(unittest.TestCase):
         seal = json.loads((directory / 'seal.json').read_text(encoding='utf-8'))
         seal['files']['report.json'] = 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()
         (directory / 'seal.json').write_text(json.dumps(seal), encoding='utf-8')
-        code, out, err = self.main(truth(fixed=('control', {'R1': 'passed'})), [('fixed', directory)])
+        # no manifest: the seal is taken on its digests, as a regression without the key takes it (#218)
+        code, out, err = self.main(truth(fixed=('control', {'R1': 'passed'})), [('fixed', directory)], manifests=False)
         self.assertEqual(err, '')
         record = json.loads((self.work / 'acceptance' / 'acceptance.json').read_text(encoding='utf-8'))
         self.assertNotEqual(code, 0)
@@ -633,7 +760,8 @@ class CommandLine(unittest.TestCase):
         seal = json.loads((directory / 'seal.json').read_text(encoding='utf-8'))
         seal['files']['report.json'] = 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()
         (directory / 'seal.json').write_text(json.dumps(seal), encoding='utf-8')
-        self.not_started(truth(fixed=('control', {'R1': 'passed'})), [('fixed', directory)], f'{path} cannot be read')
+        self.not_started(truth(fixed=('control', {'R1': 'passed'})), [('fixed', directory)], f'{path} cannot be read',
+                         manifests=False)  # the seal taken on its digests: what is read after it is under test
 
     def test_a_ground_truth_nested_past_900_levels_is_refused_as_unreadable(self):
         directory = self.scanned('fixed', scripted.World(attempt=DENIED), 'R1')
@@ -748,6 +876,7 @@ class ThePlatformsOwnProtection(unittest.TestCase):
         self.assertEqual(record['result'], 'passed')
         self.assertEqual([c['case_id'] for c in got['AG-16']['checks']], ['S1', 'S2'])
 
+    # TK-SCP-005
     def test_one_unmet_case_fails_its_group_whatever_the_others_did(self):
         record = self.evaluate(self.checks(S2='the slice was sent in the clear'))
         got = groups(record)

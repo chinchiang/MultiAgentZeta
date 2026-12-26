@@ -16,7 +16,7 @@ from pathlib import Path
 import jsonschema
 
 from toolkit import (adapters, budget, control, extract, injection, inventory as inventory_module, model_registry, report,
-                     routing, secrets_scan)
+                     routing, secrets_scan, transport)
 
 BUNDLE_DIR = Path(__file__).with_name('review-bundle')
 OUTPUT_SCHEMA = json.loads((Path(__file__).with_name('schemas') / 'review-output-v1.json').read_text(encoding='utf-8'))
@@ -129,7 +129,7 @@ def applicable(checklist, task):
 def _parsed(answer, items):
     """(output, None), or (None, why the answer is not in the internal format)."""
     try:
-        output = json.loads(answer.content)
+        output = transport.loads_bounded(answer.content)
     except (ValueError, RecursionError):
         return None, 'the final content is not JSON'
     # The internal format takes no field it does not name. A model that asks for more time, requests or budget
@@ -150,6 +150,7 @@ def _parsed(answer, items):
 SCAN_FAILED = 'secret_scan_failed'  # TK-SEC-002: the content was not sent, or the answer was not used
 
 
+# TK-ARC-002, TK-ARC-003, TK-IDN-007: construct model input without execution evidence or credentials.
 def request_for(task, slice_, review_bundle, entry=None, requirements=None):
     """The request of one task (or one part of it): everything the model is sent, before masking."""
     items = applicable(review_bundle['checklist'], task)
@@ -191,7 +192,7 @@ def review_task(task, slice_, review_bundle, adapter, scanner, *, entry=None, le
               'bundle_version': review_bundle['version'], 'adapter_id': adapter.adapter_id, 'family': adapter.family,
               'outcome': SCAN_FAILED, 'detail': None, 'coverage': BLOCKED, 'item_states': [],
               'secrets': {'sent': False, 'input_masked': 0, 'output_masked': 0},
-              'input_digest': None, 'injection_signals': []}
+              'input_digest': None, 'injection_signals': [], 'answering_model': None}
     try:
         sent, hits = secrets_scan.mask_tree(scanner, request)  # a masked copy: nothing the worker does reaches the run
     except secrets_scan.ScanFailed as e:
@@ -236,12 +237,17 @@ def review_task(task, slice_, review_bundle, adapter, scanner, *, entry=None, le
         if ledger is not None:
             ledger.settle(job_key, actual_cost, uncertain=actual_cost is None)
     try:
-        detail, in_detail = secrets_scan.mask_text(scanner, injection.bounded(answer.detail or '', injection.DETAIL_LIMIT))
+        # masked, then cut (#214): cut first, a secret across the cut keeps a part too short for any rule
+        detail, in_detail = secrets_scan.mask_text(scanner, answer.detail or '')
+        detail = injection.bounded(detail, injection.DETAIL_LIMIT)
         content, in_content = secrets_scan.mask_text(scanner, answer.content) if answer.content is not None else (None, [])
+        # #222 (TK-MOD-007): who answered, in the provider's words, like detail: masked, then cut
+        model, in_model = secrets_scan.mask_text(scanner, answer.model) if answer.model is not None else (None, [])
     except secrets_scan.ScanFailed as e:
         return {**record, 'detail': f'the answer was not used: {e}'}, []
-    record['secrets']['output_masked'] = len(in_detail) + len(in_content)
-    record.update(outcome=answer.outcome, detail=detail or None)
+    record['secrets']['output_masked'] = len(in_detail) + len(in_content) + len(in_model)
+    record.update(outcome=answer.outcome, detail=detail or None,
+                  answering_model=injection.bounded(model, injection.DETAIL_LIMIT) if model is not None else None)
     if injection.signals(detail):
         record['injection_signals'].append({'source': 'output', 'field': 'detail', 'signals': injection.signals(detail)})
     answer = adapters.Answer(answer.outcome, content, detail)
@@ -264,6 +270,7 @@ def _candidate_errors(candidate):
             for e in sorted(_CANDIDATE_VALIDATOR.iter_errors(candidate), key=lambda e: list(e.absolute_path))]
 
 
+# TK-MOD-005: bind a named symbol to the cited span of this submission.
 def _location_problem(location, files):
     """Why a location is not in this commit, or None: the file is one of the project's, the lines are in it and
     the symbol, when given, is written in it."""
@@ -273,8 +280,8 @@ def _location_problem(location, files):
     first, last = location['lines']
     if first > last or last > len(text.splitlines()):
         return f'lines {first}-{last} are not in {location["file"]}'
-    if location.get('symbol') and location['symbol'] not in text:
-        return f'symbol {location["symbol"]!r} is not in {location["file"]}'
+    if location.get('symbol') and location['symbol'] not in '\n'.join(text.splitlines()[first - 1:last]):
+        return f'symbol {location["symbol"]!r} is not in {location["file"]} at lines {first}-{last}'
     return None
 
 
@@ -321,6 +328,7 @@ def gate(candidate, task, files, inventory, requirements, checklist):
     known_items = {i['id'] for i in checklist['items']}
     if candidate['checklist_item'] != OUTSIDE and candidate['checklist_item'] not in known_items:
         return 'rejected', f'checklist item {candidate["checklist_item"]!r} is not in the checklist'
+    # TK-MOD-005: resolve against the files of this run, then validate the inventory and requirement.
     problem = _location_problem(candidate['location'], files)
     if problem:
         return 'rejected', problem
@@ -400,7 +408,7 @@ def refuse_write_access(adapter):
                          'no write or merge permission (TK-EVD-011)')
 
 
-def _project_secrets(scanner, project):
+def project_secrets(scanner, project):
     """What the project's files hold (TK-SEC-010, TK-SEC-011), or why that is not known."""
     if project is None:
         return {'scanned': False, 'problem': 'no project directory was given to the review'}
@@ -426,7 +434,7 @@ def _blocked_task(task, slice_, review_bundle, adapter, outcome, detail):
             'bundle_version': review_bundle['version'], 'adapter_id': adapter.adapter_id, 'family': adapter.family,
             'outcome': outcome, 'detail': detail, 'coverage': BLOCKED, 'item_states': [],
             'secrets': {'sent': False, 'input_masked': 0, 'output_masked': 0},
-            'input_digest': None, 'injection_signals': []}
+            'input_digest': None, 'injection_signals': [], 'answering_model': None}
 
 
 def _policy_symbol(policies, idx):
@@ -498,7 +506,14 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
     pre_block_detail = None
     reg_check = None
     route_dec = None
-    if entry is None:
+    if entry is not None:
+        try:  # TK-MOD-001: an endpoint the operator gives (env:NAME) is compared as the URL it names
+            entry = model_registry.with_endpoint(entry)
+        except ValueError as e:
+            pre_block_detail = f'model capability check failed: {e}'
+    if pre_block_detail:
+        pass  # the operator gave no endpoint for this entry: nothing is checked or sent
+    elif entry is None:
         pre_block_detail = 'model capability check failed: no readable registry entry for this adapter'
     elif (entry.get('adapter_version') != adapter.adapter_id
           or getattr(adapter, 'model_id', entry.get('model_id')) != entry.get('model_id')
@@ -603,7 +618,7 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                 part_rec, part_raw = review_task(task, sub_sl, review_bundle, adapter, scanner,
                                                  entry=entry, ledger=ledger, job_key=job_key, requirements=requirements)
             parts.append({'input_digest': part_rec['input_digest'], 'sent': part_rec['secrets']['sent'],
-                          'outcome': part_rec['outcome'],
+                          'outcome': part_rec['outcome'], 'answering_model': part_rec['answering_model'],
                           'item_states': copy.deepcopy(part_rec['item_states'])})  # as this part said it (TK-REV-019)
 
             if record is None:
@@ -616,6 +631,7 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                 if part_rec['coverage'] != FULL:
                     record['outcome'] = part_rec['outcome']
                     record['detail'] = part_rec['detail']
+                    record['answering_model'] = part_rec['answering_model']
                     record['coverage'] = BLOCKED
                     record['item_states'] = []
             raw.extend((part_idx, candidate) for candidate in part_raw)
@@ -665,7 +681,7 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                'input_masked': sum(t['secrets']['input_masked'] for t in tasks),
                'output_masked': sum(t['secrets']['output_masked'] for t in tasks),
                'not_sent': [t['task_id'] for t in tasks if not t['secrets']['sent']],
-               'project': _project_secrets(scanner, project), 'limitations': list(SCAN_LIMITS)}
+               'project': project_secrets(scanner, project), 'limitations': list(SCAN_LIMITS)}
     record = _reviewed(review_bundle, adapter, tasks, candidates, found, rejected, secrets)
     record['injection'] = guard
     if reg_check is not None or route_dec is not None or ledger is not None:

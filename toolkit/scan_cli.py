@@ -6,9 +6,11 @@ import os
 import re
 import signal
 import socket
+import stat
 from pathlib import Path
 
-from toolkit import candidate_declarations, control, e1, environment, journal as run_journal, report, scan, scan_common, transport
+from toolkit import (candidate_declarations, control, e1, environment, journal as run_journal, report, scan, scan_common,
+                     secrets_scan, transport)
 
 # --- command line (〈定義：命令列入口〉) -----------------------------------------------
 
@@ -30,16 +32,34 @@ def _write_new(directory, name, text, created):
         f.write(text)
 
 
-def _seal(directory, created):
+def journal_key(manifest):
+    """〈定義：續跑〉 執行日誌: the key of the run journal and the seal, from the control zone's secret salt the
+    ScanManifest references (#212); None when it references none that can be read. The preflight says why a salt
+    it needs cannot be read; here none only means the journal carries no codes and cannot be resumed from."""
+    ref = manifest.get('secret_salt') if isinstance(manifest, dict) else None
+    target = manifest.get('target') if isinstance(manifest, dict) else None
+    if not (isinstance(ref, dict) and isinstance(ref.get('path'), str) and isinstance(ref.get('digest'), str)
+            and isinstance(target, dict) and isinstance(target.get('project'), str)):
+        return None
+    try:
+        return run_journal.key_from_salt(secrets_scan.read_salt(ref['path'], ref['digest'], target['project']))
+    except (control.RecordUnusable, OSError, ValueError):
+        return None
+
+
+def _seal(directory, created, key=None):
     """TK-DAT-009 封存: record the digest of each file of the report and make the files read-only. The seal lets
-    a later change of bytes be noticed; who may write to the directory is for the control area to settle, and
-    the directory is never inside the source under test (TK-SBX-005)."""
+    a later change of bytes be noticed; with the control zone's key it also carries a keyed code, so that the
+    files and the seal cannot be rewritten together by whoever can write the directory (#212). The directory is
+    never inside the source under test (TK-SBX-005)."""
     names = [REPORT_JSON, REPORT_MARKDOWN] + [n for n in (PROPOSED, run_journal.FILE) if (directory / n).exists()]
-    digests = {name: control.file_digest(directory / name) for name in names}
-    _write_new(directory, SEAL, json.dumps({'sealed_at': scan_common._now(),
-                                            'files': digests}, indent=2) + '\n', created)
+    doc = {'sealed_at': scan_common._now(), 'files': {name: control.file_digest(directory / name) for name in names}}
+    if key is not None:
+        doc['mac'] = run_journal.mac(key, doc)
+    _write_new(directory, SEAL, json.dumps(doc, indent=2) + '\n', created)
     for name in (*names, SEAL):
-        (directory / name).chmod(0o444)
+        path = directory / name
+        path.chmod(stat.S_IMODE(path.stat().st_mode) & ~0o222)
 
 
 def _restore_feedback_state(done, err):
@@ -67,10 +87,30 @@ def _remove_report(directory, created):
 SEAL_DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 
 
-def seal_problems(directory):
+def seal_key(path):
+    """The key of the seal of a report directory, from the ScanManifest at path of the run that wrote it: the
+    journal key its secret salt gives (〈定義：最低證據包的項目〉 封存, #218). ValueError when the manifest does not
+    exist, cannot be read, or references no secret salt that can be read: without the key the seal is only digests,
+    which whoever may write the directory can make again."""
+    try:
+        doc = transport.read_json(path)
+    except transport.MISSING as e:
+        raise ValueError(f'the ScanManifest {path} does not exist') from e
+    except (OSError, ValueError) as e:
+        raise ValueError(f'the ScanManifest {path} cannot be read: {transport.unreadable_reason(e)}') from e
+    key = journal_key(doc)
+    if key is None:
+        raise ValueError(f'the ScanManifest {path} references no secret salt that can be read, so no key '
+                         'authenticates the seal of its report directory')
+    return key
+
+
+def seal_problems(directory, key=None):
     """What no longer matches the seal of a report directory (#122): a missing or malformed seal, a file the seal
     must cover and does not (the report's two files, and the run journal when the directory has one), a missing
-    file, changed bytes. The seal does not decide what it covers: an empty list is a seal that covers nothing."""
+    file, changed bytes, and with a key (a resume #212, an acceptance or a decision on candidate declarations
+    #218) a seal whose keyed code that key does not give. The seal
+    does not decide what it covers: an empty list is a seal that covers nothing."""
     directory = Path(directory)
     try:
         seal = transport.read_json(directory / SEAL)
@@ -80,6 +120,8 @@ def seal_problems(directory):
     if not isinstance(sealed, dict):
         return [f'{SEAL} is not a seal: it has no list of the files it covers']
     problems = []
+    if key is not None and not run_journal.authentic(key, seal):
+        problems.append(f'{SEAL} is not authenticated by the key of this control zone (its secret salt)')
     required = [REPORT_JSON, REPORT_MARKDOWN] + [n for n in (PROPOSED, run_journal.FILE) if (directory / n).exists()]
     problems += [f'{SEAL} does not cover {name}' for name in required if name not in sealed]
     for name, digest in sealed.items():
@@ -182,19 +224,26 @@ def _alive(pid):
     return True
 
 
-def load_resume(directory):
-    """〈定義：續跑〉 續跑前的確認: what the run in `directory` left, or _Refused when it cannot be relied on: no
-    journal, a journal whose entries do not follow one another, a report that no longer matches its seal, or a
-    run that may still be going."""
+def load_resume(directory, key):
+    """〈定義：續跑〉 續跑前的確認: what the run in `directory` left, or _Refused when it cannot be relied on: no key
+    (the ScanManifest references no secret salt), no journal, a journal whose entries do not follow one another or
+    do not carry the codes of the key, a report that no longer matches its seal, or a run that may still be going."""
     directory = Path(directory)
+    if key is None:
+        raise _Refused('cannot resume: the ScanManifest references no secret_salt that can be read, so the journal '
+                       f'in {directory} cannot be authenticated (〈定義：續跑〉)')
     entries, journal_digest, problem = run_journal.read_with_digest(directory)
     if problem:
         raise _Refused(f'cannot resume: {problem}')
     sealed = [name for name in (REPORT_JSON, REPORT_MARKDOWN, PROPOSED, SEAL) if (directory / name).exists()]
     if sealed:
-        changed = seal_problems(directory)
+        changed = seal_problems(directory, key)
         if changed:
             raise _Refused(f'cannot resume: the report in {directory} does not match its seal: ' + '; '.join(changed))
+    # the codes after the chain and the seal, which name a change they see more plainly (#212)
+    problem = run_journal.unauthenticated(entries, key, directory / run_journal.FILE)
+    if problem:
+        raise _Refused(f'cannot resume: {problem}')
     head = entries[0] if entries else {}
     results = [e for e in entries if e['kind'] == 'completed']
     sent = [e for e in entries if e['kind'] == 'dispatched']
@@ -322,6 +371,10 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
                 raise _Refused(f'model {args.model!r} is not in toolkit/model-registry.json (TK-MOD-010)')
             if model_registry.entry_problems(entry):
                 raise _Refused('invalid model registry entry')
+            try:
+                entry = model_registry.with_endpoint(entry)  # env:NAME: the operator's intranet URL
+            except ValueError as exc:
+                raise _Refused(str(exc)) from exc
             adapter_class = adapters.PROVIDERS.get(entry.get('provider'))
             if adapter_class is not None:
                 model_adapter = adapter_class(model_id=entry['model_id'], endpoint=entry['endpoint'])
@@ -330,8 +383,9 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
         manifest = _read_manifest(args.manifest)
         capability_record = _control_record(args.capability_record, manifest, 'capability verification record')
         feedback_state = _control_record(args.feedback_state, manifest, 'feedback state record')
+        key = journal_key(manifest)
         if args.resume:
-            resume = load_resume(args.resume)
+            resume = load_resume(args.resume, key)
         directory = _output_directory(args.out, manifest)
         if resume:  # 〈定義：續跑〉 續跑前的確認: what the earlier run left of its environment goes first
             try:
@@ -345,7 +399,7 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
                   f'recorded result, {len(unfinished)} were sent without one'
                   + (f' ({", ".join(unfinished)})' if unfinished else '')
                   + f'; its environment: {resume.previous_environment}', file=err)
-        log = run_journal.Journal(directory)
+        log = run_journal.Journal(directory, key)
     except _Refused as e:
         print(f'not started: {e}', file=err)
         return EXIT_REFUSED
@@ -368,7 +422,7 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
         _write_new(directory, REPORT_MARKDOWN, done.markdown, created)
         if done.candidate_declarations is not None:  # 〈定義：候選測試宣告〉: the file the report names
             _write_new(directory, PROPOSED, json.dumps(done.candidate_declarations, ensure_ascii=False, indent=2) + '\n', created)
-        _seal(directory, created)
+        _seal(directory, created, key)
     except (RuntimeError, OSError) as e:
         _restore_feedback_state(done, err)
         print(f'failed: {type(e).__name__}: {e}', file=err)

@@ -70,6 +70,8 @@ class Docker:
 
     def docker(self, args, timeout=60):
         self.commands.append(list(args))
+        if args[0] == 'info':
+            return 0, 'true true true'
         if args[0] == 'run':
             return self.run
         if args[0] == 'ps':
@@ -124,6 +126,23 @@ class Run(unittest.TestCase):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, text)
         self.assertEqual([run[i + 1] for i, a in enumerate(run) if a == '--env'], ['HOME=/work'])  # nothing of this process
+
+    def test_invalid_container_name_is_rejected_without_calling_docker(self):
+        docker = Docker()
+        with mock.patch.object(sandbox, '_docker', docker.docker), mock.patch.object(sandbox, '_exec', docker.exec):
+            rec = sandbox.run(Path('/work/sample'), 'bad$name.*', 'registry/busybox@sha256:' + 'a' * 64, ['make'], self.LIMIT)
+        self.assertIn('invalid sandbox container name', rec['problem'])
+        self.assertTrue(rec['removed'])
+        self.assertEqual(docker.commands, [])
+
+    def test_unconfirmed_controllers_stop_before_any_build_or_removal(self):
+        for reply in [(1, 'true true true'), (None, 'timeout'), (0, 'true true'),
+                      (0, 'true false true'), (0, 'false true true'), (0, 'true true false')]:
+            with self.subTest(reply=reply), mock.patch.object(sandbox, '_docker', return_value=reply) as docker:
+                record = sandbox.run(Path('/input'), NAME, 'image', ['make'], self.LIMIT)
+                self.assertIn('limits', record['problem'])
+                self.assertEqual(record['commands'], [])
+                docker.assert_called_once_with(['info', '--format', sandbox.CONTROLLER_FORMAT])
 
     def test_the_sandbox_carries_every_limit(self):
         docker = Docker()
@@ -329,7 +348,7 @@ class SandboxEnv(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         pinned = e1.load_matrix()['build_images']['busybox']
-        cls.image = f'{pinned["image"]}@{pinned["digest"]}'
+        cls.image = e1.build_runtime(pinned)
         cls.tmp = tempfile.TemporaryDirectory()
         cls.src = Path(cls.tmp.name) / 'project'
         cls.src.mkdir(mode=0o755)
@@ -353,6 +372,7 @@ class SandboxEnv(unittest.TestCase):
         """A build command that succeeds only when the attempt fails."""
         return f'if {attempt} >/dev/null 2>&1; then echo "NOT REFUSED: {attempt}"; exit 1; fi'
 
+    # TK-ARC-002: the untrusted build has a separate writable area.
     def test_a_build_reads_the_source_and_writes_only_its_work_area(self):
         record = self.build(['cat /src/input.txt', 'test -f /work/input.txt', 'echo built > /work/out && cat /work/out',
                              'pwd', 'id -u'])
@@ -371,6 +391,7 @@ class SandboxEnv(unittest.TestCase):
             f'ls {self.src}')])
         self.assertIsNone(record['problem'], record)
 
+    # TK-SBX-007
     def test_nothing_of_the_host_but_the_source_is_mounted(self):
         # TK-SBX-001: no control socket, no home directory, no key or credential of the host.
         record = self.build(["awk '{print $5}' /proc/self/mountinfo",

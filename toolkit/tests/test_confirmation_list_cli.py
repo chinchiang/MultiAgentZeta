@@ -27,6 +27,17 @@ class ConfirmationListCliTests(unittest.TestCase):
         code = confirmation_list.main(list(argv), out=out, err=err)
         return code, out.getvalue(), err.getvalue()
 
+    def test_no_accept_all_action(self):
+        # TK-REQ-015: no shortcut to a decision on the whole list.
+        import contextlib
+        self.run_cli('generate', '--control-dir', str(self.ctrl))
+        path = self.ctrl / 'confirmation-list.json'
+        original = path.read_bytes()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            self.run_cli('accept-all', '--control-dir', str(self.ctrl))
+        self.assertEqual(error.exception.code, 2)
+        self.assertEqual(path.read_bytes(), original)
+
     def test_generate_creates_pending_list_and_refuses_overwrite(self):
         code, out, err = self.run_cli('generate', '--control-dir', str(self.ctrl))
         self.assertEqual(code, 0, err)
@@ -153,7 +164,7 @@ class PyprojectPackagingTests(unittest.TestCase):
         data = tomllib.loads((REPO / 'pyproject.toml').read_text(encoding='utf-8'))
         self.assertEqual(data['project']['version'], toolkit.__version__)
         scripts = data['project']['scripts']
-        self.assertEqual(set(scripts), {'maz-scan', 'maz-init', 'maz-confirmation', 'maz-acceptance', 'maz-review'})
+        self.assertEqual(set(scripts), {'maz-secrets-scan', 'maz-scan', 'maz-init', 'maz-confirmation', 'maz-acceptance', 'maz-review'})
         for name, target in scripts.items():
             with self.subTest(script=name):
                 mod_name, _, attr = target.partition(':')
