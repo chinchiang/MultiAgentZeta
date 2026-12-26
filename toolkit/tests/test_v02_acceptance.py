@@ -79,6 +79,7 @@ class V02UncoveredCandidateAcceptance(unittest.TestCase):
         out = io.StringIO()
         code = decisions.main(
             [action, '--proposals', str(proposals), '--record', str(record_path), '--project', str(PROJECT),
+             '--manifest', str(self.work / 'run1-manifest.json'),
              '--confirmer', 'app-owner', '--reason', 'delete policy lacks owner_id check',
              '--declaration', test_id, '--new'],
             out, now=NOW)
@@ -150,7 +151,7 @@ class V02UncoveredCandidateAcceptance(unittest.TestCase):
         rejected_path = self.work / 'control' / 'rejected-decisions.json'
         code = decisions.main(
             ['reject', '--proposals', str(proposals), '--record', str(rejected_path), '--project', str(PROJECT),
-             '--confirmer', 'app-owner', '--reason', 'not approved', '--declaration', CAND_DELETE_ID, '--new'],
+             '--manifest', str(self.work / 'run1-manifest.json'), '--confirmer', 'app-owner', '--reason', 'not approved', '--declaration', CAND_DELETE_ID, '--new'],
             io.StringIO(), now=NOW)
         self.assertEqual(code, 0)
         m_unconfirmed = self.run2_manifest(proposals, rejected_path)

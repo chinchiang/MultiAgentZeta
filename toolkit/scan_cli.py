@@ -87,10 +87,29 @@ def _remove_report(directory, created):
 SEAL_DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 
 
+def seal_key(path):
+    """The key of the seal of a report directory, from the ScanManifest at path of the run that wrote it: the
+    journal key its secret salt gives (〈定義：最低證據包的項目〉 封存, #218). ValueError when the manifest does not
+    exist, cannot be read, or references no secret salt that can be read: without the key the seal is only digests,
+    which whoever may write the directory can make again."""
+    try:
+        doc = transport.read_json(path)
+    except transport.MISSING as e:
+        raise ValueError(f'the ScanManifest {path} does not exist') from e
+    except (OSError, ValueError) as e:
+        raise ValueError(f'the ScanManifest {path} cannot be read: {transport.unreadable_reason(e)}') from e
+    key = journal_key(doc)
+    if key is None:
+        raise ValueError(f'the ScanManifest {path} references no secret salt that can be read, so no key '
+                         'authenticates the seal of its report directory')
+    return key
+
+
 def seal_problems(directory, key=None):
     """What no longer matches the seal of a report directory (#122): a missing or malformed seal, a file the seal
     must cover and does not (the report's two files, and the run journal when the directory has one), a missing
-    file, changed bytes, and with a key (a resume, #212) a seal whose keyed code that key does not give. The seal
+    file, changed bytes, and with a key (a resume #212, an acceptance or a decision on candidate declarations
+    #218) a seal whose keyed code that key does not give. The seal
     does not decide what it covers: an empty list is a seal that covers nothing."""
     directory = Path(directory)
     try:

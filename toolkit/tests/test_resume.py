@@ -489,7 +489,7 @@ class Resuming(unittest.TestCase):
         cand_id = entry['declaration']['test_id']
         code = decisions.main(
             ['accept', '--proposals', str(proposals), '--record', str(record_path), '--project', str(PROJECT),
-             '--confirmer', 'alice', '--reason', 'needed', '--declaration', cand_id, '--new'],
+             '--manifest', str(seed / 'manifest.json'), '--confirmer', 'alice', '--reason', 'needed', '--declaration', cand_id, '--new'],
             _io.StringIO(), now=NOW)
         self.assertEqual(code, 0)
         m = cases(('READ-other-tenant', 'EXTRA-read', {}))

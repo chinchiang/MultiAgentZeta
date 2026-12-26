@@ -2,6 +2,7 @@
 (tests/scripted.py), so no Docker is needed; one environment test runs it against a real stack."""
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,24 @@ from toolkit.tests.test_scripted_run import one_case, passing_read
 from toolkit.tests.verdicts import why_not_judged
 
 REPO = Path(__file__).resolve().parents[2]
+
+
+def resealed(directory, name, data, code=False):
+    """Write data to the file name of a sealed report directory and the seal anew with the new digest, as one who
+    can write the output directory but has not the control zone's key would (#218): the seal's keyed code is
+    dropped, or with code=True left as it was. Returns the directory."""
+    from toolkit import control
+    directory = Path(directory)
+    os.chmod(directory / name, 0o644)
+    (directory / name).write_bytes(data)
+    seal = directory / scan_cli.SEAL
+    doc = json.loads(seal.read_text(encoding='utf-8'))
+    doc['files'][name] = control.file_digest(directory / name)
+    if not code:
+        doc.pop('mac', None)
+    os.chmod(seal, 0o644)
+    seal.write_text(json.dumps(doc), encoding='utf-8')
+    return directory
 
 
 class CommandLine(unittest.TestCase):

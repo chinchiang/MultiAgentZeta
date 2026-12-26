@@ -16,6 +16,7 @@ from toolkit.tests import scripted
 from toolkit.tests.test_candidate_declarations import sample_map
 from toolkit.tests.test_e1 import SAMPLES
 from toolkit.tests.test_model_review_path import CANDIDATE, blocks, output, recorded
+from toolkit.tests.test_scan_cli import resealed
 from toolkit.tests.test_scripted_run import cases
 
 REPO = Path(__file__).resolve().parents[2]
@@ -50,6 +51,8 @@ class Decisions(unittest.TestCase):
         self.addCleanup(d.cleanup)
         self.work = Path(d.name)
         shutil.copytree(Path(self.made.name) / 'report', self.work / 'report')
+        self.manifest = self.work / 'manifest.json'  # the run's, in the control zone: its salt keys the seal (#218)
+        shutil.copy(Path(self.made.name) / 'manifest.json', self.manifest)
         self.proposals = self.work / 'report' / 'candidate-declarations.json'
         self.record = self.work / 'control' / 'declaration-decisions.json'
         self.doc = json.loads(self.proposals.read_text(encoding='utf-8'))
@@ -58,12 +61,12 @@ class Decisions(unittest.TestCase):
         self.assertEqual(len(self.ids), 4)
 
     def run_tool(self, action, *ids, reason='the read case is the path the candidate claims', confirmer='alice',
-                 new=False, record=None, proposals=None, project=PROJECT):
+                 new=False, record=None, proposals=None, project=PROJECT, manifest=None):
         """(exit status, standard output, standard error) of the tool."""
         out, err = io.StringIO(), io.StringIO()
         argv = [action, '--proposals', str(proposals or self.proposals), '--record', str(record or self.record),
-                '--project', str(project)]
-        if action != 'list':
+                '--project', str(project), '--manifest', str(manifest or self.manifest)]
+        if action not in ('list', 'export'):
             argv += [x for t in ids for x in ('--declaration', t)] + ['--confirmer', confirmer, '--reason', reason]
             argv += ['--new'] if new else []
         code = decisions.main(argv, out, err, now=NOW)
@@ -172,8 +175,8 @@ class Decisions(unittest.TestCase):
         self.proposals.unlink()
         seal = json.loads((directory / 'seal.json').read_text(encoding='utf-8'))
         del seal['files']['candidate-declarations.json']
-        (directory / 'seal.json').write_text(json.dumps(seal), encoding='utf-8')
-        self.assertEqual(scan_cli.seal_problems(directory), [])
+        (directory / 'seal.json').write_text(json.dumps(self.coded(seal)), encoding='utf-8')
+        self.assertEqual(scan_cli.seal_problems(directory, self.key()), [])
         self.refused(f'{self.proposals} does not exist', 'accept', self.ids[0], new=True)
 
     def test_a_file_without_read_permission_is_refused_as_unreadable_not_missing(self):
@@ -214,8 +217,36 @@ class Decisions(unittest.TestCase):
         seal_file = self.proposals.parent / 'seal.json'
         seal = json.loads(seal_file.read_text(encoding='utf-8'))
         seal['files']['candidate-declarations.json'] = control.file_digest(self.proposals)
-        seal_file.write_text(json.dumps(seal), encoding='utf-8')
-        self.assertEqual(scan_cli.seal_problems(self.proposals.parent), [])
+        seal_file.write_text(json.dumps(self.coded(seal)), encoding='utf-8')
+        self.assertEqual(scan_cli.seal_problems(self.proposals.parent, self.key()), [])
+
+    def key(self):
+        """The key of the seal: the journal key the run's ScanManifest gives."""
+        return scan_cli.journal_key(json.loads(self.manifest.read_text(encoding='utf-8')))
+
+    def coded(self, seal):
+        """seal with the keyed code the control zone gives it, as a seal the run made over what is there now."""
+        from toolkit import journal
+        return {**seal, 'mac': journal.mac(self.key(), seal)}
+
+    def test_a_file_and_its_seal_rewritten_without_the_key_decide_nothing(self):
+        """#218: one who may write the report directory changes a declaration, puts its digest in the seal and
+        drops the seal's code, or leaves the code that no longer fits. Nothing is listed, exported or decided."""
+        doc = copy.deepcopy(self.doc)
+        doc['groups'][0]['declarations'][0]['declaration']['actor_ref'] = 'owner'
+        for code in (False, True):
+            resealed(self.proposals.parent, 'candidate-declarations.json', json.dumps(doc).encode(), code=code)
+            for action in ('list', 'export', 'accept'):
+                with self.subTest(code=code, action=action):
+                    self.refused('is not authenticated by the key of this control zone', action, self.ids[0], new=True)
+
+    def test_a_manifest_that_references_no_secret_salt_decides_nothing(self):
+        m = json.loads(self.manifest.read_text(encoding='utf-8'))
+        del m['secret_salt']
+        self.manifest.write_text(json.dumps(m), encoding='utf-8')
+        for action in ('list', 'export', 'accept'):
+            with self.subTest(action=action):
+                self.refused('references no secret salt that can be read', action, self.ids[0], new=True)
 
     def test_a_file_without_a_seal_or_of_another_name_is_refused(self):
         loose = self.work / 'loose' / 'candidate-declarations.json'
@@ -311,7 +342,8 @@ class Decisions(unittest.TestCase):
     def test_the_script_runs_under_isolated_python(self):
         proc = subprocess.run([sys.executable, '-I', str(REPO / 'toolkit' / 'tools' / 'declaration_decisions.py'), 'accept',
                                '--proposals', str(self.proposals), '--record', str(self.record), '--project', str(PROJECT),
-                               '--declaration', self.ids[0], '--confirmer', 'alice', '--reason', 'tried by hand', '--new'],
+                               '--manifest', str(self.manifest), '--declaration', self.ids[0], '--confirmer', 'alice',
+                               '--reason', 'tried by hand', '--new'],
                               capture_output=True, text=True, check=False)
         self.assertEqual((proc.returncode, proc.stderr), (0, ''))
         self.assertIn(control.file_digest(self.record), proc.stdout)

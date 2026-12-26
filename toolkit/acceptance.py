@@ -602,6 +602,20 @@ def release_blockers(record, *, evidence=None, scope='v0.1'):
     return reasons
 
 
+def _seal_keys(items):
+    """{run: the key of the seal of its report} from --manifest RUN=PATH items (〈定義：v0.1 驗收〉 命令列, #218):
+    the key the run's ScanManifest gives (scan_cli.seal_key). ValueError when an item is malformed, a run is named
+    twice, or a manifest gives no key."""
+    from toolkit import scan_cli
+    keys = {}
+    for item in items:
+        name, sep, path = item.partition('=')
+        if not sep or not name or not path or name in keys:
+            raise ValueError(f'--manifest takes RUN=PATH, each run once; got {item!r}')
+        keys[name] = scan_cli.seal_key(path)
+    return keys
+
+
 def main(argv, out, err, *, supplemental=None):
     """Evaluate sealed reports against a ground truth and write acceptance.json and acceptance.md. Nothing is
     run here: the reports come from scan runs (toolkit/tools/scan_run.py). Returns 0 when the selected mode
@@ -615,6 +629,9 @@ def main(argv, out, err, *, supplemental=None):
     parser.add_argument('--ground-truth', required=True, help='the ground truth, a JSON file')
     parser.add_argument('--report', action='append', default=[], metavar='RUN=DIRECTORY',
                         help='the sealed output directory of the scan run the ground truth calls RUN; once per run')
+    parser.add_argument('--manifest', action='append', default=[], metavar='RUN=PATH',
+                        help='the ScanManifest of run RUN, whose secret salt keys the seal of its report; '
+                             'release mode needs one for each run')
     parser.add_argument('--out', required=True, help='directory for acceptance.json and acceptance.md')
     args = parser.parse_args(argv)
     try:
@@ -622,16 +639,25 @@ def main(argv, out, err, *, supplemental=None):
         problems = ground_truth_problems(ground_truth)
         if problems:
             raise ValueError('; '.join(problems))
-        reports = {}
+        from toolkit import scan_cli
+        keys = _seal_keys(args.manifest)
+        reports, seals = {}, {}
         for item in args.report:
             name, sep, directory = item.partition('=')
             if not sep or not name or name in reports:
                 raise ValueError(f'--report takes RUN=DIRECTORY, each run once; got {item!r}')
-            from toolkit import scan_cli
-            changed = scan_cli.seal_problems(directory)  # TK-DAT-009: a report that was changed is no evidence
+            if name not in keys and args.mode == 'release':
+                raise ValueError(f'release mode needs --manifest {name}=PATH: without the key of its control zone '
+                                 f'the seal of {directory} is only digests, which whoever wrote the report can remake')
+            # TK-DAT-009: a report that was changed is no evidence; with its key, a seal remade is not either (#218)
+            changed = scan_cli.seal_problems(directory, keys.get(name))
             if changed:
                 raise ValueError(f'the report of run {name} in {directory} does not match its seal: ' + '; '.join(changed))
             reports[name] = _read_json(Path(directory) / scan_cli.REPORT_JSON)
+            seals[name] = 'authenticated' if name in keys else 'unauthenticated'
+        lone = sorted(set(keys) - set(reports))
+        if lone:
+            raise ValueError(f'--manifest names run(s) {lone} that no --report gives')
         unknown = sorted(set(reports) - {r['run'] for r in ground_truth['runs']})
         if unknown:
             raise ValueError(f'the ground truth has no run named {unknown}')
@@ -667,6 +693,7 @@ def main(argv, out, err, *, supplemental=None):
         print(f'not started: {e}', file=err)
         return EXIT_REFUSED
     record['mode'] = args.mode
+    record['seals'] = seals
     record['decision'] = 'passed' if record['result'] == 'passed' and not blockers else 'not_passed'
     record['blockers'] = blockers
     record['gate'] = {'mode': args.mode, 'result': record['decision']}

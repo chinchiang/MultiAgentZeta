@@ -208,8 +208,21 @@ def _a_sealed_directory_for(directory, data):
         files[name] = digest_of(body)
     if data is not None:
         files[scan_cli.PROPOSED] = digest_of(data)
-    (directory / scan_cli.SEAL).write_text(json.dumps({'sealed_at': '2026-12-19T00:00:00Z', 'files': files}),
-                                           encoding='utf-8')
+    from toolkit import journal
+    seal = {'sealed_at': '2026-12-19T00:00:00Z', 'files': files}
+    seal['mac'] = journal.mac(_seal_key(), seal)  # made with the run's key: the tool checks it (#218)
+    (directory / scan_cli.SEAL).write_text(json.dumps(seal), encoding='utf-8')
+
+
+def _seal_key():
+    """The key of the seal of the sealed report directory: from the secret salt of the manifest of its run."""
+    import json
+    from toolkit import scan_cli
+    return scan_cli.journal_key(json.loads(_scan_manifest_of_sealed().read_text(encoding='utf-8')))
+
+
+def _scan_manifest_of_sealed():
+    return _sealed_report().parent / 'manifest.json'  # where sealed_report() writes the manifest of its run
 
 
 def _decisions_tool(proposals, record):
@@ -218,7 +231,8 @@ def _decisions_tool(proposals, record):
     from toolkit.tests.test_declaration_decisions import PROJECT
     out, err = io.StringIO(), io.StringIO()
     code = declaration_decisions.main(['list', '--proposals', str(proposals), '--record', str(record),
-                                       '--project', str(PROJECT)], out, err)
+                                       '--project', str(PROJECT), '--manifest', str(_scan_manifest_of_sealed())],
+                                      out, err)
     return 'listed' if code == 0 else f'refused ({code}): {_kind(err.getvalue())}'
 
 

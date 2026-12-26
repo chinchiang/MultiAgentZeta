@@ -1,10 +1,13 @@
 """Evaluate scan reports against the ground truth of the control samples (〈定義：v0.1 驗收〉).
 
     python3 -I toolkit/tools/acceptance_run.py --ground-truth samples/object-authz/ground-truth.json \\
-        --report vulnerable=DIR --report patched=DIR ... --out ACCEPTANCE_DIR
+        --report vulnerable=DIR --report patched=DIR ... \\
+        [--manifest vulnerable=SCAN_MANIFEST ...] --out ACCEPTANCE_DIR
 
 Each DIR is the sealed output directory of the scan run (toolkit/tools/scan_run.py) that the ground truth
-names. Nothing is run here: no Docker is needed. Writes ACCEPTANCE_DIR/acceptance.json and acceptance.md.
+names. With --manifest, the key the secret salt of the run's ScanManifest gives must authenticate the seal of DIR;
+release mode (--mode release) needs it for every run, and the record says which seal regression took on its
+digests alone. Nothing is run here: no Docker is needed. Writes ACCEPTANCE_DIR/acceptance.json and acceptance.md.
 
 Exit status: 0 the selected mode passed; 1 the selected mode did not pass (the record says which case); 2 an input
 was refused and nothing was written. The work is toolkit.acceptance.main(); this file only puts the repository

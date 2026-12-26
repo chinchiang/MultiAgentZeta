@@ -153,6 +153,8 @@ class TheCommand(unittest.TestCase):
         record = json.loads((out_dir / 'acceptance' / acceptance.ACCEPTANCE_JSON).read_text(encoding='utf-8'))
         self.assertEqual([r['run'] for r in record['set']['runs']], names)
         self.assertEqual([r['problem'] for r in record['set']['runs']], [None] * len(names))
+        # each report is given with its run's ScanManifest, so each seal is checked with the key of its salt (#218)
+        self.assertEqual(record['seals'], {name: 'authenticated' for name in names})
         # the script answers every attempt with a refusal, so the cases expected to fail are unmet: exit status 1
         self.assertEqual((code, record['result']), (1, 'not_passed'))
         # the records each run rests on are kept beside its report

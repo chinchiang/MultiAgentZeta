@@ -152,14 +152,25 @@ def decide_file(path, proposals, test_ids, decision, confirmer, reason, now, sou
         raise control.RecordUnusable(f'{path} cannot be written: {e}') from e
 
 
-def _proposals_file(path):
-    """The candidate declarations file at path, from a report directory whose seal still holds: a file changed
-    after the run wrote it is not decided on."""
+def _seal_key(manifest):
+    """The key of the seal of the report directory, from the ScanManifest of its run (scan_cli.seal_key); refused
+    when it gives none, so a run that referenced no secret salt has no declarations to decide on
+    (〈定義：候選測試宣告的確認紀錄〉 寫入, #218)."""
+    from toolkit import scan_cli  # not at the top: the scan is not needed to read a record
+    try:
+        return scan_cli.seal_key(manifest)
+    except ValueError as e:
+        raise Refused(str(e)) from e
+
+
+def _proposals_file(path, key):
+    """The candidate declarations file at path, from a report directory whose seal still holds under key: a file
+    changed after the run wrote it is not decided on, and neither is one whose seal was made again (#218)."""
     from toolkit import scan_cli  # not at the top: the scan is not needed to read a record
     path = Path(path)
     if path.name != candidate_declarations.FILE:
         raise Refused(f'{path} is not a {candidate_declarations.FILE} of a report directory')
-    changed = scan_cli.seal_problems(path.parent)
+    changed = scan_cli.seal_problems(path.parent, key)
     if changed:
         raise Refused(f'the report directory {path.parent} does not match its seal: ' + '; '.join(changed))
     try:
@@ -180,6 +191,8 @@ def _parser():
         p.add_argument('--proposals', required=True, help=f'the {candidate_declarations.FILE} of a sealed report directory')
         p.add_argument('--record', required=True, help='the confirmation record, in the control zone')
         p.add_argument('--project', required=True, help='the sample source, which the record must stay out of')
+        p.add_argument('--manifest', required=True,
+                       help="the ScanManifest of the run that wrote the report directory; its secret salt keys the seal")
         if name in ('list', 'export'):
             continue
         p.add_argument('--declaration', action='append', default=[], metavar='TEST_ID',
@@ -225,7 +238,7 @@ def main(argv, out, err=None, now=None):
     err = out if err is None else err
     args = _parser().parse_args(argv)
     try:
-        proposals = _proposals_file(args.proposals)
+        proposals = _proposals_file(args.proposals, _seal_key(args.manifest))
         if args.action == 'export':  # read only: what to put in the ScanManifest of the run that uses them
             _export(args.proposals, proposals, args.record, _current(args.record, args.project), out)
             return 0

@@ -22,7 +22,7 @@
 
 ### 重用七個已封存目錄
 
-在倉庫根目錄以 Bash 執行。預設回歸只判斷已評估案例。發布判定讀取相同報告，寫入新目錄。執行結果以 `decision` 和結束碼為準，`result` 只描述有限案例。
+在倉庫根目錄以 Bash 執行。預設回歸只判斷已評估案例。發布判定讀取相同報告，寫入新目錄。執行結果以 `decision` 和結束碼為準，`result` 只描述有限案例。發布判定要為每次執行給它的 `ScanManifest`（`acceptance_set.py run` 寫在 `control/`），以其鹽值導出的金鑰核對封存紀錄的鑑別碼，缺少時拒絕。
 
 ```bash
 set -euo pipefail
@@ -30,7 +30,7 @@ base=scratch/acceptance-set
 truth=samples/object-authz/ground-truth.json
 args=()
 for run in $(jq -r '.runs[].run' "$truth"); do
-  args+=(--report "$run=$base/$run")
+  args+=(--report "$run=$base/$run" --manifest "$run=$base/control/manifest-$run.json")
 done
 .venv/bin/python -I toolkit/tools/acceptance_run.py --mode release \
   --ground-truth "$truth" "${args[@]}" --out "$base/release"

@@ -187,14 +187,14 @@ def run_set(truth, out_dir, out, err, prepare=None, mode='regression', env_logs=
             if code != scan_cli.EXIT_REPORT:  # refused or failed: whatever is in its directory is not this run's report
                 print(f'scan {name} wrote no report; the set was not evaluated', file=err)
                 return 3
-            reports.append((name, directory / name))
+            reports.append((name, directory / name, path))
     truth_path = control_dir / 'ground-truth.json'
     truth_path.write_text(json.dumps(truth, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     argv = ['--mode', mode, '--ground-truth', str(truth_path), '--out', str(directory / 'acceptance')]
     for log in env_logs:
         argv += ['--env-log', log]
-    for name, where in reports:
-        argv += ['--report', f'{name}={where}']
+    for name, where, manifest in reports:  # the manifest's salt keys the seal of the report (#218)
+        argv += ['--report', f'{name}={where}', '--manifest', f'{name}={manifest}']
     supplemental = None
     if mode == 'release':
         from toolkit.tests import release_groups

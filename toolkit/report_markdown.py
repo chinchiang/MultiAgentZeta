@@ -930,6 +930,17 @@ def render_markdown(doc):
 
 
 
+def _seal_line(seals):
+    """The line on whether the seal of each report was authenticated by the control zone's key (〈定義：v0.1 驗收〉
+    命令列 seals, #218); none for a record that says nothing of it or was given no report."""
+    if not seals:
+        return []
+    lone = sorted(name for name, state in seals.items() if state != 'authenticated')
+    if not lone:
+        return ['- **封存鑑別**：每份報告的封存紀錄都經控制區金鑰鑑別']
+    return [f'- **封存鑑別**：未經控制區金鑰鑑別：{_codes(lone)}（只核對了內容摘要，能寫入輸出目錄的人可以連同封存紀錄一起改寫）']
+
+
 def render_acceptance_markdown(record):
     """The acceptance record as Markdown (TK-VAL-003, TK-VAL-004): what the set is, how many cases each group
     has, which case was not met, and what a pass does not mean. No ratio is shown: the groups are finite sets."""
@@ -955,6 +966,7 @@ def render_acceptance_markdown(record):
              f'- **已評估群組結果**：{ACCEPTANCE_RESULT_LABELS[record["result"]]}',
              *([f'- **階段驗收狀態**：{ACCEPTANCE_OVERALL_LABELS[record["overall_status"]]}'] if 'overall_status' in record else []),
              f'- **工具包版本**：{_code(record["toolkit_version"])}，產生時間 {_code(record["created_at"])}',
+             *_seal_line(record.get('seals')),
              '', '> 本紀錄只說明下列驗收集合的結果。集合全部通過，表示這些案例通過，'
              '不表示對集合以外的未知漏洞有任何偵測率（TK-VAL-003）。各群組是有限案例集合：'
              '任一案例不符即該群組未通過，不以比例或平均判定（TK-VAL-004）。',

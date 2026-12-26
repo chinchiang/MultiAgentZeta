@@ -147,7 +147,7 @@ export MAZ_SUPABASE_BIN="$(toolkit/tools/fetch-supabase-cli.sh)"
 
 ## 內附樣本的驗收
 
-`toolkit/tools/acceptance_run.py` 與 `toolkit/tests/acceptance_set.py run` 預設採 `--mode regression`，只判斷已評估群組。發布時加 `--mode release`，要求整體通過、獨立覆核完成且沒有待處理或未評估項目。目前樣本無法涵蓋全部要求，發布判定也一律列出尚未完成的 v0.1b 真實模型驗收（`live_model_acceptance`），所以發布驗收必定回傳 1。兩個模式都保留評估紀錄。發布驗收需在專用主機設定 `MAZ_ENV_TESTS=1` 並執行 `toolkit/tests/acceptance_set.py run --mode release --env-log scratch/logs/NAME.log`。該套件會額外執行 17 組控制測試，跳過或未執行的案例會阻擋驗收。涵蓋 23 組的部分案例仍不足以證明每條要求都通過。
+`toolkit/tools/acceptance_run.py` 與 `toolkit/tests/acceptance_set.py run` 預設採 `--mode regression`，只判斷已評估群組。發布時加 `--mode release`，要求整體通過、獨立覆核完成且沒有待處理或未評估項目，`acceptance_run.py` 另要以 `--manifest RUN=PATH` 給每次執行的 `ScanManifest`，用它引用的鹽值核對封存紀錄的鑑別碼。目前樣本無法涵蓋全部要求，發布判定也一律列出尚未完成的 v0.1b 真實模型驗收（`live_model_acceptance`），所以發布驗收必定回傳 1。兩個模式都保留評估紀錄。發布驗收需在專用主機設定 `MAZ_ENV_TESTS=1` 並執行 `toolkit/tests/acceptance_set.py run --mode release --env-log scratch/logs/NAME.log`。該套件會額外執行 17 組控制測試，跳過或未執行的案例會阻擋驗收。涵蓋 23 組的部分案例仍不足以證明每條要求都通過。
 
 倉庫自己的樣本（`samples/object-authz`）有 v0.1 基準答案（`ground-truth.json`，七次執行，其中一次是故障注入的無法判定執行）；v0.2 另有 `ground-truth-v0.2.json` 的兩次執行。下面兩個指令是樣本維護者用的，放在 `toolkit/tests/` 而不是工具目錄：它會以樣本負責人的身分確認清單項目並簽發測試授權，這是工具包自己不做的事。
 
