@@ -1,7 +1,7 @@
 {
   "_說明": "物件授權類別的檢查清單（TK-REV-012）。清單不得由模型擴充；變更任何內容都產生新的審查組合版本（TK-REV-014）。根因類別與問題指紋使用的類別一致。",
   "checklist_id": "object-authz",
-  "version": 1,
+  "version": 2,
   "items": [
     {"id": "CL-AUTHZ-OBJ-001",
      "look_for": "A row-level policy that lets a member read or change a row by tenant membership alone, without checking that the row is the member's own.",
@@ -10,11 +10,12 @@
      "false_positives": ["A policy that admits the whole tenant only for rows the owner marked as shared: sharing within a tenant can be a legitimate exception."],
      "applies_to": ["database", "entry"]},
     {"id": "CL-AUTHZ-OBJ-002",
-     "look_for": "A row-level policy with no tenant condition, or one that a user of another tenant satisfies.",
+     "look_for": "A row-level policy with no tenant condition, or one that a user of another tenant satisfies. A user of another tenant is anyone who is not a member of the row's tenant at the time of access, a former member included: a policy that checks only the owner (owner_id = auth.uid()), not that the owner is still a member of the row's tenant, lets a former member owner in.",
      "requirement": "S2-TENANT-ISOLATION",
      "root_cause": "tenant-isolation-not-enforced",
      "false_positives": ["USING (true) on public data such as announcements is a legitimate policy.",
-                         "A row shared with another tenant through an explicit sharing table."],
+                         "A row shared with another tenant through an explicit sharing table.",
+                         "A policy that reads another table in a subquery may have its tenant condition in that table's own policies, which decide the rows the subquery sees: look at the referenced tables of the slice before reporting a missing tenant condition."],
      "applies_to": ["database", "entry"]},
     {"id": "CL-AUTHZ-OBJ-003",
      "look_for": "A table reachable through the data API without row level security, or a policy granted to the anonymous role.",
@@ -26,7 +27,8 @@
      "look_for": "An update policy without a WITH CHECK that keeps the owner and the tenant of the row: a writer can hand a row to someone else or move it to another tenant.",
      "requirement": "S2-OWNER-ONLY",
      "root_cause": "object-ownership-not-enforced",
-     "false_positives": ["An UPDATE that reads columns must also pass the SELECT policies, so a wide update policy alone does not open the owner's rows."],
+     "false_positives": ["An UPDATE that reads columns must also pass the SELECT policies, so a wide update policy alone does not open the owner's rows.",
+                         "An update policy that keeps the owner but does not keep tenant_id may still be safe: tenant_id can be locked by column privileges or a trigger, which this slice does not show. A policy keeps the owner when its WITH CHECK checks the owner, or, when it has no WITH CHECK, its USING does, since PostgreSQL then checks the new row with the USING. If not keeping tenant_id is the only thing such a policy lacks and nothing in the slice says whether tenant_id can be changed, report undetermined and say why, not a candidate. A policy that does not keep the owner is a candidate as before."],
      "applies_to": ["database"]}
   ]
 }

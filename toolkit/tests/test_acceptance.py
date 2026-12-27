@@ -62,8 +62,10 @@ def groups(record):
 
 
 # What the supply-chain group reports of the repository as it is, written here by hand: the S2 policy template v3
-# (#233) has no change record that tested it yet, since a record cites a CI run that ran its self-acceptance.
-KNOWN_GAPS = [{'component': 'nextjs-supabase-object-authz', 'kind': 'rule', 'missing': ['tested_pin']}]
+# (#233) and the review checklist v2 (#235) have no change record that tested them yet, since a record cites a CI
+# run that tested them (for the template, one that ran its self-acceptance).
+KNOWN_GAPS = [{'component': 'nextjs-supabase-object-authz', 'kind': 'rule', 'missing': ['tested_pin']},
+              {'component': 'checklist-object-authz', 'kind': 'rule', 'missing': ['tested_pin']}]
 # What that comes to: the group, and the exit status of the acceptance of the repository's own set
 SUPPLY_CHAIN, EXIT = ('not_passed', 1) if KNOWN_GAPS else ('passed', 0)
 
@@ -516,7 +518,8 @@ class PinnedComponents(unittest.TestCase):
         # the record of 2026-11-28 tested the rules before the review checklist existed: it does not cover it
         without = [c for c in changes if 'checklist-object-authz' not in c['components']]
         self.assertEqual(self.group(found, without, kinds)['gaps'],
-                         KNOWN_GAPS + [{'component': 'checklist-object-authz', 'kind': 'rule', 'missing': ['change_record']}])
+                         [g for g in KNOWN_GAPS if g['component'] != 'checklist-object-authz']
+                         + [{'component': 'checklist-object-authz', 'kind': 'rule', 'missing': ['change_record']}])
 
 
 class TheRecordAsMarkdown(unittest.TestCase):
