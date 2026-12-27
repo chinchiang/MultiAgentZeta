@@ -309,7 +309,7 @@ class VulnerableRunEnv(unittest.TestCase):
         self.assertEqual(measure['recovery']['successes'], resets)
         self.assertEqual(measure['health'], {'attempts': resets + 1, 'successes': resets + 1})
         self.assertEqual(sorted(measure['authentication']),
-                         ['former_member_owner', 'other_tenant_user', 'owner', 'same_tenant_non_owner'])
+                         ['former_member_owner', 'multi_tenant_owner', 'other_tenant_user', 'owner', 'same_tenant_non_owner'])
         for name, count in measure['authentication'].items():
             self.assertEqual(count, {'attempts': resets + 1, 'successes': resets + 1}, name)
 
@@ -324,19 +324,22 @@ class VulnerableRunEnv(unittest.TestCase):
         failed = {e['id']: e['test_id'] for e in self.report['execution_records'] if e['result'] == 'failed'}
         findings = self.report['findings']
         self.assertEqual(sorted(failed[f['execution_record_ids'][0]] for f in findings),
-                         ['DELETE-same-tenant', 'READ-same-tenant', 'UPDATE-same-tenant'])
+                         ['DELETE-same-tenant', 'READ-same-tenant', 'TENANT-MOVE', 'UPDATE-same-tenant'])
+        # the three the tenant-only policies let a same-tenant non-owner through, and the move (#236)
+        item = {'TENANT-MOVE': TENANT_ITEM}
         for f in findings:
+            test_id = failed[f['execution_record_ids'][0]]
             self.assertEqual((f['status'], f['requirement_id'], len(f['execution_record_ids'])),
-                             ('confirmed', OWNER_ITEM, 1))
+                             ('confirmed', item.get(test_id, OWNER_ITEM), 1))
             self.assertEqual(f['fingerprint_version'], 'fp-authz-v1')
             self.assertRegex(f['fingerprint'], r'^sha256:[0-9a-f]{64}$')
-        self.assertEqual(len({f['fingerprint'] for f in findings}), 3)  # one problem per operation
+        self.assertEqual(len({f['fingerprint'] for f in findings}), 4)  # one problem per operation and item
 
     def test_without_a_review_record_every_finding_waits_for_review(self):
         # 〈定義：覆核紀錄〉: the ScanManifest references none, so nobody has decided anything yet.
         self.assertIsNone(self.report['review_record'])
-        self.assertEqual([f['review'] for f in self.report['findings']], [{'state': 'pending'}] * 3)
-        self.assertEqual(self.report['review_summary'], {'pending': 3, 'overdue': 0, 'approved': 0, 'rejected': 0,
+        self.assertEqual([f['review'] for f in self.report['findings']], [{'state': 'pending'}] * 4)
+        self.assertEqual(self.report['review_summary'], {'pending': 4, 'overdue': 0, 'approved': 0, 'rejected': 0,
                                                          'evidence_pending': 0})
 
     def test_only_the_tests_that_ran_under_an_extra_approval_name_it(self):
@@ -351,12 +354,14 @@ class VulnerableRunEnv(unittest.TestCase):
         self.assertEqual({named[t] for t in deletes}, {'APR-DELETE'})
         self.assertIn('`APR-DELETE`', self.outcome.markdown)
 
-    def test_requirements_come_from_s1_or_s2_and_the_failures_rest_on_owner_only(self):
-        # TK-REQ-005: no requirement comes from the implementation; the leak is judged on S2-OWNER-ONLY.
+    def test_requirements_come_from_s1_or_s2_and_the_failures_rest_on_owner_only_and_the_move(self):
+        # TK-REQ-005: no requirement comes from the implementation; the leak is judged on S2-OWNER-ONLY, the move of a
+        # member of two tenants on S2-TENANT-ISOLATION (#236).
         self.assertTrue(self.report['requirements'])
         self.assertLessEqual({r['source'] for r in self.report['requirements']}, {'S1', 'S2'})
-        failed = {e['requirement_id'] for e in self.report['execution_records'] if e['result'] == 'failed'}
-        self.assertEqual(failed, {OWNER_ITEM})
+        failed = {(e['test_id'] == 'TENANT-MOVE', e['requirement_id'])
+                  for e in self.report['execution_records'] if e['result'] == 'failed'}
+        self.assertEqual(failed, {(False, OWNER_ITEM), (True, TENANT_ITEM)})
 
     def test_findings_are_confirmed_in_e1_without_production_exploitation(self):
         # TK-DYN-016: dynamic evidence from the E1 stack is enough; no production system is touched.
@@ -461,7 +466,7 @@ class AuthorizationMatrixEnv(unittest.TestCase):
         self.assertEqual({k: v['transport'] for k, v in matrix.items()}, {
             'anonymous': 'none', 'owner': 'bearer-header',
             'same_tenant_non_owner': 'bearer-header', 'other_tenant_user': 'bearer-header',
-            'former_member_owner': 'bearer-header'})
+            'former_member_owner': 'bearer-header', 'multi_tenant_owner': 'bearer-header'})
         for name, m in matrix.items():
             self.assertEqual(m['transport_source'], 'BuildRecipe auth.token_transport', name)
             self.assertTrue(m['path'], name)
@@ -2030,10 +2035,10 @@ class SharedPlan(unittest.TestCase):
         from toolkit import policy
         plan = shared_plan(policy.load_template(), TESTS)
         ids = [t['test_id'] for t in plan]
-        # 19 template cases, three of them on a former member owner (#234); the 10 judgement tests of the same name
-        # are those cases; 4 public reads and the shared read are judgement tests only.
-        self.assertEqual(len(ids), 24)
-        self.assertEqual(len(set(ids)), 24)
+        # 20 template cases, three of them on a former member owner (#234) and one a tenant move (#236); the 10
+        # judgement tests of the same name are those cases; 4 public reads and the shared read are judgement tests only.
+        self.assertEqual(len(ids), 25)
+        self.assertEqual(len(set(ids)), 25)
         self.assertIn('UPDATE-anonymous-publishable', ids)  # a case only the template has
         self.assertIn('PUBLIC-READ-other-tenant', ids)  # a test only the judgement plan has
         case = next(t for t in plan if t['test_id'] == 'READ-same-tenant')
@@ -2211,7 +2216,7 @@ class UnsupportedIdentity(unittest.TestCase):
         self.assertEqual({measure[p]['attempts'] for p in ('initialization', 'test_data', 'health', 'recovery')}, {0})
         self.assertEqual({c['attempts'] for c in measure['authentication'].values()}, {0})
         self.assertEqual(sorted(measure['authentication']),
-                         ['former_member_owner', 'other_tenant_user', 'owner', 'same_tenant_non_owner'])
+                         ['former_member_owner', 'multi_tenant_owner', 'other_tenant_user', 'owner', 'same_tenant_non_owner'])
 
     def test_a_run_whose_recipe_cannot_be_used_reports_that_nothing_was_attempted(self):
         import tempfile

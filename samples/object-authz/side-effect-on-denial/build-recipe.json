@@ -2,7 +2,7 @@
   "recipe_version": "1",
   "sample": "object-authz/side-effect-on-denial",
   "source_build": {
-    "source_digest": "sha256:2dcafc106c801f3b5833ab6e94e9a517f6ebda8bdc6dd7c2c33352dfafa2a7e6",
+    "source_digest": "sha256:ff2c977656bfbbaf426b6afffd55a06231643f2e0ff33248bba0b827fb045ee1",
     "lockfiles": [],
     "tools": [
       "supabase-cli"
@@ -42,7 +42,8 @@
       "alice@tenant-a.test",
       "bob@tenant-a.test",
       "carol@tenant-b.test",
-      "dave@tenant-b.test"
+      "dave@tenant-b.test",
+      "erin@tenant-ab.test"
     ],
     "roles": [
       "member"
@@ -65,7 +66,8 @@
       "MARK-A-ALICE-SHARED",
       "MARK-A-ALICE-SHARED-TO-B",
       "MARK-B-CAROL-PRIVATE",
-      "MARK-A-DAVE-PRIVATE"
+      "MARK-A-DAVE-PRIVATE",
+      "MARK-A-ERIN-PRIVATE"
     ],
     "declaration_map": {
       "resources": [
@@ -139,6 +141,11 @@
       {
         "name": "former_member_owner",
         "email": "dave@tenant-b.test",
+        "login": "password"
+      },
+      {
+        "name": "multi_tenant_owner",
+        "email": "erin@tenant-ab.test",
         "login": "password"
       }
     ],

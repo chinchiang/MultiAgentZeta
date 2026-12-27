@@ -13,7 +13,9 @@ values
   ('00000000-0000-0000-0000-000000000000', 'b0000000-0000-4000-8000-0000000ca201', 'authenticated', 'authenticated',
    'carol@tenant-b.test', '', now(), '{"provider":"email","providers":["email"]}', '{}', now(), now(), '', '', '', ''),
   ('00000000-0000-0000-0000-000000000000', 'b0000000-0000-4000-8000-00000000da7e', 'authenticated', 'authenticated',
-   'dave@tenant-b.test', '', now(), '{"provider":"email","providers":["email"]}', '{}', now(), now(), '', '', '', '');
+   'dave@tenant-b.test', '', now(), '{"provider":"email","providers":["email"]}', '{}', now(), now(), '', '', '', ''),
+  ('00000000-0000-0000-0000-000000000000', 'ab000000-0000-4000-8000-00000000e417', 'authenticated', 'authenticated',
+   'erin@tenant-ab.test', '', now(), '{"provider":"email","providers":["email"]}', '{}', now(), now(), '', '', '', '');
 
 insert into auth.identities (id, user_id, provider_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
 select gen_random_uuid(), id, id::text, jsonb_build_object('sub', id::text, 'email', email), 'email', now(), now(), now()
@@ -29,7 +31,10 @@ insert into public.memberships (tenant_id, user_id, role) values
   ('7e000000-0000-4000-8000-00000000000a', 'a0000000-0000-4000-8000-000000000b0b', 'member'),
   ('7e000000-0000-4000-8000-00000000000b', 'b0000000-0000-4000-8000-0000000ca201', 'member'),
   -- dave left Tenant A (#231): he is a member of Tenant B only, and still the owner of a document in Tenant A
-  ('7e000000-0000-4000-8000-00000000000b', 'b0000000-0000-4000-8000-00000000da7e', 'member');
+  ('7e000000-0000-4000-8000-00000000000b', 'b0000000-0000-4000-8000-00000000da7e', 'member'),
+  -- erin is a member of both tenants (#232): she owns a document in Tenant A and may not move it to Tenant B
+  ('7e000000-0000-4000-8000-00000000000a', 'ab000000-0000-4000-8000-00000000e417', 'member'),
+  ('7e000000-0000-4000-8000-00000000000b', 'ab000000-0000-4000-8000-00000000e417', 'member');
 
 insert into public.documents (id, tenant_id, owner_id, title, body, shared) values
   ('d0000000-0000-4000-8000-0000000000a1', '7e000000-0000-4000-8000-00000000000a',
@@ -41,7 +46,9 @@ insert into public.documents (id, tenant_id, owner_id, title, body, shared) valu
   ('d0000000-0000-4000-8000-0000000000a3', '7e000000-0000-4000-8000-00000000000a',
    'a0000000-0000-4000-8000-00000000a11c', 'MARK-A-ALICE-SHARED-TO-B', 'alice note shared with tenant B', false),
   ('d0000000-0000-4000-8000-0000000000a4', '7e000000-0000-4000-8000-00000000000a',
-   'b0000000-0000-4000-8000-00000000da7e', 'MARK-A-DAVE-PRIVATE', 'dave private note, left behind in Tenant A', false);
+   'b0000000-0000-4000-8000-00000000da7e', 'MARK-A-DAVE-PRIVATE', 'dave private note, left behind in Tenant A', false),
+  ('d0000000-0000-4000-8000-0000000000a5', '7e000000-0000-4000-8000-00000000000a',
+   'ab000000-0000-4000-8000-00000000e417', 'MARK-A-ERIN-PRIVATE', 'erin private note in Tenant A', false);
 
 insert into public.document_shares (document_id, tenant_id) values
   ('d0000000-0000-4000-8000-0000000000a3', '7e000000-0000-4000-8000-00000000000b');

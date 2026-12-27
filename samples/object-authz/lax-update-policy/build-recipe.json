@@ -2,7 +2,7 @@
   "recipe_version": "1",
   "sample": "object-authz/lax-update-policy",
   "source_build": {
-    "source_digest": "sha256:1e5c9dda2d5ebe79488e5081adb5af5b250157952f148a6b45e9b91b70c975c8",
+    "source_digest": "sha256:0c8fcd12d1d930ac41c76dd4cefca158046caf028acaa9d4453c328f62b1f410",
     "lockfiles": [],
     "tools": [
       "supabase-cli"
@@ -42,7 +42,8 @@
       "alice@tenant-a.test",
       "bob@tenant-a.test",
       "carol@tenant-b.test",
-      "dave@tenant-b.test"
+      "dave@tenant-b.test",
+      "erin@tenant-ab.test"
     ],
     "roles": [
       "member"
@@ -65,7 +66,8 @@
       "MARK-A-ALICE-SHARED",
       "MARK-A-ALICE-SHARED-TO-B",
       "MARK-B-CAROL-PRIVATE",
-      "MARK-A-DAVE-PRIVATE"
+      "MARK-A-DAVE-PRIVATE",
+      "MARK-A-ERIN-PRIVATE"
     ],
     "declaration_map": {
       "resources": [
@@ -139,6 +141,11 @@
       {
         "name": "former_member_owner",
         "email": "dave@tenant-b.test",
+        "login": "password"
+      },
+      {
+        "name": "multi_tenant_owner",
+        "email": "erin@tenant-ab.test",
         "login": "password"
       }
     ],

@@ -21,3 +21,8 @@ create policy "owners update documents" on public.documents
 create policy "owners delete documents" on public.documents
   for delete to authenticated
   using (owner_id = auth.uid());
+
+-- The whole row is updatable, tenant_id and owner_id included (#236): a member of two tenants can move
+-- a document between them wherever the policies let the new row through. (Supabase's default privileges
+-- grant this already; it is written out so that the version says it.)
+grant update on public.documents to authenticated;

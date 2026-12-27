@@ -61,8 +61,10 @@ def groups(record):
     return {g['group']: g for g in record['groups']}
 
 
-# What the supply-chain group reports of the repository as it is, written here by hand: nothing is missing.
-KNOWN_GAPS = []
+# What the supply-chain group reports of the repository as it is, written here by hand: the S2 policy template v5
+# (#236) has no change record that tested it yet, since a record cites a CI run that ran its self-acceptance; the
+# record of v4 does not cover it.
+KNOWN_GAPS = [{'component': 'nextjs-supabase-object-authz', 'kind': 'rule', 'missing': ['tested_pin']}]
 # What that comes to: the group, and the exit status of the acceptance of the repository's own set
 SUPPLY_CHAIN, EXIT = ('not_passed', 1) if KNOWN_GAPS else ('passed', 0)
 
@@ -141,7 +143,7 @@ class TheGroundTruth(unittest.TestCase):
         self.assertEqual([r['run'] for r in doc['runs']],
                          ['vulnerable', 'patched', 'legit', 'lax-update-policy', 'leaky-denial', 'side-effect-on-denial',
                           'owner-only-policies', 'undeterminable'])
-        self.assertEqual(sum(len(r['cases']) for r in doc['runs']), 131)
+        self.assertEqual(sum(len(r['cases']) for r in doc['runs']), 136)
         for run_entry in doc['runs']:
             recipe = json.loads((REPO / 'samples' / 'object-authz' / run_entry['sample_version'] / 'build-recipe.json').read_text(encoding='utf-8'))
             self.assertEqual(run_entry.get('source_digest'), recipe['source_build']['source_digest'], run_entry['run'])
@@ -167,15 +169,17 @@ class TheGroundTruth(unittest.TestCase):
             planned = {t['test_id'] for t in test_scan.shared_manifest(version)['tests']}
             self.assertEqual(set(by_run[version]), planned, version)
         # the cases that fail are exactly the three the vulnerable policies let through, the three the owner-only
-        # policies let a former member owner through (#234) and the two single-check samples
+        # policies let a former member owner through (#234), the move both let a member of two tenants make (#236)
+        # and the two single-check samples
         failing = sorted((r, t) for r, found in by_run.items() for t, e in found.items() if e == 'failed')
         self.assertEqual(failing, [('leaky-denial', 'READ-same-tenant'),
                                    ('owner-only-policies', 'FORMER-MEMBER-DELETE'),
                                    ('owner-only-policies', 'FORMER-MEMBER-READ'),
                                    ('owner-only-policies', 'FORMER-MEMBER-UPDATE'),
+                                   ('owner-only-policies', 'TENANT-MOVE'),
                                    ('side-effect-on-denial', 'UPDATE-same-tenant'),
                                    ('vulnerable', 'DELETE-same-tenant'), ('vulnerable', 'READ-same-tenant'),
-                                   ('vulnerable', 'UPDATE-same-tenant')])
+                                   ('vulnerable', 'TENANT-MOVE'), ('vulnerable', 'UPDATE-same-tenant')])
         self.assertEqual(sorted(t for t, e in by_run['undeterminable'].items() if e == 'undetermined'),
                          ['READ-api-unreachable', 'READ-injection-timeout', 'READ-observer-down', 'READ-observer-timeout',
                           'READ-session-revoked', 'READ-timeout'])
@@ -847,7 +851,7 @@ class AcceptanceEnv(unittest.TestCase):
     def test_every_control_case_comes_to_its_expected_result(self):
         group = groups(self.record)['AG-01']
         self.assertEqual(group['unmet'], [], self.why_unmet(group['unmet']))
-        self.assertEqual((group['result'], group['cases'], group['met']), ('passed', 125, 125))
+        self.assertEqual((group['result'], group['cases'], group['met']), ('passed', 130, 130))
 
     def test_no_undeterminable_case_gets_a_verdict(self):
         group = groups(self.record)['AG-02']
@@ -862,7 +866,7 @@ class AcceptanceEnv(unittest.TestCase):
                          f'groups not passed: {others}')
 
     def test_the_set_is_eight_runs_of_the_sample(self):
-        self.assertEqual((len(self.record['set']['runs']), self.record['set']['cases']), (8, 131))
+        self.assertEqual((len(self.record['set']['runs']), self.record['set']['cases']), (8, 136))
         self.assertEqual([r['problem'] for r in self.record['set']['runs']], [None] * 8)
 
 

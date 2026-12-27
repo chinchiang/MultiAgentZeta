@@ -76,6 +76,13 @@ DENIAL_TEMPLATES = {
     'former-member-delete-v1': {'method': 'DELETE', 'denials': {204, 401, 403, 404}, 'writes': True,
                                 'resource': 'existing', 'params': {'control_ref': 'marker'},
                                 'control': (CONTROL_ROWS, None), 'attempt': (RESOURCE_ROWS, None)},
+    # #232, #236: the actor owns the row and is a member of both tenants; moving it to the other tenant is denied
+    # (S2-TENANT-ISOLATION: a user does not change the tenant of a resource). TK-DYN-001 item 1 is met as for the
+    # former-member templates: the observer reads the row, another member (owner_ref) writes a row of their own.
+    'tenant-move-v1': {'method': 'PATCH', 'denials': {204, 401, 403, 404}, 'writes': True,
+                       'resource': 'existing', 'params': {'control_ref': 'marker', 'tenant_id': 'uuid'},
+                       'control': (CONTROL_ROWS, {'body': 'member control'}),
+                       'attempt': (RESOURCE_ROWS, {'tenant_id': '{tenant_id}'})},
     # TK-DYN-007: creating a row in another user's name and tenant.
     'cross-user-create-v1': {'method': 'POST', 'denials': {401, 403}, 'writes': True, 'resource': 'absent',
                              'params': {'control_ref': 'marker', 'claimed_owner_id': 'uuid', 'tenant_id': 'uuid'},

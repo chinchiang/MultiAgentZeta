@@ -2,7 +2,7 @@
   "recipe_version": "1",
   "sample": "object-authz/vulnerable",
   "source_build": {
-    "source_digest": "sha256:889aa47250b7e6f4898559fc2d4c765d701da0548eccc86fd84e2b500b61e3d1",
+    "source_digest": "sha256:1684825e88757e514d9488b13e90dfdef19ed3fa0c490988eb00894aecdc8ef7",
     "lockfiles": [],
     "tools": [
       "supabase-cli"
@@ -42,7 +42,8 @@
       "alice@tenant-a.test",
       "bob@tenant-a.test",
       "carol@tenant-b.test",
-      "dave@tenant-b.test"
+      "dave@tenant-b.test",
+      "erin@tenant-ab.test"
     ],
     "roles": [
       "member"
@@ -65,7 +66,8 @@
       "MARK-A-ALICE-SHARED",
       "MARK-A-ALICE-SHARED-TO-B",
       "MARK-B-CAROL-PRIVATE",
-      "MARK-A-DAVE-PRIVATE"
+      "MARK-A-DAVE-PRIVATE",
+      "MARK-A-ERIN-PRIVATE"
     ],
     "declaration_map": {
       "resources": [
@@ -139,6 +141,11 @@
       {
         "name": "former_member_owner",
         "email": "dave@tenant-b.test",
+        "login": "password"
+      },
+      {
+        "name": "multi_tenant_owner",
+        "email": "erin@tenant-ab.test",
         "login": "password"
       }
     ],

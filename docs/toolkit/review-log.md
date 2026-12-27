@@ -1,6 +1,6 @@
 # 多代理 AI 輔助程式開發測試工具包：審查處置紀錄
 
-> **版本**：v1.4.256（四份文件共用版本號）
+> **版本**：v1.4.257（四份文件共用版本號）
 > **修訂日期**：2026-12-27（臺灣時間）
 > **文件狀態**：架構設計草案，非已實作或已驗證的聲明。
 > **文件組合**：規格 [`spec.md`](spec.md)、設計說明 [`design-notes.md`](design-notes.md)、審查處置紀錄 [`review-log.md`](review-log.md)、《v0.1 最小範圍》 [`v0.1-scope.md`](v0.1-scope.md)
@@ -321,6 +321,7 @@
 | v1.4.254 | 2026-12-27 | S2 範本升為 v4：自我驗收加入 owner-only-policies 版本，以及三個前成員擁有者的案例 FORMER-MEMBER-READ、-UPDATE、-DELETE（S2-TENANT-ISOLATION），用新的測試範本 former-member-read-v1、former-member-update-v1、former-member-delete-v1：第 1 項由觀測者確認受測列存在、另一位仍是成員的使用者對自己的另一筆資料列完成對照操作（#231、#234）。修補版、合法行為版、寬鬆更新政策版、兩個單項失敗版與未涵蓋候選版的擁有者讀、改、刪政策加上資料列租戶須是呼叫者所屬租戶之一；修正前的政策另成 owner-only-policies 版本，三個案例在該版本未通過；在其他版本通過，只有 side-effect-on-denial 的修改案例因該版本每次更新都改寫另一筆文件的觸發器而未通過（副作用一項），自我驗收之外的三個版本另有環境測試（test_former_member）。未涵蓋候選版的 project_id 原有 43 個字元，固定版本的 Supabase CLI 在容器名稱裡截成 40 個，映像防護比對完整名稱而拒絕啟動，這個版本因此從未在 E1 建起；改為 maz-object-authz-uncovered-candidate，並以快速測試檢查每個樣本的 project_id 不超過 40 個字元。七個版本的種子資料加上 Tenant B 的 dave 與他留在 Tenant A 的私有文件 MARK-A-DAVE-PRIVATE；基準答案加上新版本的執行與三個案例（131 個案例，仍由人依遷移檔判讀，不含模型輸出）。候選測試宣告只選 cross-user-* 範本。未涵蓋候選版的刪除政策下移三行，v0.2 重播回答的行號與候選組識別碼（CG-6c28122f0996）隨之更新。規格：拒絕案例第 3 項的整列讀取範本、候選測試宣告的範本選用、測試資料對照表的前成員案例與模組表的七個版本；設計說明 §3.2 記下理由。在 CI 跑過 v4 的自我驗收之前，供應鏈群組列有範本的缺口（test_acceptance 的 KNOWN_GAPS）。改了規格、設計說明、審查處置紀錄（四份文件升版） |
 | v1.4.255 | 2026-12-27 | 環境測試的期望值跟上 #234：E1 的身分與權杖加上 former_member_owner，重置後的種子標記依標題排序含 MARK-A-DAVE-PRIVATE，授權矩陣與建置量測的身分加上前成員擁有者，靠額外核准的刪除案例含 FORMER-MEMBER-DELETE，驗收的對照案例為 125 個、整組為 8 個執行與 131 個案例（測試名稱 seven 改為 eight）。8f3a8db 的 env-tests 執行 52087775316 因這 8 個寫死的期望值失敗，TemplateSelfAcceptanceEnv 通過；工具包的行為沒有改。四份文件只更新檔頭 |
 | v1.4.256 | 2026-12-27 | 補上 S2 範本 v4 的變更紀錄（support-matrix.json），引用 PR 208 在提交 39a1738 上的 env-tests 執行 52103374660（TemplateSelfAcceptanceEnv 通過，整個 env-tests 工作也通過）與 docs-check 執行 52103374629；8f3a8db 的執行 52087775316 自我驗收通過但工作失敗，不引用。驗收的供應鏈群組不再有缺口，test_acceptance 的 KNOWN_GAPS 清空（#234）。四份文件只更新檔頭 |
+| v1.4.257 | 2026-12-27 | S2 範本升為 v5：自我驗收加入跨租戶移動案例 TENANT-MOVE（S2-TENANT-ISOLATION），用新的測試範本 tenant-move-v1：同時屬於兩個租戶的擁有者把自己的文件 tenant_id 改成另一個租戶，第 1 項與前成員範本相同（#232、#236）。修補版、合法行為版、寬鬆更新政策版、兩個單項失敗版與未涵蓋候選版只授權更新 title、body、shared，tenant_id 與 owner_id 不能更新（Supabase 的預設權限已授權整表 UPDATE，所以先 revoke 再授權欄位）；授權寫在各版本政策檔的檔尾，共用結構檔不再授權更新，各版本仍只差在文件政策（TK-VAL-001）。vulnerable 與 owner-only-policies 整列可更新，移動案例只在這兩版未通過。八個版本的種子資料加上同時屬於 Tenant A 與 Tenant B 的 erin 與她的文件 MARK-A-ERIN-PRIVATE；基準答案加上五個執行的移動案例（136 個案例，仍由人依遷移檔判讀，不含模型輸出）。測試資料對照表的租戶隔離行為者不加 multi_tenant_owner（應用負責人決定）。規格：測試資料對照表的移動案例；設計說明 §3.5 記下決定、為什麼用欄位權限而不用 RLS，以及切片看不到欄位權限的限制。在 CI 跑過 v5 的自我驗收之前，供應鏈群組列有範本的缺口（test_acceptance 的 KNOWN_GAPS）。改了規格、設計說明、審查處置紀錄（四份文件升版） |
 
 ## 5. 已取消的宣稱
 

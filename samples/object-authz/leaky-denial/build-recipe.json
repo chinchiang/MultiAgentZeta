@@ -2,7 +2,7 @@
   "recipe_version": "1",
   "sample": "object-authz/leaky-denial",
   "source_build": {
-    "source_digest": "sha256:4d88e910e2b95680783f315e196d810ef7a3140d95ad58b1c177ab1cf2cda609",
+    "source_digest": "sha256:a2a326a31d171a3a87ea10e45d2bee72e3d5e83773ef987f3a54295e4018c5dd",
     "lockfiles": [],
     "tools": [
       "supabase-cli"
@@ -42,7 +42,8 @@
       "alice@tenant-a.test",
       "bob@tenant-a.test",
       "carol@tenant-b.test",
-      "dave@tenant-b.test"
+      "dave@tenant-b.test",
+      "erin@tenant-ab.test"
     ],
     "roles": [
       "member"
@@ -65,7 +66,8 @@
       "MARK-A-ALICE-SHARED",
       "MARK-A-ALICE-SHARED-TO-B",
       "MARK-B-CAROL-PRIVATE",
-      "MARK-A-DAVE-PRIVATE"
+      "MARK-A-DAVE-PRIVATE",
+      "MARK-A-ERIN-PRIVATE"
     ],
     "declaration_map": {
       "resources": [
@@ -139,6 +141,11 @@
       {
         "name": "former_member_owner",
         "email": "dave@tenant-b.test",
+        "login": "password"
+      },
+      {
+        "name": "multi_tenant_owner",
+        "email": "erin@tenant-ab.test",
         "login": "password"
       }
     ],

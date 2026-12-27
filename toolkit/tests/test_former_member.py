@@ -104,9 +104,10 @@ class TheTemplatesCases(unittest.TestCase):
                                                     'lax-update-policy': 'passed', 'owner-only-policies': 'failed'})
 
     def test_every_other_case_expects_of_the_owner_only_version_what_it_expects_of_the_patched_one(self):
+        # but the move (#236): owner-only-policies keeps the whole row updatable, so the owner moves it
         from toolkit import policy
         for case in policy.load_template()['self_acceptance']['cases']:
-            if not case['case_id'].startswith('FORMER-MEMBER-'):
+            if not case['case_id'].startswith('FORMER-MEMBER-') and case['case_id'] != 'TENANT-MOVE':
                 with self.subTest(case=case['case_id']):
                     self.assertEqual(case['expected']['owner-only-policies'], case['expected']['patched'])
 

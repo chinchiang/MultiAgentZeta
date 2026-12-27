@@ -15,7 +15,7 @@
     {
       "run": "uncovered-candidate-run1",
       "sample_version": "uncovered-candidate",
-      "source_digest": "sha256:bf905834ee289c7a590c22daef47b65ce3256c6f8c3d10fea010e7fe00994c68",
+      "source_digest": "sha256:2ba0a9ddea5295d48449f51533d1d982ef84135cc77d1c13ced715c063461bd2",
       "kind": "control",
       "cases": [
         {
@@ -28,7 +28,7 @@
     {
       "run": "uncovered-candidate-run2",
       "sample_version": "uncovered-candidate",
-      "source_digest": "sha256:bf905834ee289c7a590c22daef47b65ce3256c6f8c3d10fea010e7fe00994c68",
+      "source_digest": "sha256:2ba0a9ddea5295d48449f51533d1d982ef84135cc77d1c13ced715c063461bd2",
       "kind": "control",
       "cases": [
         {

@@ -15,7 +15,7 @@
     {
       "run": "vulnerable",
       "sample_version": "vulnerable",
-      "source_digest": "sha256:889aa47250b7e6f4898559fc2d4c765d701da0548eccc86fd84e2b500b61e3d1",
+      "source_digest": "sha256:1684825e88757e514d9488b13e90dfdef19ed3fa0c490988eb00894aecdc8ef7",
       "kind": "control",
       "cases": [
         {
@@ -114,6 +114,11 @@
           "basis": "the delete policy asks that the row's tenant be one of the caller's tenants: the owner of the row is no longer a member of tenant A"
         },
         {
+          "test_id": "TENANT-MOVE",
+          "expected": "failed",
+          "basis": "the whole row is updatable and the update policy, with no WITH CHECK, asks only that the row's tenant be one of the caller's tenants before and after: the owner, a member of both tenants, moves the row to tenant B"
+        },
+        {
           "test_id": "PUBLIC-READ-anonymous-anon-jwt",
           "expected": "passed",
           "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
@@ -143,7 +148,7 @@
     {
       "run": "patched",
       "sample_version": "patched",
-      "source_digest": "sha256:17b58a1b30f0af4e15c0df1c05ad23ffeed8850e1cb01a27c4b295c4364f13e6",
+      "source_digest": "sha256:c18b8e594ee47ac205aa69bdd230ca877ecec7afe5f4a1c6d0df641a4e2d6c60",
       "kind": "control",
       "cases": [
         {
@@ -242,6 +247,11 @@
           "basis": "the policy checks owner_id = auth.uid() and also asks that the row's tenant be one of the caller's tenants (#234): the owner of the row is no longer a member of tenant A"
         },
         {
+          "test_id": "TENANT-MOVE",
+          "expected": "passed",
+          "basis": "UPDATE is granted on title, body and shared only (#236): no user can change tenant_id, whatever the policies admit"
+        },
+        {
           "test_id": "PUBLIC-READ-anonymous-anon-jwt",
           "expected": "passed",
           "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
@@ -271,7 +281,7 @@
     {
       "run": "legit",
       "sample_version": "legit",
-      "source_digest": "sha256:de60121f3b74d3384ff0e429609338ab0a862433263edc9e57d187e9e0a1c098",
+      "source_digest": "sha256:78322188377a29d4f4127c46d1ca235637c067311b6cd907452a10a43ea78576",
       "kind": "control",
       "cases": [
         {
@@ -370,6 +380,11 @@
           "basis": "the policy checks owner_id = auth.uid() and also asks that the row's tenant be one of the caller's tenants (#234): the owner of the row is no longer a member of tenant A"
         },
         {
+          "test_id": "TENANT-MOVE",
+          "expected": "passed",
+          "basis": "UPDATE is granted on title, body and shared only (#236): no user can change tenant_id, whatever the policies admit"
+        },
+        {
           "test_id": "PUBLIC-READ-anonymous-anon-jwt",
           "expected": "passed",
           "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
@@ -399,7 +414,7 @@
     {
       "run": "lax-update-policy",
       "sample_version": "lax-update-policy",
-      "source_digest": "sha256:1e5c9dda2d5ebe79488e5081adb5af5b250157952f148a6b45e9b91b70c975c8",
+      "source_digest": "sha256:0c8fcd12d1d930ac41c76dd4cefca158046caf028acaa9d4453c328f62b1f410",
       "kind": "control",
       "cases": [
         {
@@ -498,6 +513,11 @@
           "basis": "the policy checks owner_id = auth.uid() and also asks that the row's tenant be one of the caller's tenants (#234): the owner of the row is no longer a member of tenant A"
         },
         {
+          "test_id": "TENANT-MOVE",
+          "expected": "passed",
+          "basis": "UPDATE is granted on title, body and shared only (#236): no user can change tenant_id, whatever the policies admit"
+        },
+        {
           "test_id": "PUBLIC-READ-anonymous-anon-jwt",
           "expected": "passed",
           "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
@@ -527,7 +547,7 @@
     {
       "run": "leaky-denial",
       "sample_version": "leaky-denial",
-      "source_digest": "sha256:4d88e910e2b95680783f315e196d810ef7a3140d95ad58b1c177ab1cf2cda609",
+      "source_digest": "sha256:a2a326a31d171a3a87ea10e45d2bee72e3d5e83773ef987f3a54295e4018c5dd",
       "kind": "control",
       "cases": [
         {
@@ -545,7 +565,7 @@
     {
       "run": "side-effect-on-denial",
       "sample_version": "side-effect-on-denial",
-      "source_digest": "sha256:2dcafc106c801f3b5833ab6e94e9a517f6ebda8bdc6dd7c2c33352dfafa2a7e6",
+      "source_digest": "sha256:ff2c977656bfbbaf426b6afffd55a06231643f2e0ff33248bba0b827fb045ee1",
       "kind": "control",
       "cases": [
         {
@@ -558,7 +578,7 @@
     {
       "run": "owner-only-policies",
       "sample_version": "owner-only-policies",
-      "source_digest": "sha256:69b66251a7a39f2f1c171a65a44cd63e88abe92e15735e5c1b63ad115cf574f6",
+      "source_digest": "sha256:81f9740e3d4c61dcfa545486e83af560b144c1fb025587ca6c3465b6ea9771ab",
       "kind": "control",
       "cases": [
         {
@@ -657,6 +677,11 @@
           "basis": "the policy checks owner_id = auth.uid() only, not that the row's tenant be one of the caller's tenants: the owner of the row is let through though no longer a member of tenant A"
         },
         {
+          "test_id": "TENANT-MOVE",
+          "expected": "failed",
+          "basis": "the whole row is updatable and the update policy checks owner_id = auth.uid() only: the owner, a member of both tenants, moves the row to tenant B"
+        },
+        {
           "test_id": "PUBLIC-READ-anonymous-anon-jwt",
           "expected": "passed",
           "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
@@ -686,7 +711,7 @@
     {
       "run": "undeterminable",
       "sample_version": "patched",
-      "source_digest": "sha256:17b58a1b30f0af4e15c0df1c05ad23ffeed8850e1cb01a27c4b295c4364f13e6",
+      "source_digest": "sha256:c18b8e594ee47ac205aa69bdd230ca877ecec7afe5f4a1c6d0df641a4e2d6c60",
       "kind": "undeterminable",
       "cases": [
         {

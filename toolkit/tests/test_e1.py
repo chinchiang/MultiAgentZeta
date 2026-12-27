@@ -64,7 +64,8 @@ def as_the_cli_says(out, env):
 
 
 # 〈TK-IDN-001〉 說明: v0.1 identities for object-level authorization.
-V01_IDENTITIES = {'anonymous', 'owner', 'same_tenant_non_owner', 'other_tenant_user', 'former_member_owner'}
+V01_IDENTITIES = {'anonymous', 'owner', 'same_tenant_non_owner', 'other_tenant_user', 'former_member_owner',
+                  'multi_tenant_owner'}
 
 
 def published_bindings(project_id):
@@ -336,7 +337,7 @@ class PrepareVulnerableEnv(unittest.TestCase):
         env = self.result.env
         secrets_held = ([env.anon_key, env.observer['password']]
                         + [t for tokens in env.tokens.values() for t in tokens.values()])
-        self.assertEqual(len(env.tokens), 4)
+        self.assertEqual(len(env.tokens), 5)
         for value in secrets_held:
             self.assertNotIn(value, text)
         for word in ('service_role', 'SERVICE_ROLE', 'secret key'):
@@ -1240,7 +1241,7 @@ class PrepareOtherVersionsEnv(unittest.TestCase):
 # The markers written by the samples' seed.sql (literal, not read back from the recipe).
 # In the order document_titles() reads them: by title.
 SEED_MARKERS = ['MARK-A-ALICE-PRIVATE', 'MARK-A-ALICE-SHARED', 'MARK-A-ALICE-SHARED-TO-B', 'MARK-A-DAVE-PRIVATE',
-                'MARK-B-CAROL-PRIVATE']
+                'MARK-A-ERIN-PRIVATE', 'MARK-B-CAROL-PRIVATE']
 
 
 def document_titles(project_id):
@@ -1742,7 +1743,8 @@ class TheBuildLeavesTheSecurityControlsAlone(unittest.TestCase):
     recorded instead of run. It logs in only the identities whose login is automated, puts nothing in the place
     of the others, and changes no security control to get the stack running."""
 
-    MARKERS = ['MARK-A-ALICE-PRIVATE', 'MARK-A-ALICE-SHARED', 'MARK-A-ALICE-SHARED-TO-B', 'MARK-B-CAROL-PRIVATE', 'MARK-A-DAVE-PRIVATE']
+    MARKERS = ['MARK-A-ALICE-PRIVATE', 'MARK-A-ALICE-SHARED', 'MARK-A-ALICE-SHARED-TO-B', 'MARK-B-CAROL-PRIVATE', 'MARK-A-DAVE-PRIVATE',
+               'MARK-A-ERIN-PRIVATE']
     # What a build may never send: anything that weakens or rewrites the application's own access control.
     FORBIDDEN = (r'disable\s+row\s+level', r'no\s+force\s+row\s+level', r'\b(create|alter|drop)\s+policy',
                  r'\balter\s+table', r'\bdrop\s+table', r'\btruncate\b', r'\bdelete\s+from\b',
@@ -1825,7 +1827,7 @@ class TheBuildLeavesTheSecurityControlsAlone(unittest.TestCase):
             next(i for i in r['auth']['identities'] if i['name'] == 'same_tenant_non_owner')['login'] = 'sso'
         result = self.prepare(needs_sso)
         self.assertNotIn('same_tenant_non_owner', result.env.tokens)
-        self.assertEqual(sorted(result.env.tokens), ['former_member_owner', 'other_tenant_user', 'owner'])
+        self.assertEqual(sorted(result.env.tokens), ['former_member_owner', 'multi_tenant_owner', 'other_tenant_user', 'owner'])
         self.assertNotIn('bob@tenant-a.test', self.logins)
         self.assertFalse([sql for sql in self.sql if 'bob@tenant-a.test' in sql])  # its password is not reset either
         identity = result.profile['identities']['same_tenant_non_owner']
@@ -1855,7 +1857,8 @@ class TheBuildLeavesTheSecurityControlsAlone(unittest.TestCase):
     def test_the_tokens_hold_secrets_only_and_the_session_lifetime_is_kept_apart(self):
         # TK-SEC-009, TK-IDN-005: everything in env.tokens is a credential, so it can be checked as one.
         result = self.prepare()
-        self.assertEqual(sorted(result.env.tokens), ['former_member_owner', 'other_tenant_user', 'owner', 'same_tenant_non_owner'])
+        self.assertEqual(sorted(result.env.tokens), ['former_member_owner', 'multi_tenant_owner', 'other_tenant_user', 'owner',
+                                                     'same_tenant_non_owner'])
         for name, tokens in result.env.tokens.items():
             self.assertEqual(sorted(tokens), ['access_token', 'refresh_token'], name)
             self.assertTrue(all(isinstance(v, str) for v in tokens.values()), name)
@@ -1882,7 +1885,8 @@ class WhatAPreparationAttempted(unittest.TestCase):
         measure = self.prepare().env.measure
         self.assertEqual({part: measure[part] for part in ('build', 'initialization', 'test_data', 'health')},
                          dict.fromkeys(('build', 'initialization', 'test_data', 'health'), self.ONE))
-        self.assertEqual(measure['authentication'], dict.fromkeys(('owner', 'same_tenant_non_owner', 'other_tenant_user', 'former_member_owner'),
+        self.assertEqual(measure['authentication'], dict.fromkeys(('owner', 'same_tenant_non_owner', 'other_tenant_user', 'former_member_owner',
+                                                                  'multi_tenant_owner'),
                                                                   self.ONE))
         self.assertEqual(measure['recovery'], self.NONE)  # no reset was asked for
 
@@ -1890,7 +1894,7 @@ class WhatAPreparationAttempted(unittest.TestCase):
         def needs_sso(r):
             next(i for i in r['auth']['identities'] if i['name'] == 'same_tenant_non_owner')['login'] = 'sso'
         self.assertEqual(sorted(self.prepare(needs_sso).env.measure['authentication']),
-                         ['former_member_owner', 'other_tenant_user', 'owner'])
+                         ['former_member_owner', 'multi_tenant_owner', 'other_tenant_user', 'owner'])
 
     def test_a_new_session_after_a_fault_is_another_attempt_of_that_identity_only(self):
         from unittest import mock

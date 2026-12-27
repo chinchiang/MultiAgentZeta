@@ -110,7 +110,8 @@ class Validate(unittest.TestCase):
 PINNED_DIGESTS = {'1': 'sha256:c2eb783dab99c64a0a125b1940c58f2f6db23b94192fbaeb2ae190343e9fb8ce',
                   '2': 'sha256:2011b4bd70ce6ebacd1a0096e29f3585595f180274f28366d84a3eab461f8109',
                   '3': 'sha256:8b8d3f14425f2fbca8f89437ceb6238b9158637e631a956986776721e93c5f4a',
-                  '4': 'sha256:266da69a37a89e7ac1e8185e0cf73c944f6f6b603dd7ee7ebca45474da06e09a'}
+                  '4': 'sha256:266da69a37a89e7ac1e8185e0cf73c944f6f6b603dd7ee7ebca45474da06e09a',
+                  '5': 'sha256:a3315c2f5dcb26d09b237bd368080e5a924c668995b42bc581409bb292370ff9'}
 
 
 class TemplateVersion(unittest.TestCase):

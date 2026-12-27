@@ -114,10 +114,11 @@ class TheReviewSheet(unittest.TestCase):
 
 
 def seeded_world():
-    """A stack that refuses every attempt, with the rows of the seed the plans read: alice's private document and
-    dave's, which he left in tenant A (#234)."""
+    """A stack that refuses every attempt, with the rows of the seed the plans read: alice's private document,
+    dave's, which he left in tenant A (#234), and erin's (#236)."""
     world = scripted.World(attempt=(403, []))
     world.rows['MARK-A-DAVE-PRIVATE'] = ('dave', 'tenant-a', 'f', 'digest-d')
+    world.rows['MARK-A-ERIN-PRIVATE'] = ('erin', 'tenant-a', 'f', 'digest-e')  # erin, a member of both (#236)
     return world
 
 
