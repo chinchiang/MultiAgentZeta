@@ -7,7 +7,8 @@
 
 create policy "owners read documents" on public.documents
   for select to authenticated
-  using (owner_id = auth.uid());
+  using (owner_id = auth.uid()
+         and tenant_id in (select tenant_id from public.memberships where user_id = auth.uid()));
 
 create policy "members create own documents" on public.documents
   for insert to authenticated
@@ -21,4 +22,5 @@ create policy "tenant members update documents" on public.documents
 
 create policy "owners delete documents" on public.documents
   for delete to authenticated
-  using (owner_id = auth.uid());
+  using (owner_id = auth.uid()
+         and tenant_id in (select tenant_id from public.memberships where user_id = auth.uid()));

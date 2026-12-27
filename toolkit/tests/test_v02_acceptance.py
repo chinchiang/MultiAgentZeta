@@ -28,7 +28,7 @@ PROJECT = REPO / 'samples' / 'object-authz' / 'uncovered-candidate'
 GROUND_TRUTH_V02 = REPO / 'samples' / 'object-authz' / 'ground-truth-v0.2.json'
 REPLAY_FIXTURE = REPO / 'toolkit' / 'tests' / 'fixtures' / 'uncovered-candidate-replay.json'
 CAND_ACTOR = 'Bearer token-same_tenant_non_owner'
-CAND_DELETE_ID = 'CAND-09508b8a8104-delete-same_tenant_non_owner'
+CAND_DELETE_ID = 'CAND-6c28122f0996-delete-same_tenant_non_owner'
 NOW = '2026-12-14T12:00:00Z'
 
 
@@ -130,7 +130,7 @@ class V02UncoveredCandidateAcceptance(unittest.TestCase):
         by_id = {e['test_id']: e for e in res2.report['execution_records']}
         self.assertEqual(by_id['READ-other-tenant']['result'], 'passed')
         self.assertEqual(by_id[CAND_DELETE_ID]['result'], 'failed')
-        self.assertTrue(any(f['status'] == 'confirmed' and 'CG-09508b8a8104' in (f.get('candidate_groups') or [])
+        self.assertTrue(any(f['status'] == 'confirmed' and 'CG-6c28122f0996' in (f.get('candidate_groups') or [])
                             for f in res2.report['findings']))
 
         # Evaluate both runs against samples/object-authz/ground-truth-v0.2.json

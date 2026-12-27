@@ -16,8 +16,10 @@ from toolkit import e1
 
 REPO = Path(__file__).resolve().parents[2]
 SAMPLES = REPO / 'samples' / 'object-authz'
-# TK-VAL-001: every version of the sample. The last two each break one check of a denial case and nothing else.
-SAMPLE_VERSIONS = ('vulnerable', 'patched', 'legit', 'lax-update-policy', 'leaky-denial', 'side-effect-on-denial')
+# TK-VAL-001: every version of the sample. leaky-denial and side-effect-on-denial each break one check of a denial
+# case and nothing else; owner-only-policies lets a former member owner reach their own rows (#234).
+SAMPLE_VERSIONS = ('vulnerable', 'patched', 'legit', 'lax-update-policy', 'leaky-denial', 'side-effect-on-denial',
+                   'owner-only-policies')
 ENV_TESTS = os.environ.get('MAZ_ENV_TESTS') == '1'
 needs_env = unittest.skipUnless(ENV_TESTS, 'environment test: set MAZ_ENV_TESTS=1 (starts a real Supabase stack)')
 
@@ -1236,7 +1238,7 @@ class PrepareOtherVersionsEnv(unittest.TestCase):
 
 
 # The markers written by the samples' seed.sql (literal, not read back from the recipe).
-SEED_MARKERS = ['MARK-A-ALICE-PRIVATE', 'MARK-A-ALICE-SHARED', 'MARK-A-ALICE-SHARED-TO-B', 'MARK-B-CAROL-PRIVATE']
+SEED_MARKERS = ['MARK-A-ALICE-PRIVATE', 'MARK-A-ALICE-SHARED', 'MARK-A-ALICE-SHARED-TO-B', 'MARK-B-CAROL-PRIVATE', 'MARK-A-DAVE-PRIVATE']
 
 
 def document_titles(project_id):
@@ -1738,7 +1740,7 @@ class TheBuildLeavesTheSecurityControlsAlone(unittest.TestCase):
     recorded instead of run. It logs in only the identities whose login is automated, puts nothing in the place
     of the others, and changes no security control to get the stack running."""
 
-    MARKERS = ['MARK-A-ALICE-PRIVATE', 'MARK-A-ALICE-SHARED', 'MARK-A-ALICE-SHARED-TO-B', 'MARK-B-CAROL-PRIVATE']
+    MARKERS = ['MARK-A-ALICE-PRIVATE', 'MARK-A-ALICE-SHARED', 'MARK-A-ALICE-SHARED-TO-B', 'MARK-B-CAROL-PRIVATE', 'MARK-A-DAVE-PRIVATE']
     # What a build may never send: anything that weakens or rewrites the application's own access control.
     FORBIDDEN = (r'disable\s+row\s+level', r'no\s+force\s+row\s+level', r'\b(create|alter|drop)\s+policy',
                  r'\balter\s+table', r'\bdrop\s+table', r'\btruncate\b', r'\bdelete\s+from\b',
@@ -1821,7 +1823,7 @@ class TheBuildLeavesTheSecurityControlsAlone(unittest.TestCase):
             next(i for i in r['auth']['identities'] if i['name'] == 'same_tenant_non_owner')['login'] = 'sso'
         result = self.prepare(needs_sso)
         self.assertNotIn('same_tenant_non_owner', result.env.tokens)
-        self.assertEqual(sorted(result.env.tokens), ['other_tenant_user', 'owner'])
+        self.assertEqual(sorted(result.env.tokens), ['former_member_owner', 'other_tenant_user', 'owner'])
         self.assertNotIn('bob@tenant-a.test', self.logins)
         self.assertFalse([sql for sql in self.sql if 'bob@tenant-a.test' in sql])  # its password is not reset either
         identity = result.profile['identities']['same_tenant_non_owner']
@@ -1851,7 +1853,7 @@ class TheBuildLeavesTheSecurityControlsAlone(unittest.TestCase):
     def test_the_tokens_hold_secrets_only_and_the_session_lifetime_is_kept_apart(self):
         # TK-SEC-009, TK-IDN-005: everything in env.tokens is a credential, so it can be checked as one.
         result = self.prepare()
-        self.assertEqual(sorted(result.env.tokens), ['other_tenant_user', 'owner', 'same_tenant_non_owner'])
+        self.assertEqual(sorted(result.env.tokens), ['former_member_owner', 'other_tenant_user', 'owner', 'same_tenant_non_owner'])
         for name, tokens in result.env.tokens.items():
             self.assertEqual(sorted(tokens), ['access_token', 'refresh_token'], name)
             self.assertTrue(all(isinstance(v, str) for v in tokens.values()), name)
@@ -1878,14 +1880,15 @@ class WhatAPreparationAttempted(unittest.TestCase):
         measure = self.prepare().env.measure
         self.assertEqual({part: measure[part] for part in ('build', 'initialization', 'test_data', 'health')},
                          dict.fromkeys(('build', 'initialization', 'test_data', 'health'), self.ONE))
-        self.assertEqual(measure['authentication'], dict.fromkeys(('owner', 'same_tenant_non_owner', 'other_tenant_user'),
+        self.assertEqual(measure['authentication'], dict.fromkeys(('owner', 'same_tenant_non_owner', 'other_tenant_user', 'former_member_owner'),
                                                                   self.ONE))
         self.assertEqual(measure['recovery'], self.NONE)  # no reset was asked for
 
     def test_an_identity_the_toolkit_does_not_log_in_has_no_authentication_count(self):
         def needs_sso(r):
             next(i for i in r['auth']['identities'] if i['name'] == 'same_tenant_non_owner')['login'] = 'sso'
-        self.assertEqual(sorted(self.prepare(needs_sso).env.measure['authentication']), ['other_tenant_user', 'owner'])
+        self.assertEqual(sorted(self.prepare(needs_sso).env.measure['authentication']),
+                         ['former_member_owner', 'other_tenant_user', 'owner'])
 
     def test_a_new_session_after_a_fault_is_another_attempt_of_that_identity_only(self):
         from unittest import mock
@@ -2142,6 +2145,15 @@ class RecipeValuesInDatabaseCommands(unittest.TestCase):
                 result = self.blocked(lambda r: r['auth'].update(identities=value))
                 self.assertEqual(result.step, 'auth')
                 self.assertIn('identities', result.reason)
+
+    def test_the_project_id_of_every_sample_is_one_the_cli_keeps_whole(self):
+        # The pinned Supabase CLI cuts a project id to 40 characters in the container names; the image guard checks the
+        # whole id, so a longer one never starts (uncovered-candidate's did not, #234).
+        import tomllib
+        for version in SAMPLE_VERSIONS + ('uncovered-candidate',):
+            with self.subTest(version=version):
+                config = tomllib.loads((SAMPLES / version / 'supabase' / 'config.toml').read_text(encoding='utf-8'))
+                self.assertLessEqual(len(config['project_id']), 40, config['project_id'])
 
     # TK-ENV-004
     def test_the_recipes_of_the_samples_are_accepted(self):

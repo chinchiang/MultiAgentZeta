@@ -126,7 +126,7 @@ def reviewed_list(source, accepted=ACCEPTED, s1=(S1_PUBLIC,), resources=None, ex
 
 
 SAMPLE_IDS = [f'object-authz/{v}' for v in ('vulnerable', 'patched', 'legit', 'lax-update-policy', 'leaky-denial',
-                                             'side-effect-on-denial', 'uncovered-candidate')]
+                                             'side-effect-on-denial', 'uncovered-candidate', 'owner-only-policies')]
 # 〈定義：測試授權紀錄〉 of these tests: every sample version in E1 and every operation of the test templates,
 # DELETE on documents through an extra approval, so the delete cases of the E1 runs run under one.
 DELETE_APPROVAL = {'approval_id': 'APR-DELETE', 'operations': [{'resource': 'documents', 'methods': ['DELETE']}],
@@ -2027,10 +2027,10 @@ class SharedPlan(unittest.TestCase):
         from toolkit import policy
         plan = shared_plan(policy.load_template(), TESTS)
         ids = [t['test_id'] for t in plan]
-        # 16 template cases; the 10 judgement tests of the same name are those cases; 4 public reads and the
-        # shared read are judgement tests only.
-        self.assertEqual(len(ids), 21)
-        self.assertEqual(len(set(ids)), 21)
+        # 19 template cases, three of them on a former member owner (#234); the 10 judgement tests of the same name
+        # are those cases; 4 public reads and the shared read are judgement tests only.
+        self.assertEqual(len(ids), 24)
+        self.assertEqual(len(set(ids)), 24)
         self.assertIn('UPDATE-anonymous-publishable', ids)  # a case only the template has
         self.assertIn('PUBLIC-READ-other-tenant', ids)  # a test only the judgement plan has
         case = next(t for t in plan if t['test_id'] == 'READ-same-tenant')
@@ -2207,7 +2207,8 @@ class UnsupportedIdentity(unittest.TestCase):
         self.assertEqual(measure['build'], {'attempts': 1, 'successes': 0})
         self.assertEqual({measure[p]['attempts'] for p in ('initialization', 'test_data', 'health', 'recovery')}, {0})
         self.assertEqual({c['attempts'] for c in measure['authentication'].values()}, {0})
-        self.assertEqual(sorted(measure['authentication']), ['other_tenant_user', 'owner', 'same_tenant_non_owner'])
+        self.assertEqual(sorted(measure['authentication']),
+                         ['former_member_owner', 'other_tenant_user', 'owner', 'same_tenant_non_owner'])
 
     def test_a_run_whose_recipe_cannot_be_used_reports_that_nothing_was_attempted(self):
         import tempfile

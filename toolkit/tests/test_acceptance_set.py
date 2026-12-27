@@ -16,7 +16,7 @@ class ThePlanOfEachRun(unittest.TestCase):
         self.truth = acceptance_set.load()
 
     def test_every_run_of_the_ground_truth_has_a_plan_that_holds_its_cases(self):
-        self.assertEqual(len(self.truth['runs']), 7)
+        self.assertEqual(len(self.truth['runs']), 8)
         for run in self.truth['runs']:
             with self.subTest(run=run['run']):
                 manifest, self_validation = acceptance_set.manifest_of(run)
@@ -113,6 +113,14 @@ class TheReviewSheet(unittest.TestCase):
         self.assertIn('a \\| b c', sheet)
 
 
+def seeded_world():
+    """A stack that refuses every attempt, with the rows of the seed the plans read: alice's private document and
+    dave's, which he left in tenant A (#234)."""
+    world = scripted.World(attempt=(403, []))
+    world.rows['MARK-A-DAVE-PRIVATE'] = ('dave', 'tenant-a', 'f', 'digest-d')
+    return world
+
+
 class TheCommand(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -122,7 +130,7 @@ class TheCommand(unittest.TestCase):
 
     def main(self, *argv, world=None):
         out, err = io.StringIO(), io.StringIO()
-        prepare = scripted.prepare_with(world or scripted.World(attempt=(403, [])))[0]
+        prepare = scripted.prepare_with(world or seeded_world())[0]
         return acceptance_set.main(list(argv), out, err, prepare=prepare), out.getvalue(), err.getvalue()
 
     def test_the_sheet_goes_to_standard_output_or_to_a_new_file_never_over_one(self):
@@ -197,7 +205,7 @@ class TheCommand(unittest.TestCase):
         (out_dir / 'patched' / 'report.json').write_text('{}', encoding='utf-8')  # the second scan is refused
         truth = acceptance_set.load()
         out, err = io.StringIO(), io.StringIO()
-        prepare = scripted.prepare_with(scripted.World(attempt=(403, [])))[0]
+        prepare = scripted.prepare_with(seeded_world())[0]
         code = acceptance_set.run_set(truth, out_dir, out, err, prepare)
         self.assertEqual(code, 3)
         self.assertIn('scan patched wrote no report', err.getvalue() + out.getvalue())

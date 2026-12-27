@@ -9,7 +9,7 @@ from toolkit.tests.test_model_review import SAMPLES
 from toolkit.tests.test_model_review_path import REQUIREMENTS, blocks, output
 
 VERSIONS = ('vulnerable', 'patched', 'legit', 'lax-update-policy', 'leaky-denial', 'side-effect-on-denial',
-            'uncovered-candidate')
+            'uncovered-candidate', 'owner-only-policies')
 SHARES = 'supabase/migrations/20261031000001_schema.sql'
 
 

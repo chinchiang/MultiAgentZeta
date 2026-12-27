@@ -62,6 +62,20 @@ DENIAL_TEMPLATES = {
     'cross-user-delete-v1': {'method': 'DELETE', 'denials': {204, 401, 403, 404}, 'writes': True,
                              'resource': 'existing', 'params': {'control_ref': 'marker'},
                              'control': (CONTROL_ROWS, None), 'attempt': (RESOURCE_ROWS, None)},
+    # #231, #234: the actor owns the row but is no longer a member of its tenant (S2-TENANT-ISOLATION). Their own
+    # row cannot be read back by anyone else under an owner-only policy, so TK-DYN-001 item 1 is the observer's
+    # reading that the row exists (RESOURCE_STATES['existing']) and the control operation of another, still a
+    # member (owner_ref), on a row of their own (control_ref): for the read as for the writes.
+    'former-member-read-v1': {'method': 'GET', 'denials': {200, 401, 403, 404}, 'writes': False,
+                              'resource': 'existing', 'params': {'control_ref': 'marker'},
+                              'control': (CONTROL_ROWS, None), 'attempt': (RESOURCE_ROWS, None)},
+    'former-member-update-v1': {'method': 'PATCH', 'denials': {204, 401, 403, 404}, 'writes': True,
+                                'resource': 'existing', 'params': {'control_ref': 'marker'},
+                                'control': (CONTROL_ROWS, {'body': 'member control'}),
+                                'attempt': (RESOURCE_ROWS, {'body': 'changed by the former member'})},
+    'former-member-delete-v1': {'method': 'DELETE', 'denials': {204, 401, 403, 404}, 'writes': True,
+                                'resource': 'existing', 'params': {'control_ref': 'marker'},
+                                'control': (CONTROL_ROWS, None), 'attempt': (RESOURCE_ROWS, None)},
     # TK-DYN-007: creating a row in another user's name and tenant.
     'cross-user-create-v1': {'method': 'POST', 'denials': {401, 403}, 'writes': True, 'resource': 'absent',
                              'params': {'control_ref': 'marker', 'claimed_owner_id': 'uuid', 'tenant_id': 'uuid'},

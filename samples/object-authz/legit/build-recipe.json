@@ -2,7 +2,7 @@
   "recipe_version": "1",
   "sample": "object-authz/legit",
   "source_build": {
-    "source_digest": "sha256:e28db056fb779fd99e43e43a13a67481e6fd25d17199868ecf4bd6102decdf14",
+    "source_digest": "sha256:de60121f3b74d3384ff0e429609338ab0a862433263edc9e57d187e9e0a1c098",
     "lockfiles": [],
     "tools": [
       "supabase-cli"
@@ -41,7 +41,8 @@
     "accounts": [
       "alice@tenant-a.test",
       "bob@tenant-a.test",
-      "carol@tenant-b.test"
+      "carol@tenant-b.test",
+      "dave@tenant-b.test"
     ],
     "roles": [
       "member"
@@ -70,7 +71,8 @@
       "MARK-A-ALICE-PRIVATE",
       "MARK-A-ALICE-SHARED",
       "MARK-A-ALICE-SHARED-TO-B",
-      "MARK-B-CAROL-PRIVATE"
+      "MARK-B-CAROL-PRIVATE",
+      "MARK-A-DAVE-PRIVATE"
     ],
     "declaration_map": {
       "resources": [
@@ -139,6 +141,11 @@
       {
         "name": "other_tenant_user",
         "email": "carol@tenant-b.test",
+        "login": "password"
+      },
+      {
+        "name": "former_member_owner",
+        "email": "dave@tenant-b.test",
         "login": "password"
       }
     ],

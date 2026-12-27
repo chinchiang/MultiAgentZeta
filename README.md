@@ -36,7 +36,7 @@
 | `docs/agents/` | 議題追蹤器、分流標籤與領域文件的使用約定 |
 | `toolkit/` | 原型程式、結構檔案（`schemas/`）、模型登錄表（`model-registry.json`）、政策範本、快速測試與環境測試（`tests/`） |
 | `rust/` | 零 `unsafe` Rust 元件工作區（`maz-secrets`，見 ADR-0003） |
-| `samples/` | 受測樣本：`object-authz` 的有漏洞版、修補版、合法行為版、寬鬆更新政策版，以及各自只讓拒絕案例一項驗證不成立的兩個版本（拒絕訊息洩漏內容、回應 403 但有副作用），另有有界回饋（v0.2）用的未涵蓋候選版（`uncovered-candidate`） |
+| `samples/` | 受測樣本：`object-authz` 的有漏洞版、修補版、合法行為版、寬鬆更新政策版，以及各自只讓拒絕案例一項驗證不成立的兩個版本（拒絕訊息洩漏內容、回應 403 但有副作用）、只檢查擁有者而讓前成員擁有者進來的版本（`owner-only-policies`），另有有界回饋（v0.2）用的未涵蓋候選版（`uncovered-candidate`） |
 | `GLOSSARY.md` | 核心術語；文件與議題一律用這裡的說法 |
 | `CODING_STANDARDS.md` | 程式與文件的審查標準 |
 

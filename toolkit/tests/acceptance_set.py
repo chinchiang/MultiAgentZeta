@@ -9,7 +9,7 @@ read from. It runs nothing and needs no Docker.
 
 `run` makes every scan run the ground truth names, each through the command line into a sealed directory, then
 evaluates them (〈定義：v0.1 驗收〉) into DIRECTORY/acceptance. It needs Docker and the Supabase CLI
-(MAZ_SUPABASE_BIN), and takes as long as seven stacks take to build and test. Exit status: that of the
+(MAZ_SUPABASE_BIN), and takes as long as eight stacks take to build and test. Exit status: that of the
 acceptance (0 passed, 1 selected mode did not pass, 2 refused), or 3 when a scan wrote no report.
 
 This lives with the tests, not with the toolkit's tools, because it acts as the owner of the samples: it accepts
@@ -27,7 +27,8 @@ if str(REPO) not in sys.path:  # run as a script under -I, which leaves the work
     sys.path.insert(0, str(REPO))
 
 GROUND_TRUTH = REPO / 'samples' / 'object-authz' / 'ground-truth.json'
-SHARED_RUNS = ('vulnerable', 'patched', 'legit', 'lax-update-policy')  # the full plan with the template's own cases
+SHARED_RUNS = ('vulnerable', 'patched', 'legit', 'lax-update-policy',  # the full plan with the template's own cases
+               'owner-only-policies')
 # The undeterminable run (TK-VAL-001): one read by another tenant's user, under each fault and without one
 TINY = {'timeout_seconds': 0.000001}
 FAULTS = {'READ-normal': {}, 'READ-observer-down': {'fault': 'observer-unavailable'},

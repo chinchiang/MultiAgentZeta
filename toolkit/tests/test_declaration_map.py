@@ -10,7 +10,8 @@ from pathlib import Path
 from toolkit import declaration_map, e1
 
 SAMPLES = Path(__file__).resolve().parents[2] / 'samples' / 'object-authz'
-VERSIONS = ('vulnerable', 'patched', 'legit', 'lax-update-policy', 'leaky-denial', 'side-effect-on-denial')
+VERSIONS = ('vulnerable', 'patched', 'legit', 'lax-update-policy', 'leaky-denial', 'side-effect-on-denial',
+            'owner-only-policies')
 
 
 def loaded(test, change=None):

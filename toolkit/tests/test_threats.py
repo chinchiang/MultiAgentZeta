@@ -302,10 +302,12 @@ class ControlledConversion(unittest.TestCase):
         self.assertIn('  - `R1`：前置條件不足（目標在範圍內）；PATCH is not in scope.allowed_operations', md)
 
     def test_templates_cover_the_four_operations_on_documents_and_nothing_else(self):
-        self.assertEqual(scan._threat_templates(), {('documents', 'read'): ['cross-user-read-v1'],
-                                                    ('documents', 'update'): ['cross-user-update-v1'],
-                                                    ('documents', 'delete'): ['cross-user-delete-v1'],
-                                                    ('documents', 'create'): ['cross-user-create-v1']})
+        # a former-member template (#234) tries the same operation on the same resource
+        self.assertEqual(scan._threat_templates(),
+                         {('documents', 'read'): ['cross-user-read-v1', 'former-member-read-v1'],
+                          ('documents', 'update'): ['cross-user-update-v1', 'former-member-update-v1'],
+                          ('documents', 'delete'): ['cross-user-delete-v1', 'former-member-delete-v1'],
+                          ('documents', 'create'): ['cross-user-create-v1']})
 
 
 class TheReportIsCheckedAgainstItsThreatList(unittest.TestCase):
