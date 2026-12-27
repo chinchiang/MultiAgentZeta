@@ -385,14 +385,109 @@ class GeminiAdapter(_RestAdapter):
         return prompt, cached, response + thoughts
 
 
+# 〈定義：模型審查的最小路徑〉 供應商轉換 (TK-MOD-003, #228). OpenAI Structured Outputs, strict mode (read 2026-12-27,
+# design notes §4.1 [R66]): every property is required and
+# every object has additionalProperties false; allOf, not, dependentRequired, dependentSchemas, if, then and else
+# return an error. uniqueItems, $schema and $id are not among the keywords listed as supported, and are left out too.
+STRICT_REFUSED = frozenset({'allOf', 'not', 'dependentRequired', 'dependentSchemas', 'if', 'then', 'else',
+                            'uniqueItems', '$schema', '$id'})
+
+
+def _accepts_null(schema):
+    """Whether a schema lets a value be null: an empty schema, a type or enum that names null, a const null, or an
+    anyOf with a branch that does. Any other schema is taken not to, which at worst makes it nullable twice."""
+    if schema is True or schema == {}:
+        return True
+    if not isinstance(schema, dict):
+        return False
+    if 'const' in schema:
+        return schema['const'] is None
+    if 'enum' in schema and None not in schema['enum']:
+        return False
+    kind = schema.get('type')
+    if kind is not None:
+        return kind == 'null' or (isinstance(kind, list) and 'null' in kind)
+    if 'enum' in schema:
+        return True
+    return isinstance(schema.get('anyOf'), list) and any(_accepts_null(s) for s in schema['anyOf'])
+
+
+def _nullable(schema):
+    """The schema, also letting a value be null: null added to its type (and to its enum, when it has one), or to
+    its enum, or else the schema as one branch of an anyOf with null."""
+    if 'type' in schema:
+        kinds = schema['type'] if isinstance(schema['type'], list) else [schema['type']]
+        out = {**schema, 'type': kinds if 'null' in kinds else [*kinds, 'null']}
+        if 'enum' in schema and None not in schema['enum']:
+            out['enum'] = [*schema['enum'], None]
+        return out
+    if 'enum' in schema:
+        return {**schema, 'enum': [*schema['enum'], *(() if None in schema['enum'] else (None,))]}
+    return {'anyOf': [schema, {'type': 'null'}]}
+
+
+def strict_schema(schema):
+    """The schema in OpenAI's strict subset (#228, TK-MOD-003): without the keywords of STRICT_REFUSED; every
+    property of every object required and every object closed to other properties; and a property that was optional
+    and took no null now takes one, which stands for its absence (without_added_nulls takes it out of the answer).
+    This is the OpenAI adapter's conversion, not a format common to every provider. Leaving a constraint out only
+    widens what the provider is guided to: the answer is checked against the whole internal format afterwards."""
+    def walk(node):
+        if isinstance(node, list):
+            return [walk(s) for s in node]
+        if not isinstance(node, dict):
+            return node
+        out = {}
+        for key, value in node.items():
+            if key == 'properties' and isinstance(value, dict):
+                out[key] = {name: walk(prop) for name, prop in value.items()}
+            elif key in ('enum', 'const', 'default', 'required'):
+                out[key] = value
+            else:
+                out[key] = walk(value)
+        if isinstance(out.get('properties'), dict):
+            required = set(node.get('required', ()))
+            out['properties'] = {name: prop if name in required or _accepts_null(node['properties'][name])
+                                 else _nullable(prop) for name, prop in out['properties'].items()}
+            out['required'] = list(out['properties'])
+            out['additionalProperties'] = False
+        elif out.get('type') == 'object':
+            out['additionalProperties'] = False
+        return out
+    return walk(without_keywords(schema, STRICT_REFUSED))
+
+
+def without_added_nulls(value, schema, taken):
+    """value without the nulls strict_schema let in (#228): a null in a property that the internal schema leaves
+    optional and that takes no null there stands for the property's absence, and is taken out; its path is added
+    to `taken`. A null the internal format takes (cwe_id, a location's symbol) stays, and so does every other
+    value, which the internal format then checks as it stands (TK-MOD-003)."""
+    def walk(node, sub, path):
+        if isinstance(node, list) and isinstance(sub, dict) and isinstance(sub.get('items'), dict):
+            return [walk(v, sub['items'], (*path, i)) for i, v in enumerate(node)]
+        if isinstance(node, dict) and isinstance(sub, dict) and isinstance(sub.get('properties'), dict):
+            props, required = sub['properties'], set(sub.get('required', ()))
+            kept = {}
+            for key, v in node.items():
+                if key in props and v is None and key not in required and not _accepts_null(props[key]):
+                    taken.append((*path, key))
+                    continue
+                kept[key] = walk(v, props[key], (*path, key)) if key in props else v
+            return kept
+        return node
+    return walk(value, schema, ())
+
+
 class OpenAIAdapter(_RestAdapter):
     """Real provider adapter for the OpenAI Responses API (TK-MOD-003, TK-MOD-008; design notes §4.1).
 
-    Structured output is `text.format` of type `json_schema` without forced tool calling (TK-MOD-008). The
-    internal output format uses keywords and optional fields outside the strict subset, so it is sent with
-    `strict: false`: the provider is guided by it, and the answer is checked against the internal format
-    afterwards, which no adapter relaxes (TK-MOD-003). `store: false` keeps the response from being stored for
-    later retrieval; `service_tier: default` keeps the request at the registered standard rates.
+    Structured output is `text.format` of type `json_schema` without forced tool calling (TK-MOD-008), sent with
+    `strict: true` in the strict subset (strict_schema, #228): with `strict: false` the format only guided the model,
+    and gpt-6.2-sol left out a required field or gave one line number for two in every candidate. The nulls the
+    subset lets into a field the internal format leaves optional are taken out of the answer (without_added_nulls)
+    before it is checked against the whole internal format, which no adapter relaxes (TK-MOD-003). `store: false`
+    keeps the response from being stored for later retrieval; `service_tier: default` keeps the request at the
+    registered standard rates.
     """
     adapter_id = 'openai-responses-v1'
     family = 'openai'
@@ -412,7 +507,8 @@ class OpenAIAdapter(_RestAdapter):
             'max_output_tokens': max_output_tokens,
             'store': False,
             'service_tier': 'default',
-            'text': {'format': {'type': 'json_schema', 'name': schema_name, 'schema': schema, 'strict': False}},
+            'text': {'format': {'type': 'json_schema', 'name': schema_name, 'schema': strict_schema(schema),
+                                'strict': True}},
         }
 
     def _build_payload(self, request):
@@ -433,6 +529,25 @@ class OpenAIAdapter(_RestAdapter):
         if code == 400:  # the request itself was refused: the structured-output parameters
             return 'structured_output'
         return None
+
+    def review(self, request):
+        """The answer, with the nulls the strict subset let in taken out before the internal format checks it
+        (without_added_nulls; 〈定義：模型審查的最小路徑〉 供應商轉換, TK-MOD-003, #228). An answer that is not JSON
+        (or nested deeper than transport.loads_bounded reads), or that has none of those nulls, is given back as the
+        provider wrote it, and the internal format judges it as it stands."""
+        answer = super().review(request)
+        if answer.outcome != 'answered':
+            return answer
+        try:
+            parsed = transport.loads_bounded(answer.content)
+        except (ValueError, RecursionError):  # not JSON: the internal format says so (TK-MOD-003)
+            return answer
+        taken = []
+        restored = without_added_nulls(parsed, request['output_format'], taken)
+        if not taken:
+            return answer
+        # read by loads_bounded, so at most its 900 levels deep: json.dumps writes that back on every stack
+        return replace(answer, content=json.dumps(restored, ensure_ascii=False))
 
     @staticmethod
     def parse_provider_response(body):

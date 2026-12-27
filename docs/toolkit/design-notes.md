@@ -1,6 +1,6 @@
 # 多代理 AI 輔助程式開發測試工具包：設計說明
 
-> **版本**：v1.4.244（四份文件共用版本號，各版變更見審查處置紀錄）\
+> **版本**：v1.4.245（四份文件共用版本號，各版變更見審查處置紀錄）\
 > **修訂日期**：2026-12-27（臺灣時間）\
 > **文件狀態**：架構設計草案，非已實作或已驗證的聲明。  
 > **文件組合**：規格 [`spec.md`](spec.md)、設計說明 [`design-notes.md`](design-notes.md)（本文件）、審查處置紀錄 [`review-log.md`](review-log.md)、《v0.1 最小範圍》 [`v0.1-scope.md`](v0.1-scope.md)  
@@ -411,9 +411,11 @@ BaxBench、SUSVIBES 與 LSCB 原本主要評估程式碼生成的功能與安全
 | Anthropic | `claude-sonnet-5-5`、`claude-opus-5-5` | 官方模型文件列有名稱；原生 Messages API 使用 `output_config.format`，SDK 可使用 `messages.parse()` [R24][R25]。這兩個模型不接受強制工具呼叫（`tool_choice` 為 `any` 或 `tool` 時回傳 400），適配層不得以強制工具呼叫取得 JSON [R39]。2026-12-20 查閱：`claude-sonnet-5-5` 上下文 1M token、輸出上限 128K token，每百萬 token 輸入 2 美元、快取讀取 0.10 美元、輸出 10 美元，整個 1M 都是標準費率，沒有長上下文加價；只有指定 `inference_geo: "us"` 時乘 1.1 倍 [R24][R64]。結構化輸出不接受數值與字串限制、`minItems` 0 或 1 以外的陣列限制，物件的 `additionalProperties` 須為 `false` [R65]；適配器送出內部輸出格式時拿掉這些限制與 `if`/`then`，回傳後仍以完整的內部格式驗證（`TK-MOD-003`）。不開伺服器端 `fallbacks`：一次審查只由登錄的模型回答，拒答記為工作者結果（`TK-MOD-006`） | `claude-sonnet-5-5` 的適配器已實作（#205），未對真實端點執行 |
 | NVIDIA | `nvidia/nemotron-3-super-120b-a12b` | 官方描述為 Mamba-2 與專家混合層交錯、搭配少量 Attention 層的混合模型 [R26]。2026-10-31 查詢 NIM `/v1/models` 仍列有此模型，官方頁面沒有淘汰公告或日期 [R44]；免費託管端點屬試用服務，條款保留隨時停止服務的權利 [R43]。託管 API 參考文件未列出結構化輸出參數（如 `response_format`、`guided_json`），待以金鑰實測 | 需先確認可用部署與端點；結構化輸出待實測 |
 | Google | `gemini-4-argon`；`gemini-2.5-pro` 僅限既有帳號；`gemini-3-flash-preview` 為登錄項目 `gemini-flash` 與適配器的預設值 | 依選定模型及 SDK 版本確認上下文與結構化輸出能力；Argon 有官方模型文件 [R27]。官方模型頁註明 Gemini 2.5 系列未棄用，但僅開放給先前使用過的帳號 [R38]；棄用頁列 2.5 Pro、Flash 均未公布關閉日期 [R45]。Vertex AI 上的 `gemini-2.5-pro`、`gemini-2.5-flash` 退役日期為 2026-10-20 [R46]。新原型不以 Gemini 2.5 為預設候選 | 2026-12-20 對真實端點執行一次（`gemini-3-flash-preview`）：探測與審查都是 HTTP 200，`finishReason` 為 `STOP`，`serviceTier` 為 `standard`；探測 2.4 秒，輸入 11、答案 5、思考 263 token；審查 `public.documents` 一個切片 28.4 秒，輸入 1,362、答案 817、思考 6,347 token；探測加審查依登錄表費率計算共 0.023 美元（不是帳單金額）。回應碼與耗時取自當次擷取的輸出。回應沒有 `thought` 部分，答案是帶 `thoughtSignature` 的文字部分。回應存於 `toolkit/tests/fixtures/gemini/`：審查的答案已移除；探測的 `{"ok":true}` 是固定探測提示的答案，不含受測內容，保留原文 |
-| OpenAI | `gpt-6.1-sol` | 官方模型文件列有名稱；優先採 Responses API；其他端點是否適用應另行確認 [R28]。2026-12-17 查閱模型頁：上下文 1,050,000 token、輸出上限 128,000 token，每百萬 token 輸入 2 美元、快取輸入 0.10 美元、輸出 10 美元，超過 272K 輸入 token 的請求整筆加價 [R62]。適配器以 `text.format` 的 `json_schema` 取得結構化輸出，因內部輸出格式用到 strict 模式不支援的關鍵字與選填欄位，以 `strict: false` 送出，回傳後仍以內部格式驗證（`TK-MOD-003`）；送出 `store: false`，回應不留存供日後取回 [R63]。登錄的輸入容量訂為 272,000，不進入加價區間 | 適配器已實作，未對真實端點執行 |
+| OpenAI | `gpt-6.1-sol` | 官方模型文件列有名稱；優先採 Responses API；其他端點是否適用應另行確認 [R28]。2026-12-17 查閱模型頁：上下文 1,050,000 token、輸出上限 128,000 token，每百萬 token 輸入 2 美元、快取輸入 0.10 美元、輸出 10 美元，超過 272K 輸入 token 的請求整筆加價 [R62]。適配器以 `text.format` 的 `json_schema` 取得結構化輸出，以 `strict: true` 送出轉成嚴格子集的格式（#228，見下方〈OpenAI 的嚴格模式〉），回傳後仍以內部格式驗證（`TK-MOD-003`）；送出 `store: false`，回應不留存供日後取回 [R63]。登錄的輸入容量訂為 272,000，不進入加價區間 | 適配器已實作；`gpt-6.2-sol` 2026-12-27 以 `strict: false` 對真實端點執行過（#228），`strict: true` 尚未實測 |
 
 **OpenAI 相容服務的格式轉換（#227）**：內網 OpenAI 相容服務的 `qwen35` 拒收審查輸出格式的部分關鍵字，每次只以 HTTP 400「Grammar error: Unimplemented keys」點出一批：先是 `if`／`then`（2026-12-26），拿掉之後是 `uniqueItems`（2026-12-27）（已核對：以 `capture_live.py` 實測，原始回應只留在操作者本機），同一服務的 `glm`、`deepseek` 則接受。所以不比照 Claude 一律拿掉，而是由登錄項目列出服務拒收的關鍵字（`structured_output.refused_keywords`），適配器只拿掉列出的那些：其他模型照舊收到完整格式，也照它約束輸出。拿掉的條件只是不再引導模型；回傳後照舊以完整內部格式驗證，逐項狀態為無法判定卻沒附原因的回答仍是格式錯誤。三者都拿掉之後（2026-12-27），`qwen35` 完成審查，兩筆候選補上資源後綴（#225）後被接受（已核對：同上實測，以 toolkit 在本機重放）。拿掉 `uniqueItems` 這次沒有影響：模型沒有重複列出前置條件，即使重複，門檻前也會去重（#224）。
+
+**OpenAI 的嚴格模式（#228）**：原本以 `strict: false` 送出，格式只引導模型、不強制。2026-12-27 的校準試跑（#221）中，`gpt-6.2-sol` 審查 `samples/object-authz/` 的 7 個版本，提出 25 筆候選全部不符內部格式而被拒收：21 筆沒有必填的 `suggested_template`，25 筆的 `location.lines` 不是起訖兩個行號（24 筆只有一個，1 筆有三個）（已核對：真實回應，原始內容只留在操作者本機）。整份回答與其他欄位都符合格式，所以問題在送出的方式，不在模型的判斷。改以 `strict: true` 送出，由服務的受限解碼強制必填欄位與陣列長度。嚴格模式要求每個欄位都列為必填、每個物件都不接受其他欄位，並拒收 `allOf`、`not`、`dependentRequired`、`dependentSchemas`、`if`、`then`、`else`；`uniqueItems`、`$schema`、`$id` 不在支援清單中，也一併拿掉 [R66]。內部格式的選填欄位因此改為「必填、可為空值」，回答裡這類欄位的空值由適配器拿掉後再驗證；內部格式本來就允許空值的 `cwe_id` 與位置的 `symbol` 保留空值。這是 OpenAI 適配器的轉換，不是 `TK-MOD-003` 所說「全部必填並允許空值」的共同格式，其他適配器送出的格式不變。拿掉 `if`／`then` 後，服務不再強制「無法判定須附原因」，但回傳後仍以完整內部格式驗證，沒附原因照舊是格式錯誤。嚴格模式下的真實回應尚未取得，要另行同意後實測。
 
 模型調整理由：
 
@@ -508,7 +510,7 @@ v0.1 分成兩個階段，是因為必做條文中約四成只有在呼叫模型
 - 模糊測試、模型輸出與競爭條件具有非確定性；測試可重放不等於結果必然逐次相同。
 - 自動推導授權與業務需求能力有限；缺少獨立需求時，不能可靠裁定所有業務邏輯。
 - 僅有安全測試結果不等於完成 ASVS 全部要求或其他法規、標準認證。
-- Gemini、OpenAI 與 Claude 適配器的能力探測對供應商回應碼的判讀（憑證被拒、找不到模型、請求被拒）依供應商文件寫成，待驗證：OpenAI 與 Claude 尚未對真實端點執行，需要控制區的測試憑證；Gemini 2026-12-20 只走過三項都成立的路徑（HTTP 200），拒絕的回應碼仍未見過。Gemini 那次審查的思考與答案共 7,164 token，是登錄的輸出上限 8,192 的 87%；答案再長一些就會停在 `MAX_TOKENS`、記為截斷。OpenAI 與 Claude 回報快取寫入 token 的回應，因登錄表沒有快取寫入的費率，用量列為不確定。Claude 的探測輸出上限是 1,024 token，`claude-sonnet-5-5` 會先思考再回答，思考若用完上限，探測停在 `max_tokens`、判定不了，該模型就不會被派送；第一次對真實端點執行時要記下探測的 `stop_reason` 與 `output_tokens`（#205）。判讀錯誤的方向只會讓執行受阻，不會讓未通過探測的模型被派送。
+- Gemini、OpenAI 與 Claude 適配器的能力探測對供應商回應碼的判讀（憑證被拒、找不到模型、請求被拒）依供應商文件寫成，待驗證：Claude 尚未對真實端點執行，需要控制區的測試憑證；Gemini 2026-12-20、OpenAI（`gpt-6.2-sol`）2026-12-27 都只走過三項都成立的路徑（HTTP 200），拒絕的回應碼仍未見過。Gemini 那次審查的思考與答案共 7,164 token，是登錄的輸出上限 8,192 的 87%；答案再長一些就會停在 `MAX_TOKENS`、記為截斷。OpenAI 與 Claude 回報快取寫入 token 的回應，因登錄表沒有快取寫入的費率，用量列為不確定。Claude 的探測輸出上限是 1,024 token，`claude-sonnet-5-5` 會先思考再回答，思考若用完上限，探測停在 `max_tokens`、判定不了，該模型就不會被派送；第一次對真實端點執行時要記下探測的 `stop_reason` 與 `output_tokens`（#205）。判讀錯誤的方向只會讓執行受阻，不會讓未通過探測的模型被派送。
 - E1 的資料庫保留 CLI 固定的預設密碼：宿主機入口只放行執行工具的同一使用者，但同一使用者的其他程序仍連得到資料庫。CLI 提供設定方式後應改為每輪隨機產生。
 
 判定規則類的限制已轉為規格條文。
@@ -584,3 +586,4 @@ v0.1 分成兩個階段，是因為必做條文中約四成只有在呼叫模型
 - **[R63]** OpenAI API Reference〈Create a model response〉（2026-12-17 查閱）：`store` 預設為 true，回應保存至少 30 天；`text.format`、`usage` 與 `service_tier` 欄位 <https://developers.openai.com/api/reference/resources/responses/methods/create>
 - **[R64]** Anthropic〈Pricing〉（2026-12-20 查閱）：各模型的輸入、快取寫入、快取讀取與輸出費率，長上下文與 `inference_geo` 的計價 <https://platform.claude.com/docs/en/about-claude/pricing>
 - **[R65]** Anthropic〈Structured outputs schema rules〉（2026-12-20 查閱）：支援與不支援的 JSON Schema 寫法、複雜度上限 <https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules>
+- **[R66]** OpenAI〈Structured Outputs〉（2026-12-27 查閱）：嚴格模式支援的 JSON Schema 子集、所有欄位須為必填（以允許空值表示選填）、`additionalProperties: false`、不支援的關鍵字與大小上限 <https://developers.openai.com/api/docs/guides/structured-outputs>

@@ -47,7 +47,8 @@ class TheRequest(unittest.TestCase):
         self.assertIs(payload['store'], False)
         self.assertEqual(payload['service_tier'], 'default')
         fmt = payload['text']['format']
-        self.assertEqual((fmt['type'], fmt['strict'], fmt['schema']), ('json_schema', False, model_review.OUTPUT_SCHEMA))
+        self.assertEqual((fmt['type'], fmt['strict'], fmt['schema']),
+                         ('json_schema', True, adapters.strict_schema(model_review.OUTPUT_SCHEMA)))  # #228
         self.assertIn('S2-OWNER-ONLY@documents', payload['input'][0]['content'][0]['text'])
         self.assertNotIn('tools', payload)
         self.assertNotIn('tool_choice', payload)
