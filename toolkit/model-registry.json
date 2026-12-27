@@ -123,7 +123,7 @@
       "deprecation": {
         "announced": false,
         "sunset_date": null,
-        "note": "Responses API; context_limit kept below the 272K long-prompt rate"
+        "note": "gpt-6.1-sol (openai-sol-6.2 is gpt-6.2-sol); Responses API; context_limit kept below the 272K long-prompt rate"
       },
       "provider_origin": "us-openai",
       "supports_per_call_cap": true,
@@ -393,6 +393,51 @@
         "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit and max_output_tokens as the service's /model/info gave them on 2026-12-27; the service's proxy silently had its review answered by zai-org/GLM-5.3-Flash, truncated at max_tokens (tested 2026-12-26), so restricted is not allowed until the fallback is known to stay on the intranet; with OPENAI_COMPAT_REASONING_EFFORT=low (tested 2026-12-27) the review was again answered by zai-org/GLM-5.3-Flash, this time in full, and the toolkit blocked it as model_mismatch; run once more with low later that day, the proxy again had zai-org/GLM-5.3-Flash answer the review (the probe was answered as deepseek) and the toolkit blocked it as model_mismatch; the answer was word for word that of three earlier runs that day: this entry's first low run and intranet-glm's two after #224 and #225"
       },
       "provider_origin": "intranet-self-hosted",
+      "supports_per_call_cap": true,
+      "capability_verified_at": null
+    },
+    {
+      "id": "openai-sol-6.2",
+      "provider": "openai",
+      "model_id": "gpt-6.2-sol",
+      "endpoint": "https://api.openai.com/v1/responses",
+      "allowed_data_classes": [
+        "public_approved_sample",
+        "internal_allow_external"
+      ],
+      "processing_region": "global_provider_default",
+      "retention_policy": "store_false_abuse_monitoring_up_to_30d",
+      "context_limit": 272000,
+      "max_output_tokens": 8192,
+      "pricing": {
+        "input_per_1m_usd": 2.0,
+        "cached_input_per_1m_usd": 0.1,
+        "output_per_1m_usd": 10.0,
+        "source": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+        "effective_date": "2026-12-27"
+      },
+      "structured_output": {
+        "supported": true,
+        "method": "text_format_json_schema"
+      },
+      "tool_calling": {
+        "supported": true,
+        "forced_tool_choice_supported": true
+      },
+      "prompt_cache": {
+        "enabled_by_default": true,
+        "can_disable": false,
+        "retention_policy": "provider_managed_up_to_24h_org_isolated",
+        "disclosed": true
+      },
+      "adapter_version": "openai-responses-v1",
+      "status": "active",
+      "deprecation": {
+        "announced": false,
+        "sunset_date": null,
+        "note": "Responses API; the model page (read 2026-12-27) gives a 1,050,000 context, 128,000 output and the same rates as gpt-6.1-sol, input and cached input doubled and output 1.5x above 272K input tokens, so context_limit is kept below that; max_output_tokens is the 8192 openai-sol carries, not measured for this model"
+      },
+      "provider_origin": "us-openai",
       "supports_per_call_cap": true,
       "capability_verified_at": null
     }
