@@ -390,7 +390,7 @@
       "deprecation": {
         "announced": false,
         "sunset_date": null,
-        "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit and max_output_tokens as the service's /model/info gave them on 2026-12-27; the service's proxy silently had its review answered by zai-org/GLM-5.3-Flash, truncated at max_tokens (tested 2026-12-26), so restricted is not allowed until the fallback is known to stay on the intranet; with OPENAI_COMPAT_REASONING_EFFORT=low (tested 2026-12-27) the review was again answered by zai-org/GLM-5.3-Flash, this time in full, and the toolkit blocked it as model_mismatch"
+        "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit and max_output_tokens as the service's /model/info gave them on 2026-12-27; the service's proxy silently had its review answered by zai-org/GLM-5.3-Flash, truncated at max_tokens (tested 2026-12-26), so restricted is not allowed until the fallback is known to stay on the intranet; with OPENAI_COMPAT_REASONING_EFFORT=low (tested 2026-12-27) the review was again answered by zai-org/GLM-5.3-Flash, this time in full, and the toolkit blocked it as model_mismatch; run once more with low later that day, the proxy again had zai-org/GLM-5.3-Flash answer the review (the probe was answered as deepseek) and the toolkit blocked it as model_mismatch; the answer was word for word that of three earlier runs that day: this entry's first low run and intranet-glm's two after #224 and #225"
       },
       "provider_origin": "intranet-self-hosted",
       "supports_per_call_cap": true,
