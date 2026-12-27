@@ -18,6 +18,14 @@ class LoadTemplate(unittest.TestCase):
         self.assertEqual({c['rule'] for c in t['clauses']}, {'deny'})
         self.assertEqual(t['stack'], {'framework': 'nextjs', 'baas': 'supabase'})
 
+    def test_tenant_isolation_is_read_by_the_membership_at_the_time_of_access(self):
+        # #231: a former member is a user outside the tenant; #232: a resource's tenant is not changed by a user,
+        # not even to another tenant the user is a member of (〈定義：需求來源〉 S2 is the conservative default)
+        actors = next(c for c in policy.load_template()['clauses'] if c['id'] == 'S2-TENANT-ISOLATION')['actors']
+        for said in ('at the time of access', 'former member', 'another tenant', 'a member of'):
+            with self.subTest(said=said):
+                self.assertIn(said, actors)
+
     def test_anonymous_writes_are_part_of_the_self_acceptance(self):
         # 〈定義：需求來源〉 S2: 未登入者預設不可寫入; reads alone would not exercise it.
         cases = [c for c in policy.load_template()['self_acceptance']['cases'] if c['clause'] == 'S2-ANON-NO-ACCESS']
@@ -100,7 +108,8 @@ class Validate(unittest.TestCase):
 # The digest of each released template version. A content change without a version bump fails here;
 # a bump adds its digest after the new template passes its self-acceptance (TK-REQ-008).
 PINNED_DIGESTS = {'1': 'sha256:c2eb783dab99c64a0a125b1940c58f2f6db23b94192fbaeb2ae190343e9fb8ce',
-                  '2': 'sha256:2011b4bd70ce6ebacd1a0096e29f3585595f180274f28366d84a3eab461f8109'}
+                  '2': 'sha256:2011b4bd70ce6ebacd1a0096e29f3585595f180274f28366d84a3eab461f8109',
+                  '3': 'sha256:8b8d3f14425f2fbca8f89437ceb6238b9158637e631a956986776721e93c5f4a'}
 
 
 class TemplateVersion(unittest.TestCase):

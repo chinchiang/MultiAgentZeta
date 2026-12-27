@@ -103,6 +103,21 @@ class AMapThatDoesNotFitTheRecipeIsRefused(unittest.TestCase):
             with self.subTest(name):
                 self.refused(change, said)
 
+    def test_tenant_isolation_takes_a_former_member_and_a_multi_tenant_owner(self):
+        # #231, #232: S2-TENANT-ISOLATION is tried by whoever is not a member of the row's tenant at the time of
+        # access, a former member owner included, and by an owner who moves a row to another tenant; the recipe
+        # names them as its test identities like any other actor (#233)
+        def add(recipe):
+            recipe['auth']['identities'] += [
+                {'name': 'former_member_owner', 'email': 'dave@tenant-b.test', 'login': 'password'},
+                {'name': 'multi_tenant_owner', 'email': 'erin@tenant-ab.test', 'login': 'password'}]
+            the_map(recipe)['clauses'][1]['actors'] += ['former_member_owner', 'multi_tenant_owner']
+        recipe, blocked = loaded(self, add)
+        self.assertIsNone(blocked)
+        self.assertEqual(declaration_map.of(recipe)['clauses'][1],
+                         {'clause': 'S2-TENANT-ISOLATION',
+                          'actors': ['other_tenant_user', 'former_member_owner', 'multi_tenant_owner']})
+
     def test_a_clause(self):
         clause = lambda r, i=0: the_map(r)['clauses'][i]  # noqa: E731
         for name, change, said in (

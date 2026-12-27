@@ -19,7 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 from toolkit import acceptance, adapters, control, declaration_decisions as decisions, declaration_map, e1, report, scan, scan_cli
-from toolkit.tests import scripted
+from toolkit.tests import scripted, test_acceptance
 from toolkit.tests.test_model_review_path import blocks
 from toolkit.tests.test_scan import manifest
 
@@ -110,6 +110,7 @@ class V02UncoveredCandidateAcceptance(unittest.TestCase):
         for run_entry in self.truth['runs']:
             self.assertEqual(run_entry['source_digest'], recipe['source_build']['source_digest'])
 
+    @test_acceptance.every_pin_tested()  # v0.2's cases, not the supply chain (KNOWN_GAPS)
     def test_two_run_end_to_end_matches_v02_ground_truth(self):
         # Run 1: proposes candidate declarations, sends zero requests as same_tenant_non_owner
         rep1, proposals, world1 = self.run1()

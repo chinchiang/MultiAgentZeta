@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from toolkit import acceptance, policy, report, scan
@@ -60,10 +61,25 @@ def groups(record):
     return {g['group']: g for g in record['groups']}
 
 
-# What the supply-chain group reports of the repository as it is, written here by hand: nothing is missing.
-KNOWN_GAPS = []
+# What the supply-chain group reports of the repository as it is, written here by hand: the S2 policy template v3
+# (#233) has no change record that tested it yet, since a record cites a CI run that ran its self-acceptance.
+KNOWN_GAPS = [{'component': 'nextjs-supabase-object-authz', 'kind': 'rule', 'missing': ['tested_pin']}]
 # What that comes to: the group, and the exit status of the acceptance of the repository's own set
 SUPPLY_CHAIN, EXIT = ('not_passed', 1) if KNOWN_GAPS else ('passed', 0)
+
+
+def every_pin_tested():
+    """acceptance._supply_chain as if one more change record had tested every component as pinned now, for a test
+    of something other than the supply chain (AG-17): the repository's own gaps are KNOWN_GAPS, tested on their
+    own (PinnedComponents), and would otherwise decide the result of every acceptance a test runs (#233)."""
+    real = acceptance._supply_chain
+
+    def tested(found, changes, kinds=None):
+        record = {'date': '2026-12-27', 'components': [c['component'] for c in found],
+                  'pinned': {c['component']: acceptance.pinned_now(c) for c in found},
+                  'test_record': 'a test double', 'rollback': 'none'}
+        return real(found, [*(changes if isinstance(changes, list) else []), record], kinds)
+    return mock.patch.object(acceptance, '_supply_chain', tested)
 
 
 class TheGroundTruth(unittest.TestCase):
@@ -586,6 +602,7 @@ class CommandLine(unittest.TestCase):
         self.assertEqual((code, record['result'], groups(record)['AG-17']['result']), (EXIT, SUPPLY_CHAIN, SUPPLY_CHAIN))
         self.assertIn(f'acceptance: {SUPPLY_CHAIN}', out)
 
+    @every_pin_tested()  # the release gate on partial evidence, not the supply chain
     def test_partial_regression_cannot_authorize_release(self):
         doc = truth(fixed=('control', {'R1': 'passed'}))
         reports = [('fixed', self.scanned('fixed', scripted.World(attempt=DENIED), 'R1'))]
@@ -598,6 +615,7 @@ class CommandLine(unittest.TestCase):
         self.assertEqual((record['result'], record['decision']), ('passed', 'not_passed'))
         self.assertIn('發布受阻項目', (self.work / 'release/acceptance.md').read_text())
 
+    @every_pin_tested()  # the release gate on partial evidence, not the supply chain
     def test_release_refuses_partial_evidence_even_when_regression_passes(self):
         doc = truth(fixed=('control', {'R1': 'passed'}))
         reports = [('fixed', self.scanned('fixed', scripted.World(attempt=DENIED), 'R1'))]
@@ -664,7 +682,7 @@ class CommandLine(unittest.TestCase):
         reports = [('fixed', self.scanned('fixed', scripted.World(attempt=DENIED), 'R1'))]
         for manifests, said in ((False, 'unauthenticated'), (True, 'authenticated')):
             out = f'with-{manifests}'
-            self.assertEqual(self.main(doc, reports, out=out, manifests=manifests)[0], 0)
+            self.assertEqual(self.main(doc, reports, out=out, manifests=manifests)[0], EXIT)
             record = json.loads((self.work / out / 'acceptance.json').read_text(encoding='utf-8'))
             self.assertEqual(record['seals'], {'fixed': said})
             md = (self.work / out / 'acceptance.md').read_text(encoding='utf-8')

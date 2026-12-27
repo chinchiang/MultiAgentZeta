@@ -1,7 +1,7 @@
 {
   "_說明": "S2 預設政策範本（〈定義：需求來源〉、TK-REQ-008）。只由工具包提供；內容改變時須升 version，並通過 self_acceptance 的樣本。",
   "policy_template_id": "nextjs-supabase-object-authz",
-  "version": "2",
+  "version": "3",
   "stack": {
     "framework": "nextjs",
     "baas": "supabase"
@@ -18,7 +18,7 @@
       "id": "S2-TENANT-ISOLATION",
       "statement": "租戶間預設完全隔離。",
       "rule": "deny",
-      "actors": "user of another tenant",
+      "actors": "a user who, at the time of access, is not a member of the resource's tenant, a former member owner included; and an owner who moves a resource to another tenant, even one they are a member of: a user does not change the tenant of a resource",
       "impact": ["cross_tenant"]
     },
     {
