@@ -327,7 +327,8 @@
         "method": "json_schema",
         "refused_keywords": [
           "if",
-          "then"
+          "then",
+          "uniqueItems"
         ]
       },
       "tool_calling": {
@@ -345,7 +346,7 @@
       "deprecation": {
         "announced": false,
         "sunset_date": null,
-        "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit as the service's /model/info gave it on 2026-12-27; it gave 262144 for the output too, the whole window the input shares, so max_output_tokens is set as for glm and deepseek, leaving room for the input; the service rejects the if/then keywords of review-output-v1 (HTTP 400 Grammar error, tested 2026-12-26), so every review task is blocked"
+        "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit as the service's /model/info gave it on 2026-12-27; it gave 262144 for the output too, the whole window the input shares, so max_output_tokens is set as for glm and deepseek, leaving room for the input; the service's structured output refuses some keywords of review-output-v1, each named in turn by an HTTP 400 Grammar error: if and then (2026-12-26), then uniqueItems once those were taken out (2026-12-27), so refused_keywords lists the three; with them taken out (2026-12-27) the review was done (57 s, 7690 output tokens; its reasoning text some 16 times as long as the answer) and both candidates had their requirement id S2-OWNER-ONLY completed to S2-OWNER-ONLY@documents and were accepted"
       },
       "provider_origin": "intranet-self-hosted",
       "supports_per_call_cap": true,

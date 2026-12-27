@@ -1,6 +1,6 @@
 # 多代理 AI 輔助程式開發測試工具包：設計說明
 
-> **版本**：v1.4.243（四份文件共用版本號，各版變更見審查處置紀錄）\
+> **版本**：v1.4.244（四份文件共用版本號，各版變更見審查處置紀錄）\
 > **修訂日期**：2026-12-27（臺灣時間）\
 > **文件狀態**：架構設計草案，非已實作或已驗證的聲明。  
 > **文件組合**：規格 [`spec.md`](spec.md)、設計說明 [`design-notes.md`](design-notes.md)（本文件）、審查處置紀錄 [`review-log.md`](review-log.md)、《v0.1 最小範圍》 [`v0.1-scope.md`](v0.1-scope.md)  
@@ -413,7 +413,7 @@ BaxBench、SUSVIBES 與 LSCB 原本主要評估程式碼生成的功能與安全
 | Google | `gemini-4-argon`；`gemini-2.5-pro` 僅限既有帳號；`gemini-3-flash-preview` 為登錄項目 `gemini-flash` 與適配器的預設值 | 依選定模型及 SDK 版本確認上下文與結構化輸出能力；Argon 有官方模型文件 [R27]。官方模型頁註明 Gemini 2.5 系列未棄用，但僅開放給先前使用過的帳號 [R38]；棄用頁列 2.5 Pro、Flash 均未公布關閉日期 [R45]。Vertex AI 上的 `gemini-2.5-pro`、`gemini-2.5-flash` 退役日期為 2026-10-20 [R46]。新原型不以 Gemini 2.5 為預設候選 | 2026-12-20 對真實端點執行一次（`gemini-3-flash-preview`）：探測與審查都是 HTTP 200，`finishReason` 為 `STOP`，`serviceTier` 為 `standard`；探測 2.4 秒，輸入 11、答案 5、思考 263 token；審查 `public.documents` 一個切片 28.4 秒，輸入 1,362、答案 817、思考 6,347 token；探測加審查依登錄表費率計算共 0.023 美元（不是帳單金額）。回應碼與耗時取自當次擷取的輸出。回應沒有 `thought` 部分，答案是帶 `thoughtSignature` 的文字部分。回應存於 `toolkit/tests/fixtures/gemini/`：審查的答案已移除；探測的 `{"ok":true}` 是固定探測提示的答案，不含受測內容，保留原文 |
 | OpenAI | `gpt-6.1-sol` | 官方模型文件列有名稱；優先採 Responses API；其他端點是否適用應另行確認 [R28]。2026-12-17 查閱模型頁：上下文 1,050,000 token、輸出上限 128,000 token，每百萬 token 輸入 2 美元、快取輸入 0.10 美元、輸出 10 美元，超過 272K 輸入 token 的請求整筆加價 [R62]。適配器以 `text.format` 的 `json_schema` 取得結構化輸出，因內部輸出格式用到 strict 模式不支援的關鍵字與選填欄位，以 `strict: false` 送出，回傳後仍以內部格式驗證（`TK-MOD-003`）；送出 `store: false`，回應不留存供日後取回 [R63]。登錄的輸入容量訂為 272,000，不進入加價區間 | 適配器已實作，未對真實端點執行 |
 
-**OpenAI 相容服務的格式轉換（#227）**：內網 OpenAI 相容服務的 `qwen35` 拒收審查輸出格式的 `if`／`then`（已核對：2026-12-26 以 `capture_live.py` 實測，HTTP 400「Grammar error: Unimplemented keys」，原始回應只留在操作者本機），同一服務的 `glm`、`deepseek` 則接受。所以不比照 Claude 一律拿掉，而是由登錄項目列出服務拒收的關鍵字（`structured_output.refused_keywords`），適配器只拿掉列出的那些：其他模型照舊收到完整格式，也照它約束輸出。拿掉的條件只是不再引導模型；回傳後照舊以完整內部格式驗證，逐項狀態為無法判定卻沒附原因的回答仍是格式錯誤。拿掉關鍵字之後 `qwen35` 是否就能產出可用的審查，尚待真實執行。
+**OpenAI 相容服務的格式轉換（#227）**：內網 OpenAI 相容服務的 `qwen35` 拒收審查輸出格式的部分關鍵字，每次只以 HTTP 400「Grammar error: Unimplemented keys」點出一批：先是 `if`／`then`（2026-12-26），拿掉之後是 `uniqueItems`（2026-12-27）（已核對：以 `capture_live.py` 實測，原始回應只留在操作者本機），同一服務的 `glm`、`deepseek` 則接受。所以不比照 Claude 一律拿掉，而是由登錄項目列出服務拒收的關鍵字（`structured_output.refused_keywords`），適配器只拿掉列出的那些：其他模型照舊收到完整格式，也照它約束輸出。拿掉的條件只是不再引導模型；回傳後照舊以完整內部格式驗證，逐項狀態為無法判定卻沒附原因的回答仍是格式錯誤。三者都拿掉之後（2026-12-27），`qwen35` 完成審查，兩筆候選補上資源後綴（#225）後被接受（已核對：同上實測，以 toolkit 在本機重放）。拿掉 `uniqueItems` 這次沒有影響：模型沒有重複列出前置條件，即使重複，門檻前也會去重（#224）。
 
 模型調整理由：
 

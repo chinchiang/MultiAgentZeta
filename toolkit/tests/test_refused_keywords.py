@@ -45,7 +45,8 @@ class TheRequest(unittest.TestCase):
     def test_the_registry_entry_says_what_its_adapter_takes_out(self):
         registry = model_registry.load_registry()
         with mock.patch.dict('os.environ', {'OPENAI_COMPAT_BASE_URL': ENDPOINT, 'OPENAI_COMPAT_API_KEY': 'k'}):
-            for name, refused in (('intranet-qwen35', {'if', 'then'}), ('intranet-glm', set()), ('intranet-deepseek', set())):
+            for name, refused in (('intranet-qwen35', {'if', 'then', 'uniqueItems'}), ('intranet-glm', set()),
+                                  ('intranet-deepseek', set())):
                 with self.subTest(name=name):
                     entry = model_registry.with_endpoint(model_registry.find_model(registry, name))
                     adapter = adapters.for_entry(entry)
@@ -94,9 +95,11 @@ class TheAnswer(unittest.TestCase):
         said(answer)
         reply = lambda content: io.BytesIO(json.dumps(  # noqa: E731
             {'model': 'qwen35', 'choices': [{'message': {'content': content}, 'finish_reason': 'stop'}]}).encode())
-        adapter = adapters.OpenAICompatAdapter('qwen35', api_key='k', endpoint=ENDPOINT, refused_keywords=('if', 'then'),
-                                               opener=Replies(reply('{"ok": true}'), reply(json.dumps(answer))))
         with mock.patch.dict('os.environ', {'OPENAI_COMPAT_BASE_URL': ENDPOINT}):
+            # the adapter intranet-qwen35 gets, with what it lists taken out
+            entry = model_registry.with_endpoint(model_registry.find_model(model_registry.load_registry(), 'intranet-qwen35'))
+            adapter = adapters.for_entry(entry, api_key='k', opener=Replies(reply('{"ok": true}'), reply(json.dumps(answer))))
+            self.assertTrue(adapter.refused_keywords)
             rec = model_review.review(inv, files(), REQUIREMENTS, adapter, scanner=secrets_scan.Scanner('salt-0123456789abcdef'),
                                       data_context='public_approved_sample', allowlist={'providers': ['openai-compat']},
                                       ledger=budget.CostLedger(1))
