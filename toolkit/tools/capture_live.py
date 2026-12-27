@@ -70,7 +70,7 @@ def _kept_by_git(path):
 
 
 def _refusals(args):
-    """The registry entry and its adapter class, or Refused before anything is sent."""
+    """The registry entry, its endpoint resolved, or Refused before anything is sent."""
     entry = model_registry.find_model(model_registry.load_registry(), args.model)
     if entry is None:
         raise Refused(f'model {args.model!r} is not in toolkit/model-registry.json')
@@ -79,6 +79,9 @@ def _refusals(args):
         raise Refused(f'{args.model}: provider {entry["provider"]!r} has no adapter')
     if not os.environ.get(adapter_class.KEY_ENV):
         raise Refused(f'{adapter_class.KEY_ENV} is not set')
+    problems = model_registry.entry_problems(entry)  # what for_entry reads is checked first (TK-MOD-010)
+    if problems:
+        raise Refused(f'{args.model}: ' + '; '.join(problems))
     try:
         entry = model_registry.with_endpoint(entry)  # env:NAME: the operator's intranet URL
     except ValueError as e:
@@ -87,7 +90,7 @@ def _refusals(args):
         raise Refused(f'{args.raw_dir} is inside the fixture directory {args.fixture_dir}')
     if _kept_by_git(args.raw_dir):
         raise Refused(f'{args.raw_dir} is a path git would keep: raw responses hold the answers')
-    return entry, adapter_class
+    return entry
 
 
 def main(argv=None):
@@ -98,7 +101,7 @@ def main(argv=None):
     parser.add_argument('--date', default=datetime.now(timezone(timedelta(hours=8))).strftime('%Y%m%d'))
     args = parser.parse_args(argv)
     try:
-        entry, adapter_class = _refusals(args)
+        entry = _refusals(args)
     except Refused as e:
         print(f'capture_live: {e}; nothing was sent', file=sys.stderr)
         return 2
@@ -121,8 +124,7 @@ def main(argv=None):
         exchanges.append({'kind': kind, 'status': status, 'seconds': round(time.monotonic() - started, 1), 'raw': raw})
         return io.BytesIO(raw)
 
-    adapter = adapter_class(model_id=entry['model_id'], endpoint=entry['endpoint'], opener=opener,
-                            timeout=TIMEOUT)
+    adapter = adapters.for_entry(entry, opener=opener, timeout=TIMEOUT)
     from toolkit.tests.test_model_review_path import REQUIREMENTS, files, sample_inventory
     inv = sample_inventory()
     inv['items'] = [i for i in inv['items'] if i.get('ref') == 'public.documents']

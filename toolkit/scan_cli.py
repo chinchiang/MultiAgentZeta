@@ -375,9 +375,8 @@ def main(argv, out, err, prepare=environment.prepare, clear=environment.clear):
                 entry = model_registry.with_endpoint(entry)  # env:NAME: the operator's intranet URL
             except ValueError as exc:
                 raise _Refused(str(exc)) from exc
-            adapter_class = adapters.PROVIDERS.get(entry.get('provider'))
-            if adapter_class is not None:
-                model_adapter = adapter_class(model_id=entry['model_id'], endpoint=entry['endpoint'])
+            if entry.get('provider') in adapters.PROVIDERS:
+                model_adapter = adapters.for_entry(entry)
             else:
                 raise _Refused(f'provider {entry.get("provider")!r} has no CLI adapter enabled in this version')
         manifest = _read_manifest(args.manifest)

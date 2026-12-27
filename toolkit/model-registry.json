@@ -324,7 +324,11 @@
       },
       "structured_output": {
         "supported": true,
-        "method": "json_schema"
+        "method": "json_schema",
+        "refused_keywords": [
+          "if",
+          "then"
+        ]
       },
       "tool_calling": {
         "supported": false,

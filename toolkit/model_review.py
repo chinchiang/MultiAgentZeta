@@ -544,8 +544,12 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
         pre_block_detail = 'model capability check failed: no readable registry entry for this adapter'
     elif (entry.get('adapter_version') != adapter.adapter_id
           or getattr(adapter, 'model_id', entry.get('model_id')) != entry.get('model_id')
-          or getattr(adapter, 'endpoint', entry.get('endpoint')) != entry.get('endpoint')):
-        pre_block_detail = 'model capability check failed: adapter, model or endpoint differs from registry'
+          or getattr(adapter, 'endpoint', entry.get('endpoint')) != entry.get('endpoint')
+          # #227: an adapter that does not take out what the entry says its service refuses is not the entry's
+          or (getattr(adapter, 'TAKES_REFUSED_KEYWORDS', False)
+              and adapter.refused_keywords != frozenset((entry.get('structured_output') or {}).get('refused_keywords') or ()))):
+        pre_block_detail = ('model capability check failed: adapter, model, endpoint or refused keywords differ from '
+                            'registry')
     else:
         # 〈定義：模型審查的最小路徑〉 執行前能力檢查: the route and the ledger are settled first, so that a probe
         # is sent only to a provider this run may send to and pay.

@@ -122,7 +122,7 @@ class OpenAICompatAdapterTests(unittest.TestCase):
                     self.assertIn(said, detail)
                     self.assertEqual(sent, [])
                 else:
-                    self.assertNotIn('differs from registry', detail or '')
+                    self.assertNotIn('differ from registry', detail or '')
                     self.assertEqual(set(sent), {url})
 
     @unittest.skipUnless(os.environ.get('MAZ_LIVE_MODEL_TESTS') == '1'

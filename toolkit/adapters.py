@@ -124,6 +124,8 @@ class _RestAdapter:
     KEY_ENV = ''
     PROBE_MAX_OUTPUT = 1024
     MODEL_FIELD = 'model'  # where the response names the model that answered it (#222)
+    TAKES_REFUSED_KEYWORDS = False  # #227: whether it takes out what its entry's structured_output.refused_keywords lists
+    refused_keywords = frozenset()
 
     def __init__(self, model_id, *, api_key=None, endpoint, timeout=60.0, opener=None):
         self.model_id = model_id
@@ -244,6 +246,28 @@ class _RestAdapter:
             return Answer('format_error', detail='provider body is nested too deeply to read')
         except (urllib.error.URLError, http.client.HTTPException, ValueError, OSError) as e:
             return Answer('unavailable', detail=f'provider error: {type(e).__name__}')
+
+
+def without_keywords(schema, refused, also=lambda key, value: False):
+    """The schema without the keywords a provider refuses (and those `also` picks out), at every depth. The keys of
+    `properties` are names, not keywords; enum, const, default and required hold values, not schemas. Leaving a
+    constraint out only widens what the provider is guided to: the answer is checked against the whole internal
+    format afterwards, which no adapter relaxes (TK-MOD-003)."""
+    if isinstance(schema, list):
+        return [without_keywords(s, refused, also) for s in schema]
+    if not isinstance(schema, dict):
+        return schema
+    kept = {}
+    for key, value in schema.items():
+        if key in refused or also(key, value):
+            continue
+        if key == 'properties' and isinstance(value, dict):
+            kept[key] = {name: without_keywords(prop, refused, also) for name, prop in value.items()}
+        elif key in ('enum', 'const', 'default', 'required'):
+            kept[key] = value
+        else:
+            kept[key] = without_keywords(value, refused, also)
+    return kept
 
 
 def _prompt_text(request):
@@ -495,22 +519,8 @@ class ClaudeAdapter(_RestAdapter):
 
     @classmethod
     def _supported(cls, schema):
-        """The schema without the keywords the provider refuses. The keys of `properties` are names, not keywords."""
-        if isinstance(schema, list):
-            return [cls._supported(s) for s in schema]
-        if not isinstance(schema, dict):
-            return schema
-        kept = {}
-        for key, value in schema.items():
-            if key in cls._REFUSED_KEYWORDS or (key == 'minItems' and value not in (0, 1)):
-                continue
-            if key == 'properties' and isinstance(value, dict):
-                kept[key] = {name: cls._supported(prop) for name, prop in value.items()}
-            elif key in ('enum', 'const', 'default', 'required'):
-                kept[key] = value
-            else:
-                kept[key] = cls._supported(value)
-        return kept
+        """The schema without the keywords the provider refuses, and without a minItems other than 0 or 1."""
+        return without_keywords(schema, cls._REFUSED_KEYWORDS, lambda key, value: key == 'minItems' and value not in (0, 1))
 
     def _payload(self, text, max_tokens, schema):
         return {
@@ -598,12 +608,15 @@ class OpenAICompatAdapter(_RestAdapter):
     """
     adapter_id = 'openai-compat-v1'
     family = 'openai-compat'
+    TAKES_REFUSED_KEYWORDS = True
     KEY_ENV = 'OPENAI_COMPAT_API_KEY'
     DEFAULT_MODEL = 'local-served-model'
     DEFAULT_ENDPOINT = 'http://127.0.0.1:8000/v1/chat/completions'
 
     def __init__(self, model_id=None, *, api_key=None, endpoint=None, timeout=60.0, opener=None,
-                 reasoning_effort=None):
+                 reasoning_effort=None, refused_keywords=()):
+        # #227: what the service's structured output refuses, from the registry entry (structured_output)
+        self.refused_keywords = frozenset(refused_keywords)
         resolved_model = model_id or os.environ.get('OPENAI_COMPAT_MODEL_ID') or self.DEFAULT_MODEL
         resolved_endpoint = endpoint or os.environ.get('OPENAI_COMPAT_BASE_URL') or self.DEFAULT_ENDPOINT
         self.reasoning_effort = (reasoning_effort if reasoning_effort is not None
@@ -631,7 +644,7 @@ class OpenAICompatAdapter(_RestAdapter):
 
     def _build_payload(self, request):
         return self._payload(_prompt_text(request), request['max_output_tokens'], 'review_output',
-                             request['output_format'])
+                             without_keywords(request['output_format'], self.refused_keywords))
 
     def probe_payload(self):
         """TK-MOD-011: nothing of the project under test; the model is part of the payload."""
@@ -710,3 +723,13 @@ class OpenAICompatAdapter(_RestAdapter):
 #   - its first live run: toolkit/tools/capture_live.py keeps the responses as fixtures (CODING_STANDARDS.md rule 22).
 PROVIDERS = {'google-gemini': GeminiAdapter, 'openai': OpenAIAdapter, 'anthropic': ClaudeAdapter,
              'local-vllm': OpenAICompatAdapter, 'openai-compat': OpenAICompatAdapter}  # an intranet LiteLLM, say
+
+
+def for_entry(entry, **options):
+    """The adapter of a registry entry, its endpoint resolved (model_registry.with_endpoint): its provider's class,
+    for its model and endpoint. The keywords an OpenAI-compatible service refuses come from the entry's
+    structured_output.refused_keywords (#227, TK-MOD-010); no other adapter takes them."""
+    adapter_class = PROVIDERS[entry['provider']]
+    if adapter_class.TAKES_REFUSED_KEYWORDS:
+        options.setdefault('refused_keywords', (entry.get('structured_output') or {}).get('refused_keywords') or ())
+    return adapter_class(model_id=entry['model_id'], endpoint=entry['endpoint'], **options)

@@ -71,6 +71,7 @@ def entry_problems(entry):
         obj = entry.get(bdict)
         if not isinstance(obj, dict) or not isinstance(obj.get(key), bool):
             problems.append(f'{bdict}.{key} must be a boolean')
+    problems += _refused_keywords_problems(entry)
     cache = entry.get('prompt_cache')
     if not isinstance(cache, dict):
         problems.append('prompt_cache must be an object')
@@ -85,6 +86,25 @@ def entry_problems(entry):
     if not isinstance(entry.get('deprecation'), dict) or not isinstance(entry['deprecation'].get('announced'), bool):
         problems.append('deprecation.announced must be a boolean')
     return problems
+
+
+def _refused_keywords_problems(entry):
+    """TK-MOD-010 (〈定義：模型審查的最小路徑〉 執行前能力檢查 step 1, #227): structured_output.refused_keywords, when
+    given, names the keywords of the output format the service's structured output refuses, at least one and each
+    once; only an adapter that takes them out (adapters.for_entry) may be given them."""
+    from toolkit import adapters
+    obj = entry.get('structured_output')
+    if not isinstance(obj, dict) or 'refused_keywords' not in obj:
+        return []
+    refused = obj['refused_keywords']
+    if (not isinstance(refused, list) or not refused or not all(_nonempty_str(k) for k in refused)
+            or len(set(refused)) != len(refused)):
+        return ['structured_output.refused_keywords must be a non-empty list of distinct keyword names']
+    adapter_class = adapters.PROVIDERS.get(entry.get('provider'))
+    if adapter_class is None or not adapter_class.TAKES_REFUSED_KEYWORDS:
+        return [f'structured_output.refused_keywords is taken out only by an OpenAI-compatible adapter, '
+                f'not for provider {entry.get("provider")!r}']
+    return []
 
 
 ENV_PREFIX = 'env:'  # an endpoint the operator gives: env:NAME names the variable that holds the URL
