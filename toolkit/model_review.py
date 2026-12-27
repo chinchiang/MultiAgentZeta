@@ -43,7 +43,8 @@ def slice_of(task, inventory):
     """The slice of a task: what the model is sent, assembled from CodeFacts in a fixed order, with the digest of
     its content (TK-REV-003). The same inventory gives the same slice and digest, whatever the order of the files.
 
-    A database slice holds the table, whether it has row level security, its policies as written, and all
+    A database slice holds the table, whether it has row level security, its policies as written, the tables
+    those policies read in a subquery with their own policies, one level (_references, #230), and all
     unresolved content of the inventory in a fixed order, so a gap the model cannot see is still disclosed
     even when it came from a migration file that yielded no CodeFact (TK-ARC-004). Only extracted CodeFacts
     and known task kinds ('entry', 'database') are accepted (TK-DAT-007, 〈定義：審查任務的單位〉)."""
@@ -55,17 +56,57 @@ def slice_of(task, inventory):
         content = {'task': task['id'], 'kind': 'entry', 'entry': task['unit'], 'unresolved': []}
     else:
         table = task['unit']
-        facts = [f for f in inventory['facts']
-                 if (f['kind'] == 'table' and f['name'] == table) or (f['kind'] in ('rls', 'policy') and f['table'] == table)]
-        policies = [{k: f[k] for k in ('name', 'permissive', 'command', 'roles', 'using', 'with_check', 'source')}
-                    for f in facts if f['kind'] == 'policy']
+        rls = inventory_module.rls_state(inventory)
+        own = _policies_of(inventory, table)
         unresolved = sorted((dict(u) for u in inventory['unresolved']),
                             key=lambda u: (u['file'], u['line'], u['reason']))
-        content = {'task': task['id'], 'kind': 'database', 'table': table,
-                   'rls_enabled': inventory_module.rls_state(inventory).get(table, False), 'policies': policies,
-                   'unresolved': unresolved}
+        content = {'task': task['id'], 'kind': 'database', 'table': table, 'rls_enabled': rls.get(table, False),
+                   'policies': [_policy_view(f) for f in own], 'unresolved': unresolved}
+        content |= _references(inventory, table, own, rls)
     content |= {'rule': inventory['rule'], 'supported_version': extract.SUPPORTED_VERSION}
     return {**content, 'digest': _slice_digest(content)}
+
+
+def _policies_of(inventory, table):
+    return [f for f in inventory['facts'] if f['kind'] == 'policy' and f['table'] == table]
+
+
+def _policy_view(fact):
+    return {k: fact[k] for k in ('name', 'permissive', 'command', 'roles', 'using', 'with_check', 'source')}
+
+
+# 〈定義：審查任務的單位〉 被引用的表 (#230): what the slice says of the tables its policies read
+REFERENCED_NOTE = ('The policies above read these tables in a subquery. Each table here is given with whether it has '
+                   'row level security and its policies, which decide the rows the subquery sees. They are context '
+                   'for this task, reviewed in tasks of their own.')
+
+
+def _references(inventory, table, own, rls):
+    """The tables the table's own policies read after FROM or JOIN (extract.referenced_tables), one level: each
+    with whether it has row level security and its policies, as context (referenced_tables, sorted by name); and
+    each reference that was not read, or names a table that is not in the inventory, with the policy's place and
+    why (unresolved_references), so the model is told what it cannot see (TK-ARC-004). The policies of a referenced
+    table are not read for references of their own."""
+    known = {f['name'] for f in inventory['facts'] if f['kind'] == 'table'}
+    read, unread = [], []
+    for fact in own:
+        place = {'file': fact['source']['file'], 'line': fact['source']['line'], 'policy': fact['name']}
+        for condition in (fact['using'], fact['with_check']):
+            tables, reasons = extract.referenced_tables(condition)
+            unread += [{**place, 'reason': r} for r in reasons]
+            for name in tables:
+                if name == table:
+                    continue
+                if name not in known:
+                    unread.append({**place, 'reason': f'it reads {name}, which is not in the inventory'})
+                elif name not in read:
+                    read.append(name)
+    referenced = [{'table': name, 'rls_enabled': rls.get(name, False),
+                   'policies': [_policy_view(f) for f in _policies_of(inventory, name)]} for name in sorted(read)]
+    unread = sorted({json.dumps(u, sort_keys=True): u for u in unread}.values(),
+                    key=lambda u: (u['file'], u['line'], u['policy'], u['reason']))
+    return {'references_rule': extract.REFERENCES_RULE, 'referenced_tables': referenced, 'unresolved_references': unread,
+            **({'referenced_tables_note': REFERENCED_NOTE} if referenced else {})}
 
 
 def _slice_digest(content):
@@ -608,8 +649,9 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
         sub_slices = [sl]
         if eff_input_budget is not None:
             # 〈定義：模型審查的最小路徑〉 輸入預算: what is measured is the request that would be sent. The request
-            # without any policy is the fixed part (prompt, checklist, output format, the table and everything
-            # unresolved); a policy costs what it adds to it, and the separator between two policies.
+            # without any of the table's policies is the fixed part (prompt, checklist, output format, the table,
+            # the tables its policies read with their policies (#230), and everything unresolved); a policy costs
+            # what it adds to it, and the separator between two policies.
             # A policy is told apart by its place in the slice, not by its name: a migration may create, drop and
             # create again a policy of the same name, and both are in the slice. Its name is what is reported.
             fixed = request_size(adapter, request_for(task, {**sl, 'policies': []}, review_bundle, entry, requirements=requirements))

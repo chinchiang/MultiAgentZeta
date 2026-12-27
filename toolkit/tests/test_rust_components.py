@@ -388,12 +388,13 @@ class WiredPipelineGovernanceTests(unittest.TestCase):
                 'source': {'file': 'supabase/migrations/20261031000002_document_policies.sql', 'line': 1},
                 'method': 'sql-rls-v4', 'supported_version': 'postgresql-17',
             })
-        from toolkit.tests.test_model_review_path import CANDIDATE
+        from toolkit.tests.test_model_review_path import CANDIDATE, referenced_context
         adapter = adapters.Replay({DOCUMENTS: blocks(output([CANDIDATE]))})
         items = model_review.applicable(model_review.bundle(adapter)['checklist'], {'kind': 'database'})
         prefix_len = (len(model_review.bundle(adapter)['prompt'] + json.dumps(model_review.OUTPUT_SCHEMA))
                       + len(json.dumps(items, ensure_ascii=False))
-                      + len(json.dumps(sorted(REQUIREMENTS), ensure_ascii=False)))
+                      + len(json.dumps(sorted(REQUIREMENTS), ensure_ascii=False))
+                      + referenced_context(inv))  # #230: the tables the policies read are in every part
         rec = model_review.review(inv, files(), REQUIREMENTS, adapter, input_budget_limit=prefix_len + 2200, data_context='public_approved_sample')
         self.assertGreaterEqual(len(adapter.requests), 2)
         self.assertEqual(rec['tasks'][0]['coverage'], 'full')

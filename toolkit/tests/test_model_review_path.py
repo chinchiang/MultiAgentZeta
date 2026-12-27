@@ -53,6 +53,13 @@ def reviewed(responses, requirements=REQUIREMENTS, inv=None):
     return model_review.review(inv or sample_inventory(), files(), requirements, adapter, data_context='public_approved_sample'), adapter
 
 
+def referenced_context(inv, table='public.documents'):
+    """The bytes the slice spends on the tables its policies read (#230), which every part of a split carries."""
+    sl = model_review.slice_of({'kind': 'database', 'id': f'database:{table}', 'unit': table}, inv)
+    return len(json.dumps({k: sl[k] for k in ('referenced_tables', 'unresolved_references', 'referenced_tables_note')
+                           if k in sl}, ensure_ascii=False))
+
+
 def task(result, table='documents'):
     return next(t for t in result['tasks'] if t['task_id'] == f'database:public.{table}')
 
@@ -695,7 +702,8 @@ class TheRunsTimeLimitHoldsForTheReview(unittest.TestCase):
         adapter = self.Slow({DOCUMENTS: blocks(output())}, clock, takes=50.0)
         items = model_review.applicable(model_review.bundle(adapter)['checklist'], {'kind': 'database'})
         prefix = (len(model_review.bundle(adapter)['prompt'] + json.dumps(model_review.OUTPUT_SCHEMA))
-                  + len(json.dumps(items, ensure_ascii=False)) + len(json.dumps(sorted(REQUIREMENTS), ensure_ascii=False)))
+                  + len(json.dumps(items, ensure_ascii=False)) + len(json.dumps(sorted(REQUIREMENTS), ensure_ascii=False))
+                  + referenced_context(inv))  # #230: the tables the policies read are in every part
         rec = model_review.review(inv, files(), REQUIREMENTS, adapter, input_budget_limit=prefix + 1200,
                                   data_context='public_approved_sample', time_left=lambda: 150 - clock[0])
         task_ = rec['tasks'][0]
