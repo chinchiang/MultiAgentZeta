@@ -435,7 +435,7 @@
       "deprecation": {
         "announced": false,
         "sunset_date": null,
-        "note": "Responses API; the model page (read 2026-12-27) gives a 1,050,000 context, 128,000 output and the same rates as gpt-6.1-sol, input and cached input doubled and output 1.5x above 272K input tokens, so context_limit is kept below that; max_output_tokens is the 8192 openai-sol carries, not measured for this model; reviewed 2026-12-27 with strict: false, every candidate refused by the internal format (no suggested_template, lines not two numbers), so the adapter sends strict: true (#228), not yet run live"
+        "note": "Responses API; the model page (read 2026-12-27) gives a 1,050,000 context, 128,000 output and the same rates as gpt-6.1-sol, input and cached input doubled and output 1.5x above 272K input tokens, so context_limit is kept below that; max_output_tokens is the 8192 openai-sol carries, not measured for this model; reviewed 2026-12-27 with strict: false, every candidate refused by the internal format (no suggested_template, lines not two numbers), so the adapter sends strict: true (#228); rerun with strict: true the same day, no candidate was refused for its format (23 of 26 passed the gate, 3 to the evidence queue for an object_ref, public.documents.tenant_id, that is no inventoried object), lines given as [n, n], suggested_template and path null"
       },
       "provider_origin": "us-openai",
       "supports_per_call_cap": true,
