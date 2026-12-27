@@ -308,7 +308,8 @@ class VulnerableRunEnv(unittest.TestCase):
         self.assertGreater(resets, 0)
         self.assertEqual(measure['recovery']['successes'], resets)
         self.assertEqual(measure['health'], {'attempts': resets + 1, 'successes': resets + 1})
-        self.assertEqual(sorted(measure['authentication']), ['other_tenant_user', 'owner', 'same_tenant_non_owner'])
+        self.assertEqual(sorted(measure['authentication']),
+                         ['former_member_owner', 'other_tenant_user', 'owner', 'same_tenant_non_owner'])
         for name, count in measure['authentication'].items():
             self.assertEqual(count, {'attempts': resets + 1, 'successes': resets + 1}, name)
 
@@ -342,8 +343,9 @@ class VulnerableRunEnv(unittest.TestCase):
         # 〈定義：測試授權紀錄〉 報告: DELETE on documents is authorized through APR-DELETE (AUTHORIZATION).
         # The shared run holds the template's delete cases too (shared_plan): every delete case ran under it.
         from toolkit import policy
-        deletes = {t['test_id'] for t in shared_plan(policy.load_template(), TESTS) if t['template_id'] == 'cross-user-delete-v1'}
-        self.assertTrue({'DELETE-same-tenant', 'DELETE-anonymous-publishable'} <= deletes)
+        deletes = {t['test_id'] for t in shared_plan(policy.load_template(), TESTS)
+                   if t['template_id'] in ('cross-user-delete-v1', 'former-member-delete-v1')}
+        self.assertTrue({'DELETE-same-tenant', 'DELETE-anonymous-publishable', 'FORMER-MEMBER-DELETE'} <= deletes)
         named = {e['test_id']: e.get('approval_id') for e in self.report['execution_records']}
         self.assertEqual({t for t, a in named.items() if a}, deletes)
         self.assertEqual({named[t] for t in deletes}, {'APR-DELETE'})
@@ -458,7 +460,8 @@ class AuthorizationMatrixEnv(unittest.TestCase):
         matrix = {m['identity']: m for m in rep['authorization_matrix']}
         self.assertEqual({k: v['transport'] for k, v in matrix.items()}, {
             'anonymous': 'none', 'owner': 'bearer-header',
-            'same_tenant_non_owner': 'bearer-header', 'other_tenant_user': 'bearer-header'})
+            'same_tenant_non_owner': 'bearer-header', 'other_tenant_user': 'bearer-header',
+            'former_member_owner': 'bearer-header'})
         for name, m in matrix.items():
             self.assertEqual(m['transport_source'], 'BuildRecipe auth.token_transport', name)
             self.assertTrue(m['path'], name)

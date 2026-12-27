@@ -1,5 +1,5 @@
 """The maintainer's run and review sheet of the samples' acceptance set (toolkit/tests/acceptance_set.py): the plan
-of every run of the ground truth, the sheet a second reviewer reads (TK-VAL-013), and the seven scans and their
+of every run of the ground truth, the sheet a second reviewer reads (TK-VAL-013), and the eight scans and their
 evaluation through the command line. No test here needs Docker: the scans are answered from a script."""
 import io
 import json

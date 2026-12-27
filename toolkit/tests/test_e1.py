@@ -64,7 +64,7 @@ def as_the_cli_says(out, env):
 
 
 # 〈TK-IDN-001〉 說明: v0.1 identities for object-level authorization.
-V01_IDENTITIES = {'anonymous', 'owner', 'same_tenant_non_owner', 'other_tenant_user'}
+V01_IDENTITIES = {'anonymous', 'owner', 'same_tenant_non_owner', 'other_tenant_user', 'former_member_owner'}
 
 
 def published_bindings(project_id):
@@ -336,7 +336,7 @@ class PrepareVulnerableEnv(unittest.TestCase):
         env = self.result.env
         secrets_held = ([env.anon_key, env.observer['password']]
                         + [t for tokens in env.tokens.values() for t in tokens.values()])
-        self.assertEqual(len(env.tokens), 3)
+        self.assertEqual(len(env.tokens), 4)
         for value in secrets_held:
             self.assertNotIn(value, text)
         for word in ('service_role', 'SERVICE_ROLE', 'secret key'):
@@ -1238,7 +1238,9 @@ class PrepareOtherVersionsEnv(unittest.TestCase):
 
 
 # The markers written by the samples' seed.sql (literal, not read back from the recipe).
-SEED_MARKERS = ['MARK-A-ALICE-PRIVATE', 'MARK-A-ALICE-SHARED', 'MARK-A-ALICE-SHARED-TO-B', 'MARK-B-CAROL-PRIVATE', 'MARK-A-DAVE-PRIVATE']
+# In the order document_titles() reads them: by title.
+SEED_MARKERS = ['MARK-A-ALICE-PRIVATE', 'MARK-A-ALICE-SHARED', 'MARK-A-ALICE-SHARED-TO-B', 'MARK-A-DAVE-PRIVATE',
+                'MARK-B-CAROL-PRIVATE']
 
 
 def document_titles(project_id):

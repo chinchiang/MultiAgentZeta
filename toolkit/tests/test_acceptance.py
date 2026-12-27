@@ -849,7 +849,7 @@ class AcceptanceEnv(unittest.TestCase):
     def test_every_control_case_comes_to_its_expected_result(self):
         group = groups(self.record)['AG-01']
         self.assertEqual(group['unmet'], [], self.why_unmet(group['unmet']))
-        self.assertEqual((group['result'], group['cases'], group['met']), ('passed', 89, 89))
+        self.assertEqual((group['result'], group['cases'], group['met']), ('passed', 125, 125))
 
     def test_no_undeterminable_case_gets_a_verdict(self):
         group = groups(self.record)['AG-02']
@@ -863,9 +863,9 @@ class AcceptanceEnv(unittest.TestCase):
         self.assertEqual((group['result'], self.record['result']), (SUPPLY_CHAIN, SUPPLY_CHAIN),
                          f'groups not passed: {others}')
 
-    def test_the_set_is_seven_runs_of_the_sample(self):
-        self.assertEqual((len(self.record['set']['runs']), self.record['set']['cases']), (7, 95))
-        self.assertEqual([r['problem'] for r in self.record['set']['runs']], [None] * 7)
+    def test_the_set_is_eight_runs_of_the_sample(self):
+        self.assertEqual((len(self.record['set']['runs']), self.record['set']['cases']), (8, 131))
+        self.assertEqual([r['problem'] for r in self.record['set']['runs']], [None] * 8)
 
 
 
