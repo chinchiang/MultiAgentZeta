@@ -120,6 +120,15 @@ class OpenAIAndClaude(unittest.TestCase):
                     answer = adapter(asked, api_key='k', opener=Replies(body(reply))).review(REQ)
                     self.assertEqual(answer.outcome, outcome)
 
+    def test_openais_own_review_response_names_the_model_asked_for(self):
+        """The response OpenAI gave on 2026-12-27 (toolkit/tests/fixtures/openai/, openai-sol-6.2), through review()
+        (#223): its model is the requested name, with no date or version after it."""
+        from toolkit.tests.test_openai_adapter import OPENAI_FIXTURES
+        real = (OPENAI_FIXTURES / 'review-20261227.json').read_bytes()
+        answer = adapters.OpenAIAdapter('gpt-6.2-sol', api_key='k', opener=Replies(io.BytesIO(real))).review(REQ)
+        self.assertEqual(answer.model, 'gpt-6.2-sol')
+        self.assertNotEqual(answer.outcome, 'model_mismatch')
+
 
 
 class TheTaskRecord(unittest.TestCase):

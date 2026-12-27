@@ -1,0 +1,20 @@
+[
+  {
+    "n": 1,
+    "kind": "probe",
+    "status": 200,
+    "seconds": 2.3,
+    "bytes": 2589,
+    "json": true,
+    "fixture": "probe-20261227.json"
+  },
+  {
+    "n": 2,
+    "kind": "review",
+    "status": 200,
+    "seconds": 12.7,
+    "bytes": 17155,
+    "json": true,
+    "fixture": "review-20261227.json"
+  }
+]
