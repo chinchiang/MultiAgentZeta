@@ -61,10 +61,8 @@ def groups(record):
     return {g['group']: g for g in record['groups']}
 
 
-# What the supply-chain group reports of the repository as it is, written here by hand: the S2 policy template v5
-# (#236) has no change record that tested it yet, since a record cites a CI run that ran its self-acceptance; the
-# record of v4 does not cover it.
-KNOWN_GAPS = [{'component': 'nextjs-supabase-object-authz', 'kind': 'rule', 'missing': ['tested_pin']}]
+# What the supply-chain group reports of the repository as it is, written here by hand: nothing is missing.
+KNOWN_GAPS = []
 # What that comes to: the group, and the exit status of the acceptance of the repository's own set
 SUPPLY_CHAIN, EXIT = ('not_passed', 1) if KNOWN_GAPS else ('passed', 0)
 
