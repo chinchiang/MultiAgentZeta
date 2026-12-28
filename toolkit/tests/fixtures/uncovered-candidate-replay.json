@@ -68,8 +68,8 @@
         "location": {
           "file": "supabase/migrations/20261031000002_document_policies.sql",
           "lines": [
-            20,
-            22
+            23,
+            25
           ],
           "symbol": "tenant members delete documents"
         },

@@ -19,7 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 from toolkit import acceptance, adapters, control, declaration_decisions as decisions, declaration_map, e1, report, scan, scan_cli
-from toolkit.tests import scripted
+from toolkit.tests import scripted, test_acceptance
 from toolkit.tests.test_model_review_path import blocks
 from toolkit.tests.test_scan import manifest
 
@@ -28,7 +28,7 @@ PROJECT = REPO / 'samples' / 'object-authz' / 'uncovered-candidate'
 GROUND_TRUTH_V02 = REPO / 'samples' / 'object-authz' / 'ground-truth-v0.2.json'
 REPLAY_FIXTURE = REPO / 'toolkit' / 'tests' / 'fixtures' / 'uncovered-candidate-replay.json'
 CAND_ACTOR = 'Bearer token-same_tenant_non_owner'
-CAND_DELETE_ID = 'CAND-09508b8a8104-delete-same_tenant_non_owner'
+CAND_DELETE_ID = 'CAND-6c28122f0996-delete-same_tenant_non_owner'
 NOW = '2026-12-14T12:00:00Z'
 
 
@@ -79,6 +79,7 @@ class V02UncoveredCandidateAcceptance(unittest.TestCase):
         out = io.StringIO()
         code = decisions.main(
             [action, '--proposals', str(proposals), '--record', str(record_path), '--project', str(PROJECT),
+             '--manifest', str(self.work / 'run1-manifest.json'),
              '--confirmer', 'app-owner', '--reason', 'delete policy lacks owner_id check',
              '--declaration', test_id, '--new'],
             out, now=NOW)
@@ -109,6 +110,7 @@ class V02UncoveredCandidateAcceptance(unittest.TestCase):
         for run_entry in self.truth['runs']:
             self.assertEqual(run_entry['source_digest'], recipe['source_build']['source_digest'])
 
+    @test_acceptance.every_pin_tested()  # v0.2's cases, not the supply chain (KNOWN_GAPS)
     def test_two_run_end_to_end_matches_v02_ground_truth(self):
         # Run 1: proposes candidate declarations, sends zero requests as same_tenant_non_owner
         rep1, proposals, world1 = self.run1()
@@ -128,7 +130,7 @@ class V02UncoveredCandidateAcceptance(unittest.TestCase):
         by_id = {e['test_id']: e for e in res2.report['execution_records']}
         self.assertEqual(by_id['READ-other-tenant']['result'], 'passed')
         self.assertEqual(by_id[CAND_DELETE_ID]['result'], 'failed')
-        self.assertTrue(any(f['status'] == 'confirmed' and 'CG-09508b8a8104' in (f.get('candidate_groups') or [])
+        self.assertTrue(any(f['status'] == 'confirmed' and 'CG-6c28122f0996' in (f.get('candidate_groups') or [])
                             for f in res2.report['findings']))
 
         # Evaluate both runs against samples/object-authz/ground-truth-v0.2.json
@@ -150,7 +152,7 @@ class V02UncoveredCandidateAcceptance(unittest.TestCase):
         rejected_path = self.work / 'control' / 'rejected-decisions.json'
         code = decisions.main(
             ['reject', '--proposals', str(proposals), '--record', str(rejected_path), '--project', str(PROJECT),
-             '--confirmer', 'app-owner', '--reason', 'not approved', '--declaration', CAND_DELETE_ID, '--new'],
+             '--manifest', str(self.work / 'run1-manifest.json'), '--confirmer', 'app-owner', '--reason', 'not approved', '--declaration', CAND_DELETE_ID, '--new'],
             io.StringIO(), now=NOW)
         self.assertEqual(code, 0)
         m_unconfirmed = self.run2_manifest(proposals, rejected_path)

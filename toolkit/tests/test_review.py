@@ -307,6 +307,7 @@ class RecordFiles(ControlZone):
     sync that fails half-way keeps what it wrote."""
 
     def test_sync_writes_the_decisions_and_gives_the_new_digest(self):
+        """TK-HRV-003. The control record persists accepted decisions under a new digest."""
         control.write(self.path, record(issue=7), self.source)
         events, comments = self.reasoned_reject(7, 9001)
         digest = review.sync_file(self.path, self.roles_path, self.roles_digest, FakePlatform(events, comments),
@@ -497,6 +498,7 @@ class ApplyToReport(unittest.TestCase):
     def undecided(self):
         return review.publish(empty_record(), valid_report(), FakePlatform(), '2026-11-09T01:00:00Z')
 
+    # TK-HRV-007: the deadline is a reminder, never a review decision.
     def test_past_its_deadline_an_undecided_finding_is_overdue_and_keeps_its_status(self):
         # 候選問題覆核: 7 days from 2026-11-09T01:00:00Z (原型量測後核定)
         for now, state in (('2026-11-16T00:59:59Z', 'pending'), ('2026-11-16T01:00:00.5Z', 'overdue')):

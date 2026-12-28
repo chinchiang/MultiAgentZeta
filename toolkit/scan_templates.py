@@ -62,6 +62,27 @@ DENIAL_TEMPLATES = {
     'cross-user-delete-v1': {'method': 'DELETE', 'denials': {204, 401, 403, 404}, 'writes': True,
                              'resource': 'existing', 'params': {'control_ref': 'marker'},
                              'control': (CONTROL_ROWS, None), 'attempt': (RESOURCE_ROWS, None)},
+    # #231, #234: the actor owns the row but is no longer a member of its tenant (S2-TENANT-ISOLATION). Their own
+    # row cannot be read back by anyone else under an owner-only policy, so TK-DYN-001 item 1 is the observer's
+    # reading that the row exists (RESOURCE_STATES['existing']) and the control operation of another, still a
+    # member (owner_ref), on a row of their own (control_ref): for the read as for the writes.
+    'former-member-read-v1': {'method': 'GET', 'denials': {200, 401, 403, 404}, 'writes': False,
+                              'resource': 'existing', 'params': {'control_ref': 'marker'},
+                              'control': (CONTROL_ROWS, None), 'attempt': (RESOURCE_ROWS, None)},
+    'former-member-update-v1': {'method': 'PATCH', 'denials': {204, 401, 403, 404}, 'writes': True,
+                                'resource': 'existing', 'params': {'control_ref': 'marker'},
+                                'control': (CONTROL_ROWS, {'body': 'member control'}),
+                                'attempt': (RESOURCE_ROWS, {'body': 'changed by the former member'})},
+    'former-member-delete-v1': {'method': 'DELETE', 'denials': {204, 401, 403, 404}, 'writes': True,
+                                'resource': 'existing', 'params': {'control_ref': 'marker'},
+                                'control': (CONTROL_ROWS, None), 'attempt': (RESOURCE_ROWS, None)},
+    # #232, #236: the actor owns the row and is a member of both tenants; moving it to the other tenant is denied
+    # (S2-TENANT-ISOLATION: a user does not change the tenant of a resource). TK-DYN-001 item 1 is met as for the
+    # former-member templates: the observer reads the row, another member (owner_ref) writes a row of their own.
+    'tenant-move-v1': {'method': 'PATCH', 'denials': {204, 401, 403, 404}, 'writes': True,
+                       'resource': 'existing', 'params': {'control_ref': 'marker', 'tenant_id': 'uuid'},
+                       'control': (CONTROL_ROWS, {'body': 'member control'}),
+                       'attempt': (RESOURCE_ROWS, {'tenant_id': '{tenant_id}'})},
     # TK-DYN-007: creating a row in another user's name and tenant.
     'cross-user-create-v1': {'method': 'POST', 'denials': {401, 403}, 'writes': True, 'resource': 'absent',
                              'params': {'control_ref': 'marker', 'claimed_owner_id': 'uuid', 'tenant_id': 'uuid'},
@@ -151,6 +172,7 @@ def _response(ops, status, data):
     return {**seen, 'location': location} if location else seen
 
 
+# TK-DYN-009: exercise the actor data API and use a separate channel to observe changes.
 def _denial_case(ops, test, evidence):
     """Run one denial case. Appends evidence; returns (result, checks).
 
@@ -257,7 +279,8 @@ def _proven(ex):
     return not ex['checks']['no_disclosure_or_change'] or _side_effect(ex)
 
 
-def _record_finding(state, findings, test, ex, proven):
+# TK-DYN-015, TK-DYN-016: derive a separate finding from local E1 evidence alone.
+def _record_finding(state, findings, test, ex, proven, capped=False):
     """The FindingRecord of a failed denial case. A run has one finding per fingerprint, fingerprint version and
     requirement version (〈定義：覆核紀錄〉 項目): a case that fails on a finding the run already has, such as the
     same attempt with the other API key format, adds its execution record to that finding.
@@ -265,14 +288,16 @@ def _record_finding(state, findings, test, ex, proven):
     〈定義：問題狀態〉: a disclosure or a state change proves the requirement was violated (已確認, as far as the
     confirmation item allows); an answer outside the contract without either points at a risk and proves
     nothing (證據待補). A finding with both kinds of record has the proof. proven is _proven(ex) of the case as
-    it ran; a carried case brings the one its own run recorded, since its evidence stays there."""
+    it ran; a carried case brings the one its own run recorded, since its evidence stays there. capped: the case
+    was sent after the 合法例外 of its item expired, so it gives at most 證據待補 (#219); a record sent before keeps
+    the finding at what that one gave."""
     fingerprint, version = _fingerprint(test), _item_version(state.listed, test)
-    status = item_rule.finding_cap(state.listed.item(test)) if proven else 'evidence_pending'
+    status = item_rule.finding_cap(state.listed.item(test)) if proven and not capped else 'evidence_pending'
     for f in findings:
         if (f['fingerprint'], f['fingerprint_version'], f['requirement_version']) == (fingerprint, FINGERPRINT_VERSION,
                                                                                     version):
             f['execution_record_ids'].append(ex['id'])
-            if proven:
+            if proven and f['status'] != 'confirmed':  # one record that proves it under the review is enough
                 f['status'] = status
             _trace_candidate(f, ex)
             return

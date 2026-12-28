@@ -537,7 +537,7 @@ class AnAcceptedObservationDeclarationInTheNextRun(unittest.TestCase):
         self.assertEqual(len(groups), groups_accepted)
         chosen = [g['declarations'][0]['declaration']['test_id'] for g in groups]
         common = ['--proposals', str(self.proposals), '--record', str(work / 'control' / 'declaration-decisions.json'),
-                  '--project', str(PROJECT)]
+                  '--project', str(PROJECT), '--manifest', str(work / 'manifest.json')]
         out = io.StringIO()
         self.assertEqual(decisions.main(['accept', *common, '--confirmer', 'alice', '--reason', 'worth a test',
                                          *[x for t in chosen for x in ('--declaration', t)], '--new'], out, now=NOW),

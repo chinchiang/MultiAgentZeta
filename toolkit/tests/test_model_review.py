@@ -81,6 +81,7 @@ class SliceOfADatabaseTask(unittest.TestCase):
         task = next(t for t in model_review.review_tasks(inv) if t['unit'] == table)
         return model_review.slice_of(task, inv)
 
+    # TK-REV-003
     def test_it_holds_the_table_its_security_state_and_its_policies_in_file_order(self):
         s = self.slice_of(sample_inventory(), 'public.documents')
         self.assertEqual((s['task'], s['table'], s['rls_enabled']), ('database:public.documents', 'public.documents', True))
@@ -229,6 +230,14 @@ class SliceGuards(unittest.TestCase):
             with self.subTest(task=bad_task):
                 with self.assertRaisesRegex(ValueError, 'task kind'):
                     model_review.slice_of(bad_task, inv)
+
+    def test_parsed_rejects_json_nested_past_transport_limit(self):
+        from toolkit import adapters, transport
+        depth = transport.MAX_JSON_DEPTH + 10
+        deep_json = '[' * depth + ']' * depth
+        output, reason = model_review._parsed(adapters.Answer('answered', content=deep_json), [])
+        self.assertIsNone(output)
+        self.assertEqual(reason, 'the final content is not JSON')
 
 
 if __name__ == '__main__':

@@ -72,6 +72,7 @@ class Status:
     wall: float | None = None
     ran: int | None = None
     ended: datetime | None = None
+    results: dict = field(default_factory=dict)
     problem: str | None = None  # why the run ended before its tests started
 
     @property
@@ -118,7 +119,7 @@ def parse_log(text):
             results.setdefault(test, 'skipped' if found['s'] else found['r'])
     end, ran, not_started = _END.search(text), _RAN.search(text), _NOT_STARTED.search(text)
     s = Status(name=head['name'], head=head['head'], args=json.loads(head['args']), total=int(head['total']),
-               started=_utc(head['started']), done=len(results),
+               started=_utc(head['started']), done=len(results), results=results,
                skipped=sum(r == 'skipped' for r in results.values()), failures=failures, finished=bool(end),
                ran=int(ran[1]) if ran else None, problem=not_started[1] if not_started else None)
     if end:
@@ -146,14 +147,32 @@ def _filters(args):
     return pattern, names
 
 
-def count_tests(args):
-    """How many tests `unittest discover` (DISCOVER) runs with these -p and -k arguments."""
+def _suite(args):
+    """Apply exactly the discovery filters of the runner."""
     pattern, names = _filters(args)
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))
     loader = unittest.TestLoader()
     loader.testNamePatterns = names or None
-    return loader.discover(str(REPO / START_DIR), pattern=pattern, top_level_dir=str(REPO)).countTestCases()
+    return loader.discover(str(REPO / START_DIR), pattern=pattern, top_level_dir=str(REPO))
+
+
+def count_tests(args):
+    return _suite(args).countTestCases()
+
+
+def full_test_ids():
+    def walk(suite):
+        for test in suite:
+            if isinstance(test, unittest.TestSuite):
+                yield from walk(test)
+            else:
+                yield test.id()
+
+    names = list(walk(_suite([])))
+    if not names or len(names) != len(set(names)):
+        raise ValueError('empty or duplicate test catalog')
+    return set(names)
 
 
 def read_lock(path):
@@ -261,7 +280,7 @@ def remove_orphans():
 
 def _head():
     try:
-        sha = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=REPO, capture_output=True, text=True,
+        sha = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=REPO, capture_output=True, text=True,
                              check=True).stdout.strip()
         dirty = subprocess.run(['git', 'status', '--porcelain'], cwd=REPO, capture_output=True, text=True,
                                check=True).stdout.strip()
@@ -423,6 +442,18 @@ def status(name):
 
 
 def main(argv):
+    if argv == ['--ci-groups']:
+        # TK-VAL-004. Run the catalog independently on the release runner and retain the same log format.
+        if str(REPO) not in sys.path:
+            sys.path.insert(0, str(REPO))
+        from toolkit.tools import group_evidence
+        cases = [case['test'] for row in group_evidence.definitions().values() for case in row['cases']]
+        if not cases:
+            return 2
+        return _run('release', [arg for case in cases for arg in ('-k', case)])
+    if argv == ['--ci']:
+        # Dedicated runner, synchronous to propagate the suite's exit status to Actions.
+        return _run('ci', [])
     if len(argv) >= 2 and argv[0] == '_run':
         return _run(argv[1], argv[2:])
     if len(argv) == 2 and argv[0] == '--status':

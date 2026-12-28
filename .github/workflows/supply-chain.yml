@@ -1,0 +1,155 @@
+name: supply-chain
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-maz-secrets:
+    # TK-SUP-002 (#211): the maz-secrets a main push signs is built here, where nothing but the checkout, the Rust
+    # toolchain check and cargo runs. The audit job runs upstream code (the service rebuild runs the Auth module's
+    # tests) and scanners on its host; a process they left behind could rewrite a binary built there before upload.
+    # Not measured yet: docs-check's Rust test and build steps took under 5 s (2026-12-14) once the toolchain was
+    # there, and the toolchain install was not timed. 30 min is a cap set by policy, to revise from this job's runs.
+    timeout-minutes: 30
+    runs-on: ubuntu-26.04
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the Rust toolchain against the support matrix
+        run: python3 -I toolkit/tools/check_rust_toolchain.py
+      - name: Build maz-secrets in a fresh target directory
+        id: build
+        run: |
+          # --offline: the workspace has no outside crate (supply_chain.py refuses one it has not fetched)
+          cargo build --locked --offline --release --manifest-path rust/Cargo.toml --target-dir "$RUNNER_TEMP/target"
+          mkdir "$RUNNER_TEMP/out"
+          install -m 755 "$RUNNER_TEMP/target/release/maz-secrets" "$RUNNER_TEMP/out/maz-secrets"
+          echo "digest=sha256:$(sha256sum "$RUNNER_TEMP/out/maz-secrets" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Retain the build to be audited and signed
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: maz-secrets-linux-amd64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/out/maz-secrets
+          if-no-files-found: error
+
+  audit:
+    # Policy limit includes locked rebuilds, direct and SBOM advisory scans.
+    timeout-minutes: 125
+    runs-on: ubuntu-26.04
+    needs: build-maz-secrets
+    permissions:
+      contents: read
+      actions: read  # to download the build of this run
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install locked dependencies
+        run: |
+          bash toolkit/tools/install.sh
+      - name: Use config digest image IDs
+        run: |
+          # Docker 29 fresh installs may expose the index digest as Id. The
+          # Kong archive pins the config digest. Only configure this disposable runner.
+          config=/etc/docker/daemon.json
+          sudo mkdir -p /etc/docker
+          if ! sudo test -f "$config"; then echo '{}' | sudo tee "$config" >/dev/null; fi
+          sudo jq '.features["containerd-snapshotter"] = false | .["storage-driver"] = "overlay2"' "$config" > "$RUNNER_TEMP/daemon.json"
+          sudo dockerd --validate --config-file "$RUNNER_TEMP/daemon.json"
+          sudo install -m 600 "$RUNNER_TEMP/daemon.json" "$config"
+          sudo systemctl restart docker
+          test "$(docker info --format '{{.Driver}}')" = overlay2
+
+      - name: Rebuild and verify service binaries
+        run: .venv/bin/python -I toolkit/tools/rebuild_services.py
+
+      - name: Take the build of maz-secrets made apart
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/prebuilt"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/prebuilt" \
+            --name "maz-secrets-linux-amd64-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+      - name: Check dependencies, pinned images and the build of maz-secrets
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # supply_chain.py takes this file in place of building one, and refuses it when its digest differs
+          MAZ_PREBUILT_MAZ_SECRETS: ${{ runner.temp }}/prebuilt/maz-secrets
+          MAZ_PREBUILT_SHA256: ${{ needs.build-maz-secrets.outputs.digest }}
+        run: bash toolkit/tools/supply-chain.sh "$RUNNER_TEMP/evidence" --images
+      - name: Verify evidence and report blocking components
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP/evidence"
+          jq -c . advisory-summary.json
+          sha256sum --check evidence.sha256
+          cat evidence.sha256 >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain evidence even for blocked runs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: supply-chain-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/evidence/*.json
+            ${{ runner.temp }}/evidence/*.sha256
+            ${{ runner.temp }}/evidence/base-commit
+            ${{ runner.temp }}/evidence/audit/*.json
+            !${{ runner.temp }}/evidence/secrets.json
+          if-no-files-found: error
+
+  provenance:
+    timeout-minutes: 10
+    needs: [build-maz-secrets, audit]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'chinchiang/MultiAgentZeta' && github.ref_protected
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # Only the digest crosses the boundary. No checkout, build or repository scripts here. The audit passing
+      # (needs) is what lets the digest of the build job be signed.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: maz-secrets
+          subject-digest: ${{ needs.build-maz-secrets.outputs.digest }}
+          create-storage-record: false
+
+  verify-attestation:
+    needs: [build-maz-secrets, provenance]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      attestations: read
+    steps:
+      - name: Verify the exact binary, signing workflow and source revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ needs.build-maz-secrets.outputs.digest }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "maz-secrets-linux-amd64-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          test "sha256:$(sha256sum maz-secrets | cut -d' ' -f1)" = "$EXPECTED"
+          gh attestation verify maz-secrets --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/supply-chain.yml" \
+            --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners

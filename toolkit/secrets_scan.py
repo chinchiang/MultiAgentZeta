@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import json
 import re
+import stat
 import sys
 import threading
 import time
@@ -29,7 +30,8 @@ from pathlib import Path
 from toolkit import control
 
 MIN_SALT_BYTES = 16  # minimum length of a project-level secret salt in the control zone
-RULE_VERSION = 'secret-rules-v4'  # v3: unquoted .env-style assigned secrets; v4: Supabase access tokens (sbp_)
+RULE_VERSION = 'secret-rules-v6'  # v3: unquoted .env; v4: sbp_; v5: quoted-key assigned_secret, general JWT, github_pat_;
+# v6 (#214): Stripe and Slack keys, bearer tokens, names in camel case (apiKey, authToken) or with a dash (x-api-key)
 VALIDITY = 'assumed_valid'  # TK-SEC-006: never verified, so never taken as expired
 TIME_LIMIT = 10.0  # seconds one scan may take before its result is not used (TK-SEC-002)
 FILE_LIMIT = 2 * 1024 * 1024  # bytes of one file that are scanned; a larger file is listed as not scanned
@@ -39,7 +41,12 @@ FILE_LIMIT = 2 * 1024 * 1024  # bytes of one file that are scanned; a larger fil
 # boundary before it and went unmasked.
 _B = r'(?<![A-Za-z0-9_])'
 _E = r'(?![A-Za-z0-9_])'
-_JWT = r'eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{10,}'
+_JWT = r'(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}'
+# The name an assigned secret is given: letters, digits, '_' and (v6) '-', so that x-api-key or --api-key is one name;
+# it starts where no name character stands before it. The words, '_' and '-' alike, and camel case run together.
+_NAME_START = r'(?<![A-Za-z0-9_-])'
+_WORDS = (r'SECRET|PASSWORD|PASSWD|PRIVATE[_-]?KEY|ACCESS[_-]?TOKEN|API[_-]?KEY|AUTH[_-]?TOKEN'
+          r'|SERVICE[_-]?ROLE[_-]?KEY')
 # (type, pattern, the group that is the secret). Order matters only where two rules could match one place.
 RULES = (
     ('private_key', re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----', re.S), 0),
@@ -47,15 +54,22 @@ RULES = (
     ('supabase_access_token', re.compile(_B + r'sbp_[A-Za-z0-9_]{20,}'), 0),  # a personal access token (#182)
     ('openai_key', re.compile(_B + r'sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}'), 0),
     ('google_api_key', re.compile(_B + r'AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])'), 0),
-    ('github_token', re.compile(_B + r'gh[pousr]_[A-Za-z0-9]{20,}'), 0),
+    ('github_token', re.compile(_B + r'(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,})'), 0),
     ('aws_access_key', re.compile(_B + r'AKIA[0-9A-Z]{16}' + _E), 0),
+    ('stripe_key', re.compile(_B + r'[sr]k_(?:live|test)_[A-Za-z0-9]{16,}'), 0),  # v6
+    ('slack_token', re.compile(_B + r'xox[abprs]-[A-Za-z0-9-]{10,}'), 0),  # v6
     ('jwt', re.compile(_JWT), 0),  # typed further by its payload, see _jwt_type
+    # v6: the token of an HTTP bearer credential, after the word authorization. A token that is a JWT is left to the
+    # jwt rule, which tells a public anon key from a secret one by its payload.
+    ('bearer_token', re.compile(r'(?i)' + _B + r'''authorization["']?[ \t]*[:=][ \t]*["']?bearer[ \t]+'''
+                                r'(?![A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9._~+/-]))'
+                                r'([A-Za-z0-9._~+/-]{16,}=*)'), 1),
     ('connection_password', re.compile(_B + r'(?i:[a-z][a-z0-9+.-]*)://[^\s:/@\'"]+:([^\s@/\'"]{4,})@'), 1),
     ('assigned_secret', re.compile(
-        r'(?i)' + _B + r'[A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|SERVICE_ROLE_KEY)[A-Z0-9_]*'
-        r'''\s*[:=]\s*["']([^"'\s<>]{12,})["']'''), 1),
+        r'(?i)' + _NAME_START + r'[A-Z0-9_-]*(?:' + _WORDS + r')[A-Z0-9_-]*'
+        r'''["']?\s*[:=]\s*["']([^"'\s<>]{12,})["']'''), 1),
     ('assigned_secret_unquoted', re.compile(
-        r'(?i)' + _B + r'[A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|SERVICE_ROLE_KEY)[A-Z0-9_]*'
+        r'(?i)' + _NAME_START + r'[A-Z0-9_-]*(?:' + _WORDS + r')[A-Z0-9_-]*'
         r'''[ \t]*=[ \t]*([^\s"'<>()\[\]{}$,;#]{12,})(?=[ \t]*(?:#|\r|\n|$))'''), 1),
 )
 # 〈定義：機密掃描與遮罩〉 掃描失敗 (TK-SEC-002): RULES define what each rule finds; five of them are not searched with their pattern.
@@ -68,13 +82,12 @@ RULES = (
 # goes on after that stretch. Their small patterns are the classes of RULES, with the same flags.
 _PEM_HEAD = re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----')
 _PEM_TAIL = re.compile(r'-----END [A-Z ]*PRIVATE KEY-----')
-_JWT_WHOLE = re.compile(_JWT)
-_TOKEN_RUN = re.compile(r'[A-Za-z0-9_-]*')
+_TOKEN_PART = re.compile(r'[A-Za-z0-9_-]+')
 _SCHEME = re.compile(_B + r'(?i:[a-z][a-z0-9+.-]*)')  # the earliest start of a scheme, to the end of its stretch
 _CREDENTIALS = re.compile(r'://[^\s:/@\'"]+:([^\s@/\'"]{4,})@')
-_NAME = re.compile(r'(?i)' + _B + r'[A-Z0-9_]+')  # a whole name: _B allows no start inside one
-_KEYWORD = re.compile(r'(?i)SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|SERVICE_ROLE_KEY')
-_ASSIGNED = re.compile(r'''\s*[:=]\s*["']([^"'\s<>]{12,})["']''')
+_NAME = re.compile(r'(?i)' + _NAME_START + r'[A-Z0-9_-]+')  # a whole name: no start inside one
+_KEYWORD = re.compile(r'(?i)' + _WORDS)
+_ASSIGNED = re.compile(r'''["']?\s*[:=]\s*["']([^"'\s<>]{12,})["']''')
 # assigned_secret_unquoted in three parts. Its value class holds '=' and every name character, so in
 # "SECRET=SECRET=…SECRET= x" each name reads the same value to the same end again (#171).
 _EQUALS = re.compile(r'[ \t]*=[ \t]*')
@@ -101,16 +114,22 @@ def _private_keys(text):
 
 
 def _jwts(text):
-    """(start, end, match) of RULES jwt. Its first part runs to the end of a stretch of token characters, the
-    same end for every "eyJ" in that stretch: when one fails, the later ones fail too."""
-    at = 0
-    while (start := text.find('eyJ', at)) != -1:
-        m = _JWT_WHOLE.match(text, start)
-        if m:
-            yield start, m.end(), m.group(0)
-            at = m.end()
-        else:
-            at = max(start + 1, _TOKEN_RUN.match(text, start).end())
+    """(start, end, match) of RULES jwt: three base64url segments separated by dots, not preceded by a token
+    character. Each maximal token run is visited at most three times, so the scan is linear in the text length."""
+    at, n = 0, len(text)
+    while (m1 := _TOKEN_PART.search(text, at)) is not None:
+        s1, e1 = m1.start(), m1.end()
+        if e1 - s1 >= 8 and e1 < n and text[e1] == '.':
+            m2 = _TOKEN_PART.match(text, e1 + 1)
+            if m2 and m2.end() - m2.start() >= 8 and m2.end() < n and text[m2.end()] == '.':
+                m3 = _TOKEN_PART.match(text, m2.end() + 1)
+                if m3 and m3.end() - m3.start() >= 10:
+                    yield s1, m3.end(), text[s1:m3.end()]
+                    at = m3.end()
+                    continue
+            at = e1 + 1
+            continue
+        at = e1 + 1 if e1 < n and text[e1] == '.' else e1
 
 
 def _connection_passwords(text):
@@ -427,7 +446,7 @@ def mask_tree(scanner, value):
 
 
 def kind_of(relative):
-    """The kind of a project file by its path: a build artifact (what a browser can download, with source maps),
+    """The kind of a project file by its path: a build artifact (including server output and source maps),
     a configuration file (with public environment files), or source."""
     parts = Path(relative).parts
     if any(p in BUILD_DIRS for p in parts[:-1]) or parts[-1].endswith('.map'):
@@ -435,23 +454,40 @@ def kind_of(relative):
     return 'config' if CONFIG_NAMES.search(parts[-1]) else 'source'
 
 
+def exposure(relative):
+    """TK-SEC-011. A path is an indication only. Confirming a download needs separate evidence."""
+    return 'potentially_exposed' if relative.startswith(('public/', '.next/static/', 'out/')) else 'unverified'
+
+
 def scan_project(scanner, project):
     """What the files of a project hold (TK-SEC-010, TK-SEC-011). Returns
 
       {'rule_version', 'ignored', 'files': {kind: files scanned}, 'not_scanned': [{'file', 'reason'}],
-       'findings': [{'type', 'file', 'kind', 'line', 'fingerprint', 'rule_version', 'validity', 'frontend'}]}
+       'findings': [{'type', 'file', 'kind', 'line', 'fingerprint', 'rule_version', 'validity', 'frontend', 'detection', 'exposure'}]}
 
     Every regular file under the project is read, whatever it is called: build output and source maps are
     scanned, not skipped. A file that cannot be read as text, or is too large, is listed and is not thereby
-    clean. A secret in a build artifact is in what a browser downloads: `frontend` says so. Raises ScanFailed."""
+    clean. The frontend flag marks potential exposure only. Raises ScanFailed."""
     root = Path(project)
+    if not root.is_dir():
+        raise ScanFailed('the project directory is unavailable')
     files, not_scanned, findings = dict.fromkeys(KINDS, 0), [], []
-    for path in sorted(p for p in root.rglob('*') if p.is_file() and not p.is_symlink()):
+
+    def failed_directory(error):
+        raise ScanFailed('a project directory could not be read') from error
+
+    paths = []
+    for folder, dirs, names in root.walk(on_error=failed_directory):
+        dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS]
+        paths.extend(folder / name for name in names)
+    for path in sorted(paths):
         relative = path.relative_to(root).as_posix()
-        if any(part in SKIPPED_DIRS for part in path.relative_to(root).parts):
-            continue
         try:
-            if path.stat().st_size > FILE_LIMIT:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                not_scanned.append({'file': relative, 'reason': 'not a regular file'})
+                continue
+            if info.st_size > FILE_LIMIT:
                 not_scanned.append({'file': relative, 'reason': f'larger than {FILE_LIMIT} bytes'})
                 continue
             text = path.read_text(encoding='utf-8')
@@ -460,7 +496,8 @@ def scan_project(scanner, project):
             continue
         kind = kind_of(relative)
         files[kind] += 1
-        findings += [{**hit, 'file': relative, 'kind': kind, 'frontend': kind == 'build_artifact'}
+        findings += [{**hit, 'file': relative, 'kind': kind, 'detection': 'detected',
+                      'exposure': exposure(relative), 'frontend': exposure(relative) == 'potentially_exposed'}
                      for hit in _checked(scanner, scanner.scan, text)]
     return {'rule_version': scanner.rule_version, 'ignored': [dict(i) for i in IGNORED],
             'skipped_directories': list(SKIPPED_DIRS), 'files': files, 'not_scanned': not_scanned, 'findings': findings}

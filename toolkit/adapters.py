@@ -20,13 +20,14 @@ from dataclasses import dataclass, replace
 import http.client
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 
 from toolkit import transport
 
 # TK-MOD-006: what a worker can come back with besides an answer. None of them is "nothing found".
-FAILURES = ('refusal', 'empty', 'truncated', 'rate_limited', 'timeout', 'unavailable', 'format_error')
+FAILURES = ('refusal', 'empty', 'truncated', 'rate_limited', 'timeout', 'unavailable', 'format_error', 'model_mismatch')
 
 
 class ProbeUndetermined(Exception):
@@ -43,6 +44,7 @@ class Answer:
     detail: str = ''
     dispatched: bool = True
     usage: tuple[int, int, int] | None = None  # total input, cached input, generated (including thoughts)
+    model: str | None = None  # the model the response says answered it (#222); None when it says none
 
 
 def final_content(response):
@@ -104,6 +106,14 @@ class Replay:
         return final_content(self.responses[request['task']['id']])
 
 
+# TK-MOD-007 (〈定義：模型審查的最小路徑〉 應答模型, #223): what may follow the registered model id in the name of the
+# model that answered: a date, or a numeric version with or without a v, in ASCII digits ([0-9], not \d, which takes
+# any script's digits). A longer name of the same family (gpt-6.1-sol-mini) is another model.
+ANSWERING_SUFFIX = r'(?:-[0-9]{4}-[0-9]{2}-[0-9]{2}|-v?[0-9]+(?:\.[0-9]+)*)?'
+
+# Bytes of an HTTP error body that are read: set by policy; it only has to tell refusals apart (#214).
+ERROR_BODY_LIMIT = 4096
+
 class _RestAdapter:
     """What the real provider adapters share: one bounded HTTPS request per call, the capability probe and the
     mapping of transport failures to the outcomes of TK-MOD-006. A provider adapter supplies its credential
@@ -113,6 +123,9 @@ class _RestAdapter:
     repository_access = 'none'
     KEY_ENV = ''
     PROBE_MAX_OUTPUT = 1024
+    MODEL_FIELD = 'model'  # where the response names the model that answered it (#222)
+    TAKES_REFUSED_KEYWORDS = False  # #227: whether it takes out what its entry's structured_output.refused_keywords lists
+    refused_keywords = frozenset()
 
     def __init__(self, model_id, *, api_key=None, endpoint, timeout=60.0, opener=None):
         self.model_id = model_id
@@ -131,12 +144,20 @@ class _RestAdapter:
 
     @staticmethod
     def _error_body(error):
-        """The start of what the provider said with an HTTP error (at most 4096 bytes, as text), or '' when it cannot
-        be read: what it says is read to tell refusals apart, never trusted further."""
+        """The start of what the provider said with an HTTP error (at most ERROR_BODY_LIMIT bytes, as text), or ''
+        when it cannot be read: what it says is read to tell refusals apart, never trusted further. It is read
+        before anything is masked, so a body the limit cuts loses its last word, which the cut may have split, and
+        says it was cut: a secret across the limit keeps no part of itself too short for a rule to find (#214)."""
         try:
-            return error.read(4096).decode('utf-8', 'replace')
+            raw = error.read(ERROR_BODY_LIMIT + 1)
         except (OSError, http.client.HTTPException):
             return ''
+        text = raw[:ERROR_BODY_LIMIT].decode('utf-8', 'replace')
+        if len(raw) <= ERROR_BODY_LIMIT:
+            return text
+        whole = text if text[-1:].isspace() else text[:max(text.rfind(c) for c in ' \t\r\n') + 1]
+        whole = whole.rstrip()
+        return whole + ' [cut]' if whole else ''
 
     def credential_tag(self, salt):
         """What this adapter's credential is known by in the control zone's capability verification record
@@ -174,7 +195,7 @@ class _RestAdapter:
         if answer.outcome != 'answered':
             raise ProbeUndetermined(f'the probe got no final content: {answer.outcome}')
         try:
-            parsed = json.loads(answer.content)
+            parsed = transport.loads_bounded(answer.content)
             structured = isinstance(parsed, dict) and parsed.get('ok') is True
         except (ValueError, RecursionError):
             structured = False
@@ -185,6 +206,20 @@ class _RestAdapter:
         """The same complete wire payload is bounded before reservation and sent by review()."""
         return json.dumps(self._build_payload(request)).encode('utf-8')
 
+    def _confirmed(self, answer, body):
+        """answer, unless the response does not confirm it came from this adapter's model (#222, TK-MOD-007): a
+        provider or its proxy may hand the request to another model, whose answer is none of the registered one's.
+        A name confirms it when it is the model id, or the model id and a date or version (ANSWERING_SUFFIX).
+        Every response that was read is checked, whatever it came to (〈定義：模型審查的最小路徑〉 應答模型)."""
+        model = body.get(self.MODEL_FIELD) if isinstance(body, dict) else None
+        named = isinstance(model, str) and model
+        if named and re.fullmatch(re.escape(self.model_id) + ANSWERING_SUFFIX, model):
+            return replace(answer, model=model)
+        # whatever the response came to, it is said too; the registered model first, before a long name is cut
+        who = f'answered by {model}' if named else 'the response names no model'
+        return Answer('model_mismatch', detail=f'{self.model_id} was asked for; {who} (the response: {answer.outcome})',
+                      usage=answer.usage, model=model if named else None)
+
     def review(self, request):
         if not self._api_key:
             return Answer('unavailable', detail=f'model capability check failed: {self.KEY_ENV} is not configured '
@@ -193,7 +228,7 @@ class _RestAdapter:
             with self._exchange(self._request(self.encode_request(request))) as resp:
                 raw = transport.read_bounded(resp)
             body = transport.loads_bounded(raw)  # nested too deeply: RecursionError on every stack
-            return replace(self.parse_provider_response(body), usage=self._usage(body))
+            return self._confirmed(replace(self.parse_provider_response(body), usage=self._usage(body)), body)
         except urllib.error.HTTPError as e:
             with e:
                 if e.code == 429:
@@ -211,6 +246,28 @@ class _RestAdapter:
             return Answer('format_error', detail='provider body is nested too deeply to read')
         except (urllib.error.URLError, http.client.HTTPException, ValueError, OSError) as e:
             return Answer('unavailable', detail=f'provider error: {type(e).__name__}')
+
+
+def without_keywords(schema, refused, also=lambda key, value: False):
+    """The schema without the keywords a provider refuses (and those `also` picks out), at every depth. The keys of
+    `properties` are names, not keywords; enum, const, default and required hold values, not schemas. Leaving a
+    constraint out only widens what the provider is guided to: the answer is checked against the whole internal
+    format afterwards, which no adapter relaxes (TK-MOD-003)."""
+    if isinstance(schema, list):
+        return [without_keywords(s, refused, also) for s in schema]
+    if not isinstance(schema, dict):
+        return schema
+    kept = {}
+    for key, value in schema.items():
+        if key in refused or also(key, value):
+            continue
+        if key == 'properties' and isinstance(value, dict):
+            kept[key] = {name: without_keywords(prop, refused, also) for name, prop in value.items()}
+        elif key in ('enum', 'const', 'default', 'required'):
+            kept[key] = value
+        else:
+            kept[key] = without_keywords(value, refused, also)
+    return kept
 
 
 def _prompt_text(request):
@@ -234,6 +291,7 @@ class GeminiAdapter(_RestAdapter):
     """
     adapter_id = 'gemini-rest-v1'
     family = 'gemini'
+    MODEL_FIELD = 'modelVersion'  # generateContent's name for the model that answered
     KEY_ENV = 'GEMINI_API_KEY'
 
     def __init__(self, model_id='gemini-3-flash-preview', *, api_key=None, endpoint=None, timeout=60.0, opener=None):
@@ -327,14 +385,109 @@ class GeminiAdapter(_RestAdapter):
         return prompt, cached, response + thoughts
 
 
+# 〈定義：模型審查的最小路徑〉 供應商轉換 (TK-MOD-003, #228). OpenAI Structured Outputs, strict mode (read 2026-12-27,
+# design notes §4.1 [R66]): every property is required and
+# every object has additionalProperties false; allOf, not, dependentRequired, dependentSchemas, if, then and else
+# return an error. uniqueItems, $schema and $id are not among the keywords listed as supported, and are left out too.
+STRICT_REFUSED = frozenset({'allOf', 'not', 'dependentRequired', 'dependentSchemas', 'if', 'then', 'else',
+                            'uniqueItems', '$schema', '$id'})
+
+
+def _accepts_null(schema):
+    """Whether a schema lets a value be null: an empty schema, a type or enum that names null, a const null, or an
+    anyOf with a branch that does. Any other schema is taken not to, which at worst makes it nullable twice."""
+    if schema is True or schema == {}:
+        return True
+    if not isinstance(schema, dict):
+        return False
+    if 'const' in schema:
+        return schema['const'] is None
+    if 'enum' in schema and None not in schema['enum']:
+        return False
+    kind = schema.get('type')
+    if kind is not None:
+        return kind == 'null' or (isinstance(kind, list) and 'null' in kind)
+    if 'enum' in schema:
+        return True
+    return isinstance(schema.get('anyOf'), list) and any(_accepts_null(s) for s in schema['anyOf'])
+
+
+def _nullable(schema):
+    """The schema, also letting a value be null: null added to its type (and to its enum, when it has one), or to
+    its enum, or else the schema as one branch of an anyOf with null."""
+    if 'type' in schema:
+        kinds = schema['type'] if isinstance(schema['type'], list) else [schema['type']]
+        out = {**schema, 'type': kinds if 'null' in kinds else [*kinds, 'null']}
+        if 'enum' in schema and None not in schema['enum']:
+            out['enum'] = [*schema['enum'], None]
+        return out
+    if 'enum' in schema:
+        return {**schema, 'enum': [*schema['enum'], *(() if None in schema['enum'] else (None,))]}
+    return {'anyOf': [schema, {'type': 'null'}]}
+
+
+def strict_schema(schema):
+    """The schema in OpenAI's strict subset (#228, TK-MOD-003): without the keywords of STRICT_REFUSED; every
+    property of every object required and every object closed to other properties; and a property that was optional
+    and took no null now takes one, which stands for its absence (without_added_nulls takes it out of the answer).
+    This is the OpenAI adapter's conversion, not a format common to every provider. Leaving a constraint out only
+    widens what the provider is guided to: the answer is checked against the whole internal format afterwards."""
+    def walk(node):
+        if isinstance(node, list):
+            return [walk(s) for s in node]
+        if not isinstance(node, dict):
+            return node
+        out = {}
+        for key, value in node.items():
+            if key == 'properties' and isinstance(value, dict):
+                out[key] = {name: walk(prop) for name, prop in value.items()}
+            elif key in ('enum', 'const', 'default', 'required'):
+                out[key] = value
+            else:
+                out[key] = walk(value)
+        if isinstance(out.get('properties'), dict):
+            required = set(node.get('required', ()))
+            out['properties'] = {name: prop if name in required or _accepts_null(node['properties'][name])
+                                 else _nullable(prop) for name, prop in out['properties'].items()}
+            out['required'] = list(out['properties'])
+            out['additionalProperties'] = False
+        elif out.get('type') == 'object':
+            out['additionalProperties'] = False
+        return out
+    return walk(without_keywords(schema, STRICT_REFUSED))
+
+
+def without_added_nulls(value, schema, taken):
+    """value without the nulls strict_schema let in (#228): a null in a property that the internal schema leaves
+    optional and that takes no null there stands for the property's absence, and is taken out; its path is added
+    to `taken`. A null the internal format takes (cwe_id, a location's symbol) stays, and so does every other
+    value, which the internal format then checks as it stands (TK-MOD-003)."""
+    def walk(node, sub, path):
+        if isinstance(node, list) and isinstance(sub, dict) and isinstance(sub.get('items'), dict):
+            return [walk(v, sub['items'], (*path, i)) for i, v in enumerate(node)]
+        if isinstance(node, dict) and isinstance(sub, dict) and isinstance(sub.get('properties'), dict):
+            props, required = sub['properties'], set(sub.get('required', ()))
+            kept = {}
+            for key, v in node.items():
+                if key in props and v is None and key not in required and not _accepts_null(props[key]):
+                    taken.append((*path, key))
+                    continue
+                kept[key] = walk(v, props[key], (*path, key)) if key in props else v
+            return kept
+        return node
+    return walk(value, schema, ())
+
+
 class OpenAIAdapter(_RestAdapter):
     """Real provider adapter for the OpenAI Responses API (TK-MOD-003, TK-MOD-008; design notes §4.1).
 
-    Structured output is `text.format` of type `json_schema` without forced tool calling (TK-MOD-008). The
-    internal output format uses keywords and optional fields outside the strict subset, so it is sent with
-    `strict: false`: the provider is guided by it, and the answer is checked against the internal format
-    afterwards, which no adapter relaxes (TK-MOD-003). `store: false` keeps the response from being stored for
-    later retrieval; `service_tier: default` keeps the request at the registered standard rates.
+    Structured output is `text.format` of type `json_schema` without forced tool calling (TK-MOD-008), sent with
+    `strict: true` in the strict subset (strict_schema, #228): with `strict: false` the format only guided the model,
+    and gpt-6.2-sol left out a required field or gave one line number for two in every candidate. The nulls the
+    subset lets into a field the internal format leaves optional are taken out of the answer (without_added_nulls)
+    before it is checked against the whole internal format, which no adapter relaxes (TK-MOD-003). `store: false`
+    keeps the response from being stored for later retrieval; `service_tier: default` keeps the request at the
+    registered standard rates.
     """
     adapter_id = 'openai-responses-v1'
     family = 'openai'
@@ -354,7 +507,8 @@ class OpenAIAdapter(_RestAdapter):
             'max_output_tokens': max_output_tokens,
             'store': False,
             'service_tier': 'default',
-            'text': {'format': {'type': 'json_schema', 'name': schema_name, 'schema': schema, 'strict': False}},
+            'text': {'format': {'type': 'json_schema', 'name': schema_name, 'schema': strict_schema(schema),
+                                'strict': True}},
         }
 
     def _build_payload(self, request):
@@ -375,6 +529,25 @@ class OpenAIAdapter(_RestAdapter):
         if code == 400:  # the request itself was refused: the structured-output parameters
             return 'structured_output'
         return None
+
+    def review(self, request):
+        """The answer, with the nulls the strict subset let in taken out before the internal format checks it
+        (without_added_nulls; 〈定義：模型審查的最小路徑〉 供應商轉換, TK-MOD-003, #228). An answer that is not JSON
+        (or nested deeper than transport.loads_bounded reads), or that has none of those nulls, is given back as the
+        provider wrote it, and the internal format judges it as it stands."""
+        answer = super().review(request)
+        if answer.outcome != 'answered':
+            return answer
+        try:
+            parsed = transport.loads_bounded(answer.content)
+        except (ValueError, RecursionError):  # not JSON: the internal format says so (TK-MOD-003)
+            return answer
+        taken = []
+        restored = without_added_nulls(parsed, request['output_format'], taken)
+        if not taken:
+            return answer
+        # read by loads_bounded, so at most its 900 levels deep: json.dumps writes that back on every stack
+        return replace(answer, content=json.dumps(restored, ensure_ascii=False))
 
     @staticmethod
     def parse_provider_response(body):
@@ -461,22 +634,8 @@ class ClaudeAdapter(_RestAdapter):
 
     @classmethod
     def _supported(cls, schema):
-        """The schema without the keywords the provider refuses. The keys of `properties` are names, not keywords."""
-        if isinstance(schema, list):
-            return [cls._supported(s) for s in schema]
-        if not isinstance(schema, dict):
-            return schema
-        kept = {}
-        for key, value in schema.items():
-            if key in cls._REFUSED_KEYWORDS or (key == 'minItems' and value not in (0, 1)):
-                continue
-            if key == 'properties' and isinstance(value, dict):
-                kept[key] = {name: cls._supported(prop) for name, prop in value.items()}
-            elif key in ('enum', 'const', 'default', 'required'):
-                kept[key] = value
-            else:
-                kept[key] = cls._supported(value)
-        return kept
+        """The schema without the keywords the provider refuses, and without a minItems other than 0 or 1."""
+        return without_keywords(schema, cls._REFUSED_KEYWORDS, lambda key, value: key == 'minItems' and value not in (0, 1))
 
     def _payload(self, text, max_tokens, schema):
         return {
@@ -554,6 +713,117 @@ class ClaudeAdapter(_RestAdapter):
         return prompt + read, read, output
 
 
+class OpenAICompatAdapter(_RestAdapter):
+    """Real provider adapter for OpenAI Chat Completions-compatible self-hosted/intranet endpoints
+    (vLLM, LM Studio, LiteLLM, SGLang; TK-MOD-003, TK-MOD-004, TK-MOD-006, TK-MOD-008).
+
+    Uses `/v1/chat/completions` with `response_format` of type `json_schema` (`strict: false` because
+    the internal review schema has optional fields; the toolkit validates the full schema afterwards).
+    Reasoning fields (`reasoning_content`, `reasoning`) are never treated as the final answer (TK-MOD-004).
+    """
+    adapter_id = 'openai-compat-v1'
+    family = 'openai-compat'
+    TAKES_REFUSED_KEYWORDS = True
+    KEY_ENV = 'OPENAI_COMPAT_API_KEY'
+    DEFAULT_MODEL = 'local-served-model'
+    DEFAULT_ENDPOINT = 'http://127.0.0.1:8000/v1/chat/completions'
+
+    def __init__(self, model_id=None, *, api_key=None, endpoint=None, timeout=60.0, opener=None,
+                 reasoning_effort=None, refused_keywords=()):
+        # #227: what the service's structured output refuses, from the registry entry (structured_output)
+        self.refused_keywords = frozenset(refused_keywords)
+        resolved_model = model_id or os.environ.get('OPENAI_COMPAT_MODEL_ID') or self.DEFAULT_MODEL
+        resolved_endpoint = endpoint or os.environ.get('OPENAI_COMPAT_BASE_URL') or self.DEFAULT_ENDPOINT
+        self.reasoning_effort = (reasoning_effort if reasoning_effort is not None
+                                 else os.environ.get('OPENAI_COMPAT_REASONING_EFFORT') or None)
+        super().__init__(resolved_model, api_key=api_key, timeout=timeout, opener=opener,
+                         endpoint=resolved_endpoint)
+
+    def _headers(self):
+        return {'Content-Type': 'application/json', 'Authorization': f'Bearer {self._api_key}'}
+
+    def _payload(self, text, max_tokens, schema_name, schema):
+        body = {
+            'model': self.model_id,
+            'messages': [{'role': 'user', 'content': text}],
+            'max_tokens': max_tokens,
+            'temperature': 0,
+            'response_format': {
+                'type': 'json_schema',
+                'json_schema': {'name': schema_name, 'strict': False, 'schema': schema},
+            },
+        }
+        if self.reasoning_effort:
+            body['reasoning_effort'] = self.reasoning_effort
+        return body
+
+    def _build_payload(self, request):
+        return self._payload(_prompt_text(request), request['max_output_tokens'], 'review_output',
+                             without_keywords(request['output_format'], self.refused_keywords))
+
+    def probe_payload(self):
+        """TK-MOD-011: nothing of the project under test; the model is part of the payload."""
+        return self._payload(_PROBE_PROMPT, self.PROBE_MAX_OUTPUT, 'probe', _PROBE_SCHEMA)
+
+    @staticmethod
+    def _probe_refusal(code, said):
+        """Which of the three checks a refused probe settles as False, or None when it settles none."""
+        lower = said.lower()
+        if code == 401:
+            return 'account_available'
+        if code == 403:
+            if 'model' in lower and ('not available' in lower or 'invalid' in lower or 'access_denied' in lower):
+                return 'model_exists'
+            return 'account_available'
+        if code == 404 or (code == 400 and 'model_not_found' in lower):
+            return 'model_exists'
+        if code in (400, 422):
+            return 'structured_output'
+        return None
+
+    @staticmethod
+    def parse_provider_response(body):
+        """Translate a Chat Completions JSON response into an Answer (TK-MOD-004, TK-MOD-006)."""
+        if not isinstance(body, dict):
+            return Answer('format_error', detail='provider body is not a JSON object')
+        choices = body.get('choices')
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            return Answer('format_error', detail='provider response has no choices')
+        choice = choices[0]
+        msg = choice.get('message')
+        if not isinstance(msg, dict):
+            return Answer('format_error', detail='provider choice has no message object')
+        refusal = msg.get('refusal')
+        if isinstance(refusal, str) and refusal.strip():
+            return Answer('refusal', detail=refusal.strip())  # masked, then cut, by model_review (#214)
+        finish = choice.get('finish_reason')
+        if finish == 'content_filter':
+            return Answer('refusal', detail='provider filtered the response')
+        if finish == 'length':
+            return Answer('truncated', detail='the response stopped at max_tokens')
+        if finish != 'stop':
+            return Answer('format_error', detail=f'provider finish_reason is {finish!r}, not stop')
+        content = msg.get('content')
+        if not isinstance(content, str):
+            return Answer('format_error', detail='provider message content is not a string')
+        if not content.strip():
+            return Answer('empty', detail='provider response contained no text')
+        return Answer('answered', content)
+
+    @staticmethod
+    def _usage(body):
+        """TK-BUD-001: account only for complete, consistent token usage."""
+        usage = body.get('usage') if isinstance(body, dict) else None
+        if not isinstance(usage, dict):
+            return None
+        prompt, completion = usage.get('prompt_tokens'), usage.get('completion_tokens')
+        details = usage.get('prompt_tokens_details')
+        cached = details.get('cached_tokens', 0) if isinstance(details, dict) else 0
+        if not all(type(n) is int and n >= 0 for n in (prompt, cached, completion)) or cached > prompt:
+            return None
+        return prompt, cached, completion
+
+
 # The real adapters by the provider of a registry entry: what `--model` can dispatch to.
 # A provider added here also changes (0e01cbc added OpenAI, 31de8c4 Claude; 220377c added what 31de8c4 missed):
 #   - toolkit/model-registry.json: its entry, adapter_version equal to the adapter's adapter_id, pricing.source;
@@ -566,4 +836,15 @@ class ClaudeAdapter(_RestAdapter):
 #     test_real_adapter.py): the request, the response, the capability probe, the command line, LiveProvider
 #     (TK-MOD-009);
 #   - its first live run: toolkit/tools/capture_live.py keeps the responses as fixtures (CODING_STANDARDS.md rule 22).
-PROVIDERS = {'google-gemini': GeminiAdapter, 'openai': OpenAIAdapter, 'anthropic': ClaudeAdapter}
+PROVIDERS = {'google-gemini': GeminiAdapter, 'openai': OpenAIAdapter, 'anthropic': ClaudeAdapter,
+             'local-vllm': OpenAICompatAdapter, 'openai-compat': OpenAICompatAdapter}  # an intranet LiteLLM, say
+
+
+def for_entry(entry, **options):
+    """The adapter of a registry entry, its endpoint resolved (model_registry.with_endpoint): its provider's class,
+    for its model and endpoint. The keywords an OpenAI-compatible service refuses come from the entry's
+    structured_output.refused_keywords (#227, TK-MOD-010); no other adapter takes them."""
+    adapter_class = PROVIDERS[entry['provider']]
+    if adapter_class.TAKES_REFUSED_KEYWORDS:
+        options.setdefault('refused_keywords', (entry.get('structured_output') or {}).get('refused_keywords') or ())
+    return adapter_class(model_id=entry['model_id'], endpoint=entry['endpoint'], **options)

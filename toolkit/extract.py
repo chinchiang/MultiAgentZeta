@@ -295,6 +295,153 @@ def _qualified(name):
     return f'{_unquote(m.group(1))}.{_unquote(m.group(2))}' if m else None
 
 
+# 〈定義：審查任務的單位〉 被引用的表 (#230): the tables a policy condition reads after FROM or JOIN, for the slice of
+# a database task. They are read from the condition of a policy fact when the slice is assembled, and are no
+# CodeFact of their own, so the extraction rule (RULE) is unchanged; REFERENCES_RULE names this reading, and is in
+# every database slice.
+REFERENCES_RULE = 'from-join-v1'
+# TABLE is a reserved word: in a condition it is only ever the TABLE command (after a parenthesis, UNION, WITH ...)
+_FROM_OR_JOIN = _re(rf'{_START}(?:(from|join)|(table)){_END}', re.I)
+_ROWS_FROM = _re(rf'\s*rows\s+from{_END}', re.I)  # ROWS FROM (functions): its FROM reports the functions
+_SUBQUERY = _re(rf'\s*(select|values|with|table){_END}', re.I)
+_ONLY = _re(rf'\s*only{_END}', re.I)
+_LATERAL = _re(rf'\s*lateral{_END}', re.I)
+_TABLE_REF = _re(rf'\s*({_IDENT}(?:\s*\.\s*{_IDENT})?)')
+_MORE_PARTS = _re(r'\s*\.')
+# where the items of a FROM end, at its own depth
+_FROM_ENDS = _re(rf'{_START}(?:where|group|having|order|limit|offset|fetch|for|window|union|intersect|except|returning){_END}',
+                 re.I)
+
+
+def _keywords_only(text):
+    """text with its strings, $-quoted bodies and quoted identifiers blanked ('~', every position kept), so that a
+    keyword or comma inside one is not seen; None when one is never closed."""
+    out, i = [], 0
+    while i < len(text):
+        end = _quoted_end(text, i)
+        if end == -1:
+            return None
+        if end is None:
+            out.append(text[i])
+            i += 1
+        else:
+            out.append('~' * (end - i))
+            i = end
+    return ''.join(out)
+
+
+def _after_distinct(masked, at):
+    """Whether the word before `at`, past any space, is DISTINCT: IS [NOT] DISTINCT FROM compares values and reads
+    no table. It looks back over the space only, so each FROM costs what is before it up to the word."""
+    i = at
+    while i > 0 and masked[i - 1] in SPACE:
+        i -= 1
+    word = masked[max(0, i - 8):i]
+    return word.lower() == 'distinct' and (i - 8 == 0 or not _is_word(masked[i - 9]))
+
+
+def _froms_that_list(masked, starts):
+    """Of the FROMs whose items start at `starts` (ascending), those that list more than one item: a comma at the
+    FROM's own depth before the clause after it (WHERE, GROUP BY, ...), the parenthesis that closes its subquery,
+    or the end. A comma after a JOIN's ON counts too: it is still that FROM's list. One pass over the text."""
+    listed, open_at, depth, k = set(), {}, 0, 0
+    for i, c in enumerate(masked):
+        while k < len(starts) and starts[k] == i:
+            open_at[depth] = starts[k]
+            k += 1
+        if c == '(':
+            depth += 1
+        elif c == ')':
+            open_at.pop(depth, None)
+            depth = max(depth - 1, 0)
+        elif depth in open_at and c == ',':
+            listed.add(open_at.pop(depth))
+        elif depth in open_at and _FROM_ENDS.match(masked, i):
+            open_at.pop(depth)
+    return listed
+
+
+def referenced_tables(condition):
+    """(tables, unread) of a policy condition (#230): the schema-qualified tables it reads after FROM or JOIN, each
+    once, in the order first read; and, for each FROM or JOIN it could not read, why.
+
+    A FROM or JOIN followed by a parenthesis and SELECT, VALUES, WITH or TABLE is a subquery, whose own FROM is
+    read where it stands; the TABLE command is read wherever it stands (after a parenthesis, UNION, WITH ...);
+    ROWS FROM lists functions, which its inner FROM reports; followed by a parenthesis and a name, a nested join, whose first table is read there and
+    the rest after their JOIN. ONLY before the name is passed over; LATERAL before a subquery too. What is unread
+    is said, never passed over (TK-ARC-004): a FROM or JOIN with no name after it (SUBSTRING(x FROM 2) is one),
+    a function after it (LATERAL with no subquery is one), a name without a schema (EXTRACT(YEAR FROM a column),
+    TRIM(BOTH FROM x) and a WITH query's name are ones too: the rule cannot tell), a name of more than two parts
+    or longer than PostgreSQL keeps, a parenthesis it does not read, a FROM that lists more than one item (the
+    first is read, and those after JOIN), and a string that is never closed. The reasons hold no text of the
+    condition."""
+    if not condition:
+        return [], []
+    masked = _keywords_only(condition)
+    if masked is None:
+        return [], ['a string or quoted name in the condition is never closed']
+    tables, unread = [], []
+
+    def read_at(word, at):
+        if _ROWS_FROM.match(masked, at):
+            return
+        lateral = _LATERAL.match(masked, at)
+        if lateral:
+            at = lateral.end()
+        if masked[at:].lstrip(SPACE).startswith('('):
+            inside = at + (len(masked[at:]) - len(masked[at:].lstrip(SPACE))) + 1
+            if _SUBQUERY.match(masked, inside):
+                return
+            if lateral or masked[inside:].lstrip(SPACE).startswith('('):
+                unread.append(f'{word} is followed by a parenthesis the rule does not read')
+                return
+            at = inside  # a nested join: its first table
+        elif lateral:
+            unread.append(f'{word} is followed by a function, not a table')
+            return
+        return read_name(word, at)
+
+    def read_name(word, at):
+        only = _ONLY.match(masked, at)
+        if only:
+            at = only.end()
+        ref = _TABLE_REF.match(condition, at)
+        if not ref:
+            unread.append(f'{word} is not followed by a table name')
+            return
+        if condition[ref.end():].lstrip(SPACE).startswith('('):
+            unread.append(f'{word} is followed by a function, not a table')
+            return
+        if _MORE_PARTS.match(condition, ref.end()):
+            unread.append(f'a table after {word} has a name of more than two parts')
+            return
+        try:
+            name = _qualified(ref.group(1))
+        except _NameTooLong:
+            unread.append(f'a table after {word} has a name longer than PostgreSQL keeps')
+            return
+        if name is None:
+            unread.append(f'{word} is followed by a name without a schema: a table it cannot place, or no table')
+            return
+        if name not in tables:
+            tables.append(name)
+
+    froms = []
+    for m in _FROM_OR_JOIN.finditer(masked):
+        if m.group(2):
+            read_name('TABLE', m.end())
+            continue
+        word = m.group(1).upper()
+        if word == 'FROM' and _after_distinct(masked, m.start()):
+            continue
+        read_at(word, m.end())
+        if word == 'FROM':
+            froms.append(m.end())
+    unread += ['FROM lists more than one item: only the first, and those after JOIN, are read'] * len(
+        _froms_that_list(masked, froms))
+    return tables, unread
+
+
 _NO_SCHEMA = 'table name has no schema'
 _UNTRACKED = 'statement changes a table or policy that is not tracked'
 _ALTER_TABLE = _re(

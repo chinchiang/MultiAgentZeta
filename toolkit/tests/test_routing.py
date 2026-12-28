@@ -79,6 +79,22 @@ class DataRoutingTests(unittest.TestCase):
         )
         self.assertTrue(local_ok['allowed'])
 
+    def test_network_allowlist_enforces_scheme_and_rejects_userinfo(self):
+        allow = {'providers': ['google-gemini'], 'hosts': ['generativelanguage.googleapis.com', '127.0.0.1']}
+        for bad_url in (
+            'file://generativelanguage.googleapis.com/etc/passwd',
+            'http://generativelanguage.googleapis.com/v1/models',
+            'https://user:pass@generativelanguage.googleapis.com/v1/models',
+            'ftp://generativelanguage.googleapis.com/v1/models',
+        ):
+            with self.subTest(url=bad_url):
+                entry = {**copy.deepcopy(self.gemini), 'endpoint': bad_url}
+                res = routing.decide_route('public_approved_sample', entry, allowlist=allow)
+                self.assertFalse(res['allowed'])
+                self.assertIn('TK-RTE-005', res['reason'])
+        loopback_http = {**copy.deepcopy(self.gemini), 'endpoint': 'http://127.0.0.1:8080/v1'}
+        self.assertTrue(routing.decide_route('public_approved_sample', loopback_http, allowlist=allow)['allowed'])
+
 
 if __name__ == '__main__':
     unittest.main()

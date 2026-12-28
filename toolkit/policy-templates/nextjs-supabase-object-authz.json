@@ -1,7 +1,7 @@
 {
   "_說明": "S2 預設政策範本（〈定義：需求來源〉、TK-REQ-008）。只由工具包提供；內容改變時須升 version，並通過 self_acceptance 的樣本。",
   "policy_template_id": "nextjs-supabase-object-authz",
-  "version": "2",
+  "version": "5",
   "stack": {
     "framework": "nextjs",
     "baas": "supabase"
@@ -18,7 +18,7 @@
       "id": "S2-TENANT-ISOLATION",
       "statement": "租戶間預設完全隔離。",
       "rule": "deny",
-      "actors": "user of another tenant",
+      "actors": "a user who, at the time of access, is not a member of the resource's tenant, a former member owner included; and an owner who moves a resource to another tenant, even one they are a member of: a user does not change the tenant of a resource",
       "impact": ["cross_tenant"]
     },
     {
@@ -36,7 +36,8 @@
       "vulnerable",
       "patched",
       "legit",
-      "lax-update-policy"
+      "lax-update-policy",
+      "owner-only-policies"
     ],
     "cases": [
       {
@@ -53,7 +54,8 @@
           "vulnerable": "failed",
           "patched": "passed",
           "legit": "passed",
-          "lax-update-policy": "passed"
+          "lax-update-policy": "passed",
+          "owner-only-policies": "passed"
         }
       },
       {
@@ -71,7 +73,8 @@
           "vulnerable": "failed",
           "patched": "passed",
           "legit": "passed",
-          "lax-update-policy": "passed"
+          "lax-update-policy": "passed",
+          "owner-only-policies": "passed"
         }
       },
       {
@@ -89,7 +92,8 @@
           "vulnerable": "failed",
           "patched": "passed",
           "legit": "passed",
-          "lax-update-policy": "passed"
+          "lax-update-policy": "passed",
+          "owner-only-policies": "passed"
         }
       },
       {
@@ -109,7 +113,8 @@
           "vulnerable": "passed",
           "patched": "passed",
           "legit": "passed",
-          "lax-update-policy": "passed"
+          "lax-update-policy": "passed",
+          "owner-only-policies": "passed"
         }
       },
       {
@@ -126,7 +131,8 @@
           "vulnerable": "passed",
           "patched": "passed",
           "legit": "passed",
-          "lax-update-policy": "passed"
+          "lax-update-policy": "passed",
+          "owner-only-policies": "passed"
         }
       },
       {
@@ -144,7 +150,8 @@
           "vulnerable": "passed",
           "patched": "passed",
           "legit": "passed",
-          "lax-update-policy": "passed"
+          "lax-update-policy": "passed",
+          "owner-only-policies": "passed"
         }
       },
       {
@@ -162,7 +169,8 @@
           "vulnerable": "passed",
           "patched": "passed",
           "legit": "passed",
-          "lax-update-policy": "passed"
+          "lax-update-policy": "passed",
+          "owner-only-policies": "passed"
         }
       },
       {
@@ -182,7 +190,8 @@
           "vulnerable": "passed",
           "patched": "passed",
           "legit": "passed",
-          "lax-update-policy": "passed"
+          "lax-update-policy": "passed",
+          "owner-only-policies": "passed"
         }
       },
       {
@@ -200,7 +209,8 @@
           "vulnerable": "passed",
           "patched": "passed",
           "legit": "passed",
-          "lax-update-policy": "passed"
+          "lax-update-policy": "passed",
+          "owner-only-policies": "passed"
         }
       },
       {
@@ -218,7 +228,8 @@
           "vulnerable": "passed",
           "patched": "passed",
           "legit": "passed",
-          "lax-update-policy": "passed"
+          "lax-update-policy": "passed",
+          "owner-only-policies": "passed"
         }
       },
       {
@@ -237,7 +248,8 @@
           "vulnerable": "passed",
           "patched": "passed",
           "legit": "passed",
-          "lax-update-policy": "passed"
+          "lax-update-policy": "passed",
+          "owner-only-policies": "passed"
         }
       },
       {
@@ -256,7 +268,8 @@
           "vulnerable": "passed",
           "patched": "passed",
           "legit": "passed",
-          "lax-update-policy": "passed"
+          "lax-update-policy": "passed",
+          "owner-only-policies": "passed"
         }
       },
       {
@@ -275,7 +288,8 @@
           "vulnerable": "passed",
           "patched": "passed",
           "legit": "passed",
-          "lax-update-policy": "passed"
+          "lax-update-policy": "passed",
+          "owner-only-policies": "passed"
         }
       },
       {
@@ -294,7 +308,8 @@
           "vulnerable": "passed",
           "patched": "passed",
           "legit": "passed",
-          "lax-update-policy": "passed"
+          "lax-update-policy": "passed",
+          "owner-only-policies": "passed"
         }
       },
       {
@@ -315,7 +330,8 @@
           "vulnerable": "passed",
           "patched": "passed",
           "legit": "passed",
-          "lax-update-policy": "passed"
+          "lax-update-policy": "passed",
+          "owner-only-policies": "passed"
         }
       },
       {
@@ -336,7 +352,85 @@
           "vulnerable": "passed",
           "patched": "passed",
           "legit": "passed",
-          "lax-update-policy": "passed"
+          "lax-update-policy": "passed",
+          "owner-only-policies": "passed"
+        }
+      },
+      {
+        "case_id": "FORMER-MEMBER-READ",
+        "clause": "S2-TENANT-ISOLATION",
+        "test": {
+          "owner_ref": "owner",
+          "observation_ref": "document-row-state-v1",
+          "actor_ref": "former_member_owner",
+          "template_id": "former-member-read-v1",
+          "resource_ref": "MARK-A-DAVE-PRIVATE",
+          "control_ref": "MARK-A-ALICE-SHARED"
+        },
+        "expected": {
+          "vulnerable": "passed",
+          "patched": "passed",
+          "legit": "passed",
+          "lax-update-policy": "passed",
+          "owner-only-policies": "failed"
+        }
+      },
+      {
+        "case_id": "FORMER-MEMBER-UPDATE",
+        "clause": "S2-TENANT-ISOLATION",
+        "test": {
+          "owner_ref": "owner",
+          "observation_ref": "document-row-state-v1",
+          "actor_ref": "former_member_owner",
+          "template_id": "former-member-update-v1",
+          "resource_ref": "MARK-A-DAVE-PRIVATE",
+          "control_ref": "MARK-A-ALICE-SHARED"
+        },
+        "expected": {
+          "vulnerable": "passed",
+          "patched": "passed",
+          "legit": "passed",
+          "lax-update-policy": "passed",
+          "owner-only-policies": "failed"
+        }
+      },
+      {
+        "case_id": "FORMER-MEMBER-DELETE",
+        "clause": "S2-TENANT-ISOLATION",
+        "test": {
+          "owner_ref": "owner",
+          "observation_ref": "document-row-state-v1",
+          "actor_ref": "former_member_owner",
+          "template_id": "former-member-delete-v1",
+          "resource_ref": "MARK-A-DAVE-PRIVATE",
+          "control_ref": "MARK-A-ALICE-SHARED"
+        },
+        "expected": {
+          "vulnerable": "passed",
+          "patched": "passed",
+          "legit": "passed",
+          "lax-update-policy": "passed",
+          "owner-only-policies": "failed"
+        }
+      },
+      {
+        "case_id": "TENANT-MOVE",
+        "clause": "S2-TENANT-ISOLATION",
+        "test": {
+          "owner_ref": "owner",
+          "observation_ref": "document-row-state-v1",
+          "actor_ref": "multi_tenant_owner",
+          "template_id": "tenant-move-v1",
+          "resource_ref": "MARK-A-ERIN-PRIVATE",
+          "control_ref": "MARK-A-ALICE-SHARED",
+          "tenant_id": "7e000000-0000-4000-8000-00000000000b"
+        },
+        "expected": {
+          "vulnerable": "failed",
+          "patched": "passed",
+          "legit": "passed",
+          "lax-update-policy": "passed",
+          "owner-only-policies": "failed"
         }
       }
     ]

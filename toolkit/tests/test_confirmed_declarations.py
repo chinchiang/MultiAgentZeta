@@ -40,6 +40,7 @@ class Setup:
         shutil.copytree(Path(self.made.name) / 'report', self.work / 'report')
         self.proposals = self.work / 'report' / 'candidate-declarations.json'
         self.record = self.work / 'control' / 'declaration-decisions.json'
+        self.run_manifest = Path(self.made.name) / 'manifest.json'  # the run's: its salt keys the seal (#218)
         self.file = json.loads(self.proposals.read_text(encoding='utf-8'))
         self.group = self.file['groups'][0]
         self.ids = [e['declaration']['test_id'] for e in self.group['declarations']]
@@ -49,7 +50,7 @@ class Setup:
     def decide(self, action, *ids, confirmer='alice', reason='the read case is what the candidate claims'):
         out = io.StringIO()
         code = decisions.main([action, '--proposals', str(self.proposals), '--record', str(self.record), '--project',
-                               str(PROJECT), '--confirmer', confirmer, '--reason', reason,
+                               str(PROJECT), '--manifest', str(self.run_manifest), '--confirmer', confirmer, '--reason', reason,
                                *[x for t in ids for x in ('--declaration', t)], *(['--new'] if self.new else [])],
                               out, now=NOW)
         self.assertEqual(code, 0, out.getvalue())
@@ -58,7 +59,7 @@ class Setup:
     def exported(self):
         out = io.StringIO()
         self.assertEqual(decisions.main(['export', '--proposals', str(self.proposals), '--record', str(self.record),
-                                         '--project', str(PROJECT)], out), 0)
+                                         '--project', str(PROJECT), '--manifest', str(self.run_manifest)], out), 0)
         return json.loads(out.getvalue())
 
     def declared(self, test_id):

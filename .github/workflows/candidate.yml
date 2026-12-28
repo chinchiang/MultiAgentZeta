@@ -1,0 +1,83 @@
+name: candidate
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: string
+      sha:
+        description: Reviewed PR head (40 lowercase hex digits)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: candidate-${{ inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository == 'chinchiang/MultiAgentZeta' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      digest: ${{ steps.bind.outputs.digest }}
+      predicate: ${{ steps.bind.outputs.predicate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: bind
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr }}
+          EXPECTED_SHA: ${{ inputs.sha }}
+        run: python3 -I toolkit/tools/candidate.py prepare
+
+  sign:
+    needs: prepare
+    if: github.repository == 'chinchiang/MultiAgentZeta' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: maz-secrets
+          subject-digest: ${{ needs.prepare.outputs.digest }}
+          predicate-type: https://github.com/chinchiang/MultiAgentZeta/attestations/candidate/v1
+          predicate: ${{ needs.prepare.outputs.predicate }}
+          create-storage-record: false
+
+  verify:
+    needs: [prepare, sign]
+    if: github.repository == 'chinchiang/MultiAgentZeta' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr }}
+          EXPECTED_SHA: ${{ inputs.sha }}
+          SIGNED_DIGEST: ${{ needs.prepare.outputs.digest }}
+          SIGNED_RECORD: ${{ needs.prepare.outputs.predicate }}
+        run: python3 -I toolkit/tools/candidate.py verify

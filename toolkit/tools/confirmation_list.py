@@ -7,7 +7,12 @@
 
 The tool only creates pending items, updates scope/template/expiry transitions, validates human edits, and
 records the list's digest in manifest.json. It never writes accepted, modified, or not_applicable on behalf
-of the application owner (TK-REQ-009).
+of the application owner (TK-REQ-009), and it never signs: the owner signs the list once they have reviewed it,
+with the key toolkit/trusted-signers lists for them (〈定義：確認清單〉 簽章, #215),
+
+    ssh-keygen -Y sign -f OWNER_KEY -n MultiAgentZeta-confirmation-list CONTROL_DIR/confirmation-list.json
+
+and a run counts none of its decisions without that signature. A list the tool changes needs it again.
 """
 import argparse
 from datetime import datetime, timezone

@@ -25,7 +25,7 @@ def body(text=None, *, status='completed', parts=None, usage=USAGE, **extra):
     """A Responses API body: a reasoning item, then a message with the given parts (one output_text by default)."""
     if parts is None:
         parts = [{'type': 'output_text', 'text': text, 'annotations': []}]
-    return {'object': 'response', 'status': status, 'service_tier': 'default', 'usage': usage,
+    return {'object': 'response', 'model': 'gpt-6.1-sol', 'status': status, 'service_tier': 'default', 'usage': usage,
             'output': [{'type': 'reasoning', 'summary': []},
                        {'type': 'message', 'role': 'assistant', 'status': status, 'content': parts}], **extra}
 
@@ -47,7 +47,8 @@ class TheRequest(unittest.TestCase):
         self.assertIs(payload['store'], False)
         self.assertEqual(payload['service_tier'], 'default')
         fmt = payload['text']['format']
-        self.assertEqual((fmt['type'], fmt['strict'], fmt['schema']), ('json_schema', False, model_review.OUTPUT_SCHEMA))
+        self.assertEqual((fmt['type'], fmt['strict'], fmt['schema']),
+                         ('json_schema', True, adapters.strict_schema(model_review.OUTPUT_SCHEMA)))  # #228
         self.assertIn('S2-OWNER-ONLY@documents', payload['input'][0]['content'][0]['text'])
         self.assertNotIn('tools', payload)
         self.assertNotIn('tool_choice', payload)
@@ -228,6 +229,43 @@ class TheCommandLine(unittest.TestCase):
         tasks = doc['model_review']['tasks']
         self.assertTrue(tasks)
         self.assertTrue(all(t['adapter_id'] == 'openai-responses-v1' and t['outcome'] == 'refusal' for t in tasks))
+
+
+# The responses of one live review of public.documents by openai-sol-6.2 (gpt-6.2-sol), strict: true (#228), kept by
+# toolkit/tools/capture_live.py on 2026-12-27 (CODING_STANDARDS.md rule 22; the directory's README says what was
+# removed): in both, the ids; in the review, its reasoning item's encrypted_content and the answer's text. The probe's answer {"ok":true}
+# answers the fixed probe prompt and is kept as given, for probe() reads it. The rest, the usage included, is as
+# given. Both were HTTP 200; the probe took 2.3 s, the review 12.7 s (exchanges.json).
+OPENAI_FIXTURES = Path(__file__).with_name('fixtures') / 'openai'
+
+
+class RealOpenAIOutput(unittest.TestCase):
+    def raw(self, name):
+        return (OPENAI_FIXTURES / name).read_bytes()
+
+    def fixture(self, name):
+        return json.loads(self.raw(name))
+
+    def test_the_real_probe_says_yes_to_all_three_and_reports_its_usage(self):
+        result = adapters.OpenAIAdapter('gpt-6.2-sol', api_key='k', opener=Replies(io.BytesIO(self.raw('probe-20261227.json')))).probe()
+        # 47 input tokens, none cached, 12 of output (usage as given)
+        self.assertEqual(result, {'account_available': True, 'model_exists': True, 'structured_output': True,
+                                  'usage': (47, 0, 12)})
+
+    def test_the_real_review_is_the_output_text_beside_its_reasoning_item(self):
+        answer = adapters.OpenAIAdapter.parse_provider_response(self.fixture('review-20261227.json'))
+        self.assertEqual((answer.outcome, answer.content), ('answered', '<removed: 4002 characters>'))
+
+    def test_the_real_review_usage_is_accounted_with_its_cached_input(self):
+        # 2074 input tokens, 2071 of them cached and none written to the cache, 1068 of output with 44 of reasoning
+        self.assertEqual(adapters.OpenAIAdapter._usage(self.fixture('review-20261227.json')), (2074, 2071, 1068))
+
+    def test_the_provider_took_the_format_strict(self):
+        # the response repeats the request's text.format: the strict subset was taken, not refused (#228). It is the
+        # format of 2026-12-27: a change to OUTPUT_SCHEMA fails this until the fixture is captured again
+        fmt = self.fixture('review-20261227.json')['text']['format']
+        self.assertIs(fmt['strict'], True)
+        self.assertEqual(fmt['schema'], adapters.strict_schema(model_review.OUTPUT_SCHEMA))
 
 
 class LiveProvider(unittest.TestCase):

@@ -11,6 +11,7 @@ Before dispatching, capability verification is checked against its TTL; when exp
 a minimal probe without sensitive data is executed and its cost is reserved on the ledger (TK-MOD-011).
 """
 import json
+import os
 import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -70,6 +71,7 @@ def entry_problems(entry):
         obj = entry.get(bdict)
         if not isinstance(obj, dict) or not isinstance(obj.get(key), bool):
             problems.append(f'{bdict}.{key} must be a boolean')
+    problems += _refused_keywords_problems(entry)
     cache = entry.get('prompt_cache')
     if not isinstance(cache, dict):
         problems.append('prompt_cache must be an object')
@@ -84,6 +86,42 @@ def entry_problems(entry):
     if not isinstance(entry.get('deprecation'), dict) or not isinstance(entry['deprecation'].get('announced'), bool):
         problems.append('deprecation.announced must be a boolean')
     return problems
+
+
+def _refused_keywords_problems(entry):
+    """TK-MOD-010 (〈定義：模型審查的最小路徑〉 執行前能力檢查 step 1, #227): structured_output.refused_keywords, when
+    given, names the keywords of the output format the service's structured output refuses, at least one and each
+    once; only an adapter that takes them out (adapters.for_entry) may be given them."""
+    from toolkit import adapters
+    obj = entry.get('structured_output')
+    if not isinstance(obj, dict) or 'refused_keywords' not in obj:
+        return []
+    refused = obj['refused_keywords']
+    if (not isinstance(refused, list) or not refused or not all(_nonempty_str(k) for k in refused)
+            or len(set(refused)) != len(refused)):
+        return ['structured_output.refused_keywords must be a non-empty list of distinct keyword names']
+    adapter_class = adapters.PROVIDERS.get(entry.get('provider'))
+    if adapter_class is None or not adapter_class.TAKES_REFUSED_KEYWORDS:
+        return [f'structured_output.refused_keywords is taken out only by an OpenAI-compatible adapter, '
+                f'not for provider {entry.get("provider")!r}']
+    return []
+
+
+ENV_PREFIX = 'env:'  # an endpoint the operator gives: env:NAME names the variable that holds the URL
+
+
+def with_endpoint(entry):
+    """entry with its endpoint as a URL (TK-MOD-001): an endpoint env:NAME is read from the environment variable
+    NAME when the entry is used, so an intranet URL is the operator's and never written in this public registry.
+    ValueError when that variable is not set. The registry entry itself is left as it is."""
+    endpoint = entry.get('endpoint') if isinstance(entry, dict) else None
+    if not (isinstance(endpoint, str) and endpoint.startswith(ENV_PREFIX)):
+        return entry
+    name = endpoint[len(ENV_PREFIX):]
+    value = os.environ.get(name, '').strip()
+    if not value:
+        raise ValueError(f'{name} is not set: the endpoint of {entry.get("id")!r} is the operator\'s to give')
+    return {**entry, 'endpoint': value}
 
 
 def find_model(registry, model_key):

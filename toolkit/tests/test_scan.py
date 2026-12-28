@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 
 from toolkit import e1, environment, report, scan
+from toolkit.tests import signing  # trusts the test owner's key in this process (#215)
 from toolkit.tests.verdicts import why_not_judged
 from toolkit.tests.test_e1 import SAMPLES, needs_env
 
@@ -101,10 +102,11 @@ CONTROL = Path(tempfile.mkdtemp(prefix='maz-control-'))  # the control zone of t
 atexit.register(shutil.rmtree, CONTROL, ignore_errors=True)
 
 
-def reviewed_list(source, accepted=ACCEPTED, s1=(S1_PUBLIC,), resources=None, exceptions=EXCEPTIONS):
+def reviewed_list(source, accepted=ACCEPTED, s1=(S1_PUBLIC,), resources=None, exceptions=EXCEPTIONS, signed=True):
     """A confirmation list in the control zone where the owner accepted the given items and made the
     exceptions 合法例外, each allowing its tests until EXPIRY (test only: in a real run a person edits the
-    list). An item in both is a 合法例外. Returns the ScanManifest reference {path, digest}."""
+    list), signed by the owner unless signed is False (#215). An item in both is a 合法例外. Returns the
+    ScanManifest reference {path, digest}."""
     from toolkit import confirmation, policy
     doc = confirmation.generate(policy.load_template(), resources or SCOPE['resources'], list(s1))
     for item in doc['items']:
@@ -117,11 +119,14 @@ def reviewed_list(source, accepted=ACCEPTED, s1=(S1_PUBLIC,), resources=None, ex
             item['status'] = 'accepted'
             item['review'].update(by='app-owner', at='2026-11-02T09:00:00Z')
     path = Path(tempfile.mkdtemp(dir=CONTROL)) / 'confirmation-list.json'
-    return {'path': str(path), 'digest': confirmation.write(path, doc, source)}
+    digest = confirmation.write(path, doc, source)
+    if signed:
+        signing.sign(path, signing.signature.CONFIRMATION_LIST)
+    return {'path': str(path), 'digest': digest}
 
 
 SAMPLE_IDS = [f'object-authz/{v}' for v in ('vulnerable', 'patched', 'legit', 'lax-update-policy', 'leaky-denial',
-                                             'side-effect-on-denial', 'uncovered-candidate')]
+                                             'side-effect-on-denial', 'uncovered-candidate', 'owner-only-policies')]
 # 〈定義：測試授權紀錄〉 of these tests: every sample version in E1 and every operation of the test templates,
 # DELETE on documents through an extra approval, so the delete cases of the E1 runs run under one.
 DELETE_APPROVAL = {'approval_id': 'APR-DELETE', 'operations': [{'resource': 'documents', 'methods': ['DELETE']}],
@@ -136,12 +141,24 @@ AUTHORIZATION = {'schema_version': '1', 'targets': SAMPLE_IDS, 'environment': 'E
                  'issued_by': 'app-owner', 'issued_at': '2026-01-01T00:00:00Z', 'extra_approvals': [DELETE_APPROVAL]}
 
 
-def authorized(source, doc=AUTHORIZATION):
-    """doc written to the control zone (test only: in a real run the app owner issues it). Returns the
-    ScanManifest reference {path, digest}."""
+def owner_wrote(path, doc, source):
+    """doc written to the confirmation list at path and signed, as the owner who edited it does (test only, #215).
+    Returns its digest."""
+    from toolkit import confirmation
+    digest = confirmation.write(path, doc, source)
+    signing.sign(path, signing.signature.CONFIRMATION_LIST)
+    return digest
+
+
+def authorized(source, doc=AUTHORIZATION, key=None, signed=True):
+    """doc written to the control zone and signed by the owner, or by key, unless signed is False (test only: in a
+    real run the app owner issues and signs it, #215). Returns the ScanManifest reference {path, digest}."""
     from toolkit import control
     path = Path(tempfile.mkdtemp(dir=CONTROL)) / 'authorization.json'
-    return {'path': str(path), 'digest': control.write(path, doc, source)}
+    digest = control.write(path, doc, source)
+    if signed:
+        signing.sign(path, signing.signature.AUTHORIZATION, key=key)
+    return {'path': str(path), 'digest': digest}
 
 
 def project_salt(source, value='test-project-secret-salt-0123456789abcdef'):
@@ -162,6 +179,7 @@ def manifest(version):
         'requirements': [copy.deepcopy(S1_PUBLIC)],
         'confirmation_list': reviewed_list(project),
         'authorization': authorized(project),
+        'current_versions': {'path': str(signing.POINTER)},  # the owner's versions in force (#220)
         'secret_salt': project_salt(project),
         'scope': copy.deepcopy(SCOPE),
         'limits': copy.deepcopy(LIMITS),
@@ -170,9 +188,10 @@ def manifest(version):
     }
 
 
-# Unsupported scopes every run lists (TK-EVD-008): the five surfaces no v0.1 module covers (〈定義：框架模組〉) and
-# the five kinds of identity no v0.1 run has (TK-IDN-001, 測試身分). Counted here by hand.
-FIXED_GAPS = 5 + 5
+# Unsupported scopes every run lists (TK-EVD-008): the nine scopes no v0.1 module covers (〈定義：框架模組〉: the
+# module's three limits and six P0 attack surfaces, #217) and the five kinds of identity no v0.1 run has
+# (TK-IDN-001, 測試身分). Counted here by hand.
+FIXED_GAPS = 9 + 5
 
 
 def results(rep):
@@ -230,6 +249,7 @@ class AbortedRunEnv(unittest.TestCase):
     """〈定義：中止與清理〉 on a real stack (TK-RUN-004 to TK-RUN-006, TK-ENV-003): a run aborted while a case is in
     flight ends cancelled, with its three times measured, and nothing of its stack is left."""
 
+    # TK-RUN-004
     def test_an_abort_in_flight_cancels_the_rest_and_leaves_no_stack(self):
         import subprocess
         import sys
@@ -288,7 +308,8 @@ class VulnerableRunEnv(unittest.TestCase):
         self.assertGreater(resets, 0)
         self.assertEqual(measure['recovery']['successes'], resets)
         self.assertEqual(measure['health'], {'attempts': resets + 1, 'successes': resets + 1})
-        self.assertEqual(sorted(measure['authentication']), ['other_tenant_user', 'owner', 'same_tenant_non_owner'])
+        self.assertEqual(sorted(measure['authentication']),
+                         ['former_member_owner', 'multi_tenant_owner', 'other_tenant_user', 'owner', 'same_tenant_non_owner'])
         for name, count in measure['authentication'].items():
             self.assertEqual(count, {'attempts': resets + 1, 'successes': resets + 1}, name)
 
@@ -296,44 +317,51 @@ class VulnerableRunEnv(unittest.TestCase):
         self.assertEqual(self.report['status'], 'completed', why_not_judged(self.report))
 
     def test_read_create_update_delete_are_judged_separately(self):
+        """TK-DYN-007. Check each operation against its own expected outcome."""
         self.assertEqual(judgement_results(self.report), EXPECTED['vulnerable'], why_not_judged(self.report))
 
     def test_one_confirmed_finding_per_failed_test(self):
         failed = {e['id']: e['test_id'] for e in self.report['execution_records'] if e['result'] == 'failed'}
         findings = self.report['findings']
         self.assertEqual(sorted(failed[f['execution_record_ids'][0]] for f in findings),
-                         ['DELETE-same-tenant', 'READ-same-tenant', 'UPDATE-same-tenant'])
+                         ['DELETE-same-tenant', 'READ-same-tenant', 'TENANT-MOVE', 'UPDATE-same-tenant'])
+        # the three the tenant-only policies let a same-tenant non-owner through, and the move (#236)
+        item = {'TENANT-MOVE': TENANT_ITEM}
         for f in findings:
+            test_id = failed[f['execution_record_ids'][0]]
             self.assertEqual((f['status'], f['requirement_id'], len(f['execution_record_ids'])),
-                             ('confirmed', OWNER_ITEM, 1))
+                             ('confirmed', item.get(test_id, OWNER_ITEM), 1))
             self.assertEqual(f['fingerprint_version'], 'fp-authz-v1')
             self.assertRegex(f['fingerprint'], r'^sha256:[0-9a-f]{64}$')
-        self.assertEqual(len({f['fingerprint'] for f in findings}), 3)  # one problem per operation
+        self.assertEqual(len({f['fingerprint'] for f in findings}), 4)  # one problem per operation and item
 
     def test_without_a_review_record_every_finding_waits_for_review(self):
         # 〈定義：覆核紀錄〉: the ScanManifest references none, so nobody has decided anything yet.
         self.assertIsNone(self.report['review_record'])
-        self.assertEqual([f['review'] for f in self.report['findings']], [{'state': 'pending'}] * 3)
-        self.assertEqual(self.report['review_summary'], {'pending': 3, 'overdue': 0, 'approved': 0, 'rejected': 0,
+        self.assertEqual([f['review'] for f in self.report['findings']], [{'state': 'pending'}] * 4)
+        self.assertEqual(self.report['review_summary'], {'pending': 4, 'overdue': 0, 'approved': 0, 'rejected': 0,
                                                          'evidence_pending': 0})
 
     def test_only_the_tests_that_ran_under_an_extra_approval_name_it(self):
         # 〈定義：測試授權紀錄〉 報告: DELETE on documents is authorized through APR-DELETE (AUTHORIZATION).
         # The shared run holds the template's delete cases too (shared_plan): every delete case ran under it.
         from toolkit import policy
-        deletes = {t['test_id'] for t in shared_plan(policy.load_template(), TESTS) if t['template_id'] == 'cross-user-delete-v1'}
-        self.assertTrue({'DELETE-same-tenant', 'DELETE-anonymous-publishable'} <= deletes)
+        deletes = {t['test_id'] for t in shared_plan(policy.load_template(), TESTS)
+                   if t['template_id'] in ('cross-user-delete-v1', 'former-member-delete-v1')}
+        self.assertTrue({'DELETE-same-tenant', 'DELETE-anonymous-publishable', 'FORMER-MEMBER-DELETE'} <= deletes)
         named = {e['test_id']: e.get('approval_id') for e in self.report['execution_records']}
         self.assertEqual({t for t, a in named.items() if a}, deletes)
         self.assertEqual({named[t] for t in deletes}, {'APR-DELETE'})
         self.assertIn('`APR-DELETE`', self.outcome.markdown)
 
-    def test_requirements_come_from_s1_or_s2_and_the_failures_rest_on_owner_only(self):
-        # TK-REQ-005: no requirement comes from the implementation; the leak is judged on S2-OWNER-ONLY.
+    def test_requirements_come_from_s1_or_s2_and_the_failures_rest_on_owner_only_and_the_move(self):
+        # TK-REQ-005: no requirement comes from the implementation; the leak is judged on S2-OWNER-ONLY, the move of a
+        # member of two tenants on S2-TENANT-ISOLATION (#236).
         self.assertTrue(self.report['requirements'])
         self.assertLessEqual({r['source'] for r in self.report['requirements']}, {'S1', 'S2'})
-        failed = {e['requirement_id'] for e in self.report['execution_records'] if e['result'] == 'failed'}
-        self.assertEqual(failed, {OWNER_ITEM})
+        failed = {(e['test_id'] == 'TENANT-MOVE', e['requirement_id'])
+                  for e in self.report['execution_records'] if e['result'] == 'failed'}
+        self.assertEqual(failed, {(False, OWNER_ITEM), (True, TENANT_ITEM)})
 
     def test_findings_are_confirmed_in_e1_without_production_exploitation(self):
         # TK-DYN-016: dynamic evidence from the E1 stack is enough; no production system is touched.
@@ -395,6 +423,7 @@ class EvidenceChannelsEnv(unittest.TestCase):
     def evidence(self, test_id):
         return next(e for e in self.report['execution_records'] if e['test_id'] == test_id)['evidence']
 
+    # TK-DYN-009
     def test_actor_request_goes_through_the_data_api_as_the_actor(self):
         for t in DENIAL_TESTS:
             with self.subTest(test=t['test_id']):
@@ -411,6 +440,7 @@ class EvidenceChannelsEnv(unittest.TestCase):
                 self.assertIn(owner[0]['response']['status'], (200, 201))
                 self.assertEqual(owner[0]['response']['rows'], 1)
 
+    # TK-IDN-008
     def test_observer_evidence_uses_the_observer_role(self):
         for t in DENIAL_TESTS:
             with self.subTest(test=t['test_id']):
@@ -418,6 +448,7 @@ class EvidenceChannelsEnv(unittest.TestCase):
                 self.assertEqual(len(obs), 2, obs)  # before and after the actor request
                 self.assertEqual({ev['identity_ref'] for ev in obs}, {'maz_observer'})
 
+    # TK-IDN-004: privileged identities never stand in for an actor.
     def test_no_evidence_uses_a_privileged_identity(self):
         for e in self.report['execution_records']:
             for ev in e['evidence']:
@@ -428,12 +459,14 @@ class EvidenceChannelsEnv(unittest.TestCase):
 class AuthorizationMatrixEnv(unittest.TestCase):
     """TK-IDN-001, TK-IDN-003: the matrix holds the v0.1 identities; transport comes from the confirmed recipe."""
 
+    # TK-IDN-001
     def test_matrix_identities_and_their_confirmed_transport(self):
         rep = run_once('vulnerable').report
         matrix = {m['identity']: m for m in rep['authorization_matrix']}
         self.assertEqual({k: v['transport'] for k, v in matrix.items()}, {
             'anonymous': 'none', 'owner': 'bearer-header',
-            'same_tenant_non_owner': 'bearer-header', 'other_tenant_user': 'bearer-header'})
+            'same_tenant_non_owner': 'bearer-header', 'other_tenant_user': 'bearer-header',
+            'former_member_owner': 'bearer-header', 'multi_tenant_owner': 'bearer-header'})
         for name, m in matrix.items():
             self.assertEqual(m['transport_source'], 'BuildRecipe auth.token_transport', name)
             self.assertTrue(m['path'], name)
@@ -520,6 +553,7 @@ class ObservationTemplatesOnly(unittest.TestCase):
     def test_unknown_observation_template_is_rejected(self):
         self.assert_rejected_before_start(lambda t: t.update(observation_ref='raw-sql-v1'), 'observation_ref')
 
+    # TK-IDN-006
     def test_query_string_instead_of_a_template_is_rejected(self):
         self.assert_rejected_before_start(
             lambda t: t.update(observation_ref='select * from auth.users'), 'observation_ref')
@@ -663,6 +697,8 @@ class UnsupportedScopes(unittest.TestCase):
     # The access paths of TK-DYN-004 that no v0.1 template covers yet.
     # (and the two Next.js surfaces no v0.1 module resolves: 〈定義：框架模組〉)
     EXPECTED_SCOPES = {'rls-functions', 'rls-views', 'rls-column-privileges', 'nextjs-routes', 'nextjs-server-actions',
+                       # the other P0 attack surfaces no v0.1 module covers (〈定義：首批技術棧 P0 攻擊面〉, #217)
+                       'nextjs-middleware-proxy', 'supabase-storage', 'supabase-edge-functions', 'webhooks-and-callbacks',
                        # TK-IDN-001: the kinds of identity no v0.1 run has, each a cell of the matrix (測試身分)
                        'identity-kind:tenant-admin', 'identity-kind:system-or-service-identity',
                        'identity-kind:disabled-account', 'identity-kind:revoked-authorization',
@@ -763,6 +799,7 @@ class MissingApiKeys(unittest.TestCase):
     """TK-DYN-004, TK-IDN-003: a request whose API key format the environment does not provide is never sent
     with an empty key; the case is blocked (〈定義：測試結果〉 受阻: 缺少……環境)."""
 
+    # TK-IDN-003
     def test_request_without_its_key_is_not_sent(self):
         # Nothing listens at this URL: a request that went out would fail as refused (RequestFailed).
         env = e1.Environment(project_dir=Path('.'), project_id='maz-no-stack', recipe={}, cli='',
@@ -1175,6 +1212,59 @@ class ConfirmationListInScan(unittest.TestCase):
         self.assertNotIn('environment', rep)
         return rep
 
+    def test_a_list_the_owner_signed_counts_and_the_report_names_the_key(self):
+        rep = self.blocked(self.m)
+        self.assertEqual(rep['confirmation_list']['signature']['principal'], 'app-owner')
+        self.assertIn('accepted', {r['status'] for r in rep['requirements']})
+
+    def test_the_decisions_of_a_list_without_the_owners_signature_do_not_count(self):
+        # #215: unsigned, the accepted, modified and not-applicable items are all taken as pending in this run;
+        # the file keeps what the owner wrote, for them to sign once they have looked at it again
+        other, _ = signing.new_key('not-the-owner')
+        unsigned = reviewed_list(self.tmp.name, signed=False)
+        badly = reviewed_list(self.tmp.name)
+        signing.sign(badly['path'], signing.signature.CONFIRMATION_LIST, key=other)
+        for reason, ref in (('has no signature', unsigned), ('is not a signature of app-owner', badly)):
+            with self.subTest(reason):
+                before = Path(ref['path']).read_bytes()
+                self.m['confirmation_list'] = ref
+                rep = self.blocked(self.m)
+                self.assertIn(reason, rep['confirmation_list']['signature']['problem'])
+                self.assertEqual({r['status'] for r in rep['requirements']}, {'pending'})
+                self.assertEqual(rep['relaxations'], [])
+                self.assertEqual(Path(ref['path']).read_bytes(), before)
+                self.assertIn(f'- **簽章**：不成立（{rep["confirmation_list"]["signature"]["problem"]}），本次所有處理都當待確認',
+                              report.render_markdown(rep))
+
+    def test_the_decisions_of_a_list_the_owner_no_longer_lists_as_current_do_not_count(self):
+        # #220: signed once, replaced since; the pointer lists another version
+        self.m['current_versions'] = signing.current_versions(confirmation_lists=[])
+        rep = self.blocked(self.m)
+        self.assertIn('is not one of the current versions', rep['confirmation_list']['signature']['problem'])
+        self.assertEqual({r['status'] for r in rep['requirements']}, {'pending'})
+
+    def test_a_list_the_run_writes_anew_keeps_what_the_owner_wrote_and_needs_signing_again(self):
+        # #215: the file written back is the list brought up to date, with the owner's decisions as they wrote
+        # them, never the version this run took as pending; the report says the signature covers the version read
+        from toolkit import confirmation
+        for signed in (True, False):
+            with self.subTest(signed=signed):
+                m = copy.deepcopy(self.m)
+                m['confirmation_list'] = reviewed_list(self.tmp.name, signed=signed)
+                m['requirements'][0]['statement'] = 'Updated announcement spec needing owner confirmation.'
+                m['tests'] = [dict(S1_READ)]
+                rep = self.blocked(m)
+                self.assertTrue(rep['confirmation_list']['updated'])
+                written = json.loads(Path(m['confirmation_list']['path']).read_text(encoding='utf-8'))
+                self.assertEqual(confirmation.validate(written), [])
+                self.assertIn('accepted', {i['status'] for i in written['items']})  # as the owner wrote it
+                said = rep['confirmation_list']['signature']
+                self.assertEqual('key_fingerprint' in said, signed)
+                if signed:
+                    self.assertEqual(said['digest'], m['confirmation_list']['digest'])
+                    self.assertNotEqual(rep['confirmation_list']['digest'], said['digest'])
+                    self.assertIn('本次寫回的版本須由負責人審閱後重新簽署', report.render_markdown(rep))
+
     def test_without_a_list_one_is_generated_all_pending_and_handed_over(self):
         from toolkit import confirmation
         path = Path(tempfile.mkdtemp(dir=CONTROL)) / 'new-list.json'
@@ -1261,7 +1351,7 @@ class ConfirmationListInScan(unittest.TestCase):
         public = next(i for i in doc['items'] if i['item_id'] == PUBLIC_ITEM)
         public['status'] = 'modified'
         public['review'].update(reason='owner restricts reads', basis='spec §2', modified_rule='deny')
-        self.m['confirmation_list'] = {'path': ref['path'], 'digest': confirmation.write(ref['path'], doc, self.tmp.name)}
+        self.m['confirmation_list'] = {'path': ref['path'], 'digest': owner_wrote(ref['path'], doc, self.tmp.name)}
         self.m['tests'].append(S1_READ)
         reported = {r['id']: r for r in scan.run(self.m).report['requirements']}
         self.assertEqual((reported[PUBLIC_ITEM]['status'], reported[PUBLIC_ITEM]['rule']), ('modified', 'deny'))
@@ -1282,7 +1372,7 @@ class ConfirmationListInScan(unittest.TestCase):
         items[TENANT_ITEM]['review'].update(reason='single tenant', basis='S1-X')
         items[ANON_ITEM].update(status='modified')
         items[ANON_ITEM]['review'].update(reason='owner wording', basis='spec §3', modified_rule='deny')
-        self.m['confirmation_list'] = {'path': ref['path'], 'digest': confirmation.write(ref['path'], doc, self.tmp.name)}
+        self.m['confirmation_list'] = {'path': ref['path'], 'digest': owner_wrote(ref['path'], doc, self.tmp.name)}
         listed = scan.run(self.m).report['confirmation_list']
         # Six S2 items (three clauses × documents, announcements) and one S1 entry, none out of scope; the
         # three on announcements are 合法例外 (EXCEPTIONS).
@@ -1303,7 +1393,7 @@ class ConfirmationListInScan(unittest.TestCase):
         ref = self.m['confirmation_list']
         doc = json.loads(Path(ref['path']).read_text(encoding='utf-8'))
         change({i['item_id']: i for i in doc['items']})
-        self.m['confirmation_list'] = {'path': ref['path'], 'digest': confirmation.write(ref['path'], doc, self.tmp.name)}
+        self.m['confirmation_list'] = {'path': ref['path'], 'digest': owner_wrote(ref['path'], doc, self.tmp.name)}
 
     def errors(self):
         return {e['test_id']: e['error'] for e in self.blocked(self.m)['execution_records']}
@@ -1476,7 +1566,7 @@ class ConfirmationListInScan(unittest.TestCase):
         items[TENANT_ITEM]['review'].update(reason='single tenant', basis='S1-X')
         items[ANON_ITEM]['review']['by'] = None
         items[ANNOUNCEMENT_ITEM['other_tenant_user']]['review']['by'] = None
-        self.m['confirmation_list'] = {'path': ref['path'], 'digest': confirmation.write(ref['path'], doc, self.tmp.name)}
+        self.m['confirmation_list'] = {'path': ref['path'], 'digest': owner_wrote(ref['path'], doc, self.tmp.name)}
         errors = {e['test_id']: e['error'] for e in self.blocked(self.m)['execution_records']}
         self.assertIn('lacks at', errors['READ-same-tenant'])
         self.assertIn('not_applicable', errors['READ-other-tenant'])
@@ -1578,6 +1668,7 @@ class ConfirmationListInScan(unittest.TestCase):
             full = Path(self.m['confirmation_list']['path']).read_bytes()
             copy_path = Path(tempfile.mkdtemp(dir=CONTROL)) / 'basis-handover-list.json'
             copy_path.write_bytes(full)
+            Path(f'{copy_path}.sig').write_bytes(Path(self.m['confirmation_list']['path'] + '.sig').read_bytes())  # #215
             m = copy.deepcopy(self.m)
             m['confirmation_list'] = {'path': str(copy_path), 'digest': self.m['confirmation_list']['digest']}
             m['requirements'][0]['statement'] = 'Updated S1 basis statement.'
@@ -1603,7 +1694,7 @@ class ConfirmationListInScan(unittest.TestCase):
                                           confirmation.policy.load_template(),
                                           [{'name': 'announcements', 'impact': []}], [S1_PUBLIC],
                                           now=confirmation.control.utc_time('2026-06-01T00:00:00Z'))
-            out_digest = confirmation.write(out_path, out_doc, SAMPLES / 'vulnerable')
+            out_digest = owner_wrote(out_path, out_doc, SAMPLES / 'vulnerable')
             out_bytes = out_path.read_bytes()
             m = manifest('vulnerable')
             m['confirmation_list'] = {'path': str(out_path), 'digest': out_digest}
@@ -1677,6 +1768,70 @@ class AuthorizationInScan(unittest.TestCase):
             with self.subTest(reason):
                 self.m['authorization'] = ref
                 self.preflight_blocked(reason)
+
+    def test_a_record_without_the_owners_signature_is_not_started(self):
+        # #215: a digest says the bytes did not change, not who issued them
+        other, _ = signing.new_key('not-trusted')
+        for reason, ref in (('has no signature', authorized(self.tmp.name, signed=False)),
+                            ('is not a signature of app-owner', authorized(self.tmp.name, key=other))):
+            with self.subTest(reason):
+                self.m['authorization'] = ref
+                self.preflight_blocked(f'test authorization unusable: {Path(ref["path"])}')
+                self.preflight_blocked(reason)
+
+    def test_a_record_the_owner_no_longer_lists_as_current_is_not_started(self):
+        # #220: an older version the owner signed once and has since replaced is not authorized any more
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        cases = {
+            'current_versions (目前版本) is missing': None,
+            'has been superseded': signing.current_versions(authorizations=[]),
+            'expired at': signing.current_versions(issued_at=now - timedelta(days=8)),
+            'more than 7 days after it was issued': signing.current_versions(days=8),
+            'is issued at': signing.current_versions(issued_at=now + timedelta(days=1)),
+            'has no signature': signing.current_versions(signed=False),
+            'is not a signature of app-owner': signing.current_versions(key=signing.new_key('stranger')[0]),
+        }
+        for reason, ref in cases.items():
+            with self.subTest(reason):
+                m = copy.deepcopy(self.m)
+                if ref is None:
+                    del m['current_versions']
+                else:
+                    m['current_versions'] = ref
+                self.preflight_blocked(reason, m)
+
+    def test_a_pointer_that_cannot_be_read_or_is_no_pointer_is_not_started(self):
+        # 〈定義：JSON 檔的巢狀上限〉 and the pointer's shape: refused with a reason, never an exception
+        def written(text, where=None):
+            path = Path(where or tempfile.mkdtemp(dir=CONTROL)) / 'current-versions.json'
+            path.write_text(text, encoding='utf-8')
+            signing._sign(path, signing.signature.CURRENT_VERSIONS)
+            return {'path': str(path)}
+        good = json.loads(Path(signing.POINTER).read_text(encoding='utf-8'))
+        cases = {
+            'cannot be read': written('not json'),
+            'cannot be read: ': written('[' * 5000 + ']' * 5000),
+            'is no pointer to current versions': written(json.dumps({**good, 'extra': 1})),
+            'must be a list of digests': written(json.dumps({**good, 'authorizations': ['sha256:' + 'Z' * 64]})),
+            'inside the sample source': written(json.dumps(good), where=self.tmp.name),
+            'current_versions (目前版本) is missing': {'path': str(signing.POINTER), 'digest': 'sha256:' + '0' * 64},
+        }
+        for reason, ref in cases.items():
+            with self.subTest(reason):
+                m = copy.deepcopy(self.m)
+                m['target']['source_digest'] = e1.source_digest(self.tmp.name)  # it holds the pointer written into it
+                m['current_versions'] = ref
+                self.preflight_blocked(reason, m)
+
+    def test_the_report_names_the_key_that_signed_the_authorization(self):
+        rep = self.run_scan()
+        said = rep['authorization']['signature']
+        self.assertEqual(said['principal'], 'app-owner')
+        self.assertRegex(said['key_fingerprint'], r'^SHA256:')
+        current = rep['authorization']['current_versions']  # #220: and the pointer that lists it as current
+        self.assertIn(rep['authorization']['digest'], current['authorizations'])
+        self.assertEqual(current['signature']['principal'], 'app-owner')
 
     def test_a_run_outside_the_authorized_period_is_not_started(self):
         self.authorize(valid_from='2026-01-01T00:00:00Z', valid_until='2026-02-01T00:00:00Z', extra_approvals=[])
@@ -1880,10 +2035,10 @@ class SharedPlan(unittest.TestCase):
         from toolkit import policy
         plan = shared_plan(policy.load_template(), TESTS)
         ids = [t['test_id'] for t in plan]
-        # 16 template cases; the 10 judgement tests of the same name are those cases; 4 public reads and the
-        # shared read are judgement tests only.
-        self.assertEqual(len(ids), 21)
-        self.assertEqual(len(set(ids)), 21)
+        # 20 template cases, three of them on a former member owner (#234) and one a tenant move (#236); the 10
+        # judgement tests of the same name are those cases; 4 public reads and the shared read are judgement tests only.
+        self.assertEqual(len(ids), 25)
+        self.assertEqual(len(set(ids)), 25)
         self.assertIn('UPDATE-anonymous-publishable', ids)  # a case only the template has
         self.assertIn('PUBLIC-READ-other-tenant', ids)  # a test only the judgement plan has
         case = next(t for t in plan if t['test_id'] == 'READ-same-tenant')
@@ -1901,6 +2056,7 @@ class SharedPlan(unittest.TestCase):
 class TemplateSelfAcceptanceEnv(unittest.TestCase):
     """TK-REQ-008: the S2 template is enabled only when its own samples give the expected results."""
 
+    # TK-REQ-008
     def test_every_sample_version_gives_the_expected_results(self):
         from toolkit import policy
         template = policy.load_template()
@@ -2059,7 +2215,8 @@ class UnsupportedIdentity(unittest.TestCase):
         self.assertEqual(measure['build'], {'attempts': 1, 'successes': 0})
         self.assertEqual({measure[p]['attempts'] for p in ('initialization', 'test_data', 'health', 'recovery')}, {0})
         self.assertEqual({c['attempts'] for c in measure['authentication'].values()}, {0})
-        self.assertEqual(sorted(measure['authentication']), ['other_tenant_user', 'owner', 'same_tenant_non_owner'])
+        self.assertEqual(sorted(measure['authentication']),
+                         ['former_member_owner', 'multi_tenant_owner', 'other_tenant_user', 'owner', 'same_tenant_non_owner'])
 
     def test_a_run_whose_recipe_cannot_be_used_reports_that_nothing_was_attempted(self):
         import tempfile
@@ -2411,9 +2568,13 @@ class NoRecoveryMixedPlanEnv(unittest.TestCase):
 
 
 DISCLOSURE_PROBE_SQL = """
-alter table public.documents rename to documents_store;
+-- The data API serves the schema api only (disclosure_probe_config): the actor reads and writes api.documents, a
+-- view of the application's, while public.documents stays the plain table the observer reads
+-- (〈定義：E1 隔離〉 判定所讀的資料庫物件).
+create schema api;
+grant usage on schema api to anon, authenticated, service_role;
 
-create function public.masked_title(raw_title text) returns text
+create function api.masked_title(raw_title text) returns text
 language plpgsql volatile as $$
 declare
   caller text := nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub';
@@ -2427,37 +2588,43 @@ begin
   return raw_title;
 end $$;
 
-create view public.documents with (security_invoker = true) as
-  select id, tenant_id, owner_id, public.masked_title(title) as title, body, shared
-  from public.documents_store;
+create view api.documents with (security_invoker = true) as
+  select id, tenant_id, owner_id, api.masked_title(title) as title, body, shared
+  from public.documents;
 
-grant select, insert, update, delete on public.documents to authenticated;
+grant select, insert, update, delete on api.documents to anon, authenticated, service_role;
 
-create function public.documents_write_probe() returns trigger
+create function api.documents_write_probe() returns trigger
 language plpgsql as $$
 declare
   caller text := nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub';
   raw_title text;
 begin
   if tg_op = 'INSERT' then
-    insert into public.documents_store (id, tenant_id, owner_id, title, body, shared)
+    insert into public.documents (id, tenant_id, owner_id, title, body, shared)
     values (coalesce(new.id, gen_random_uuid()), new.tenant_id, new.owner_id, new.title, new.body,
             coalesce(new.shared, false))
     returning * into new;
     return new;
   end if;
   if old.owner_id::text is distinct from caller then
-    select s.title into raw_title from public.documents_store s where s.id = old.id;
+    select s.title into raw_title from public.documents s where s.id = old.id;
     raise exception 'denied update on %', raw_title using errcode = '42501';
   end if;
-  update public.documents_store set body = new.body where id = old.id;
+  update public.documents set body = new.body where id = old.id;
   return new;
 end $$;
 
 create trigger tr_documents_write_probe
-  instead of insert or update on public.documents
-  for each row execute function public.documents_write_probe();
+  instead of insert or update on api.documents
+  for each row execute function api.documents_write_probe();
 """
+
+
+def disclosure_probe_config(text):
+    """supabase/config.toml of the disclosure probe: the data API serves the schema api instead of public."""
+    assert '\nschemas = ["public"]\n' in text, 'the sample config no longer has the [api] line this probe replaces'
+    return text.replace('\nschemas = ["public"]\n', '\nschemas = ["api"]\n')
 
 
 @needs_env
@@ -2473,7 +2640,8 @@ class NonArrayAndNonTargetDisclosureEnv(unittest.TestCase):
         src = failing_copy(
             cls._tmp.name, version='vulnerable',
             file_change=('supabase/migrations/20261031000002_document_policies.sql', DISCLOSURE_PROBE_SQL),
-            recipe_change=lambda r: r['observer'].update(select_on=['public.documents', 'public.documents_store']))
+            config_change=disclosure_probe_config,
+            recipe_change=lambda r: r['observer'].update(select_on=['public.documents']))
         m = manifest('vulnerable')
         m['target'] = {'project': str(src), 'source_digest': e1.source_digest(src)}
         m['tests'] = [t for t in m['tests']

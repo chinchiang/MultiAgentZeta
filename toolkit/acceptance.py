@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -36,14 +37,19 @@ PROTECTION_GROUPS = ('AG-08', 'AG-16', 'AG-21')
 PROTECTION_FIELDS = ('case_id', 'group', 'requirement', 'expected', 'basis')
 NOT_EVALUATED = (
     {'scope': 'other_groups', 'requirement': '〈定義：驗收群組〉',
-     'reason': 'the groups other than AG-01, AG-02, AG-08, AG-16, AG-17 and AG-21 have no case in this acceptance set, '
-               'and AG-08, AG-16 and AG-21 have only the cases listed here; the other requirements of every group are '
-               "checked by the toolkit's test suite, which this record does not summarise"},
+     'reason': 'the sample set evaluates finite cases only; supplemental local tests do not establish '
+               'independent acceptance of every mandatory requirement'},
 )
 
 
 def _texts(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def _independent(source):
+    reviewer, author = source.get('reviewed_by'), source.get('labelled_by')
+    return (_texts(reviewer) and _texts(author)
+            and reviewer.strip().casefold() != author.strip().casefold())
 
 
 def ground_truth_problems(doc):
@@ -64,7 +70,7 @@ def ground_truth_problems(doc):
             problems.append('source.reviewed_by and source.reviewed_at are given together or not at all')
         if source.get('reviewed_by') is not None and (not _texts(source.get('reviewed_by')) or not _texts(source.get('reviewed_at'))):
             problems.append('source.reviewed_by and source.reviewed_at must be non-empty texts')
-        if _texts(source.get('reviewed_by')) and source.get('reviewed_by') == source.get('labelled_by'):
+        if _texts(source.get('reviewed_by')) and not _independent(source):
             problems.append('source.reviewed_by must be someone other than source.labelled_by')
     problems += _protection_problems(doc)
     runs = doc.get('runs')
@@ -424,7 +430,7 @@ def evaluate(ground_truth, reports, found, changes, now=None, checks=None, kinds
         overall_status = 'blocked'
     elif finite_result != 'passed':
         overall_status = 'not_passed'
-    elif not_evaluated:
+    elif not_evaluated or len(evaluated) != len(groups):
         overall_status = 'partial'
     elif open_items:
         overall_status = 'pending_review'
@@ -477,14 +483,155 @@ def _read_json(path):
         raise ValueError(f'{path} cannot be read: {transport.unreadable_reason(e)}') from e
 
 
-def main(argv, out, err):
+RELEASE_GROUPS = {f'AG-{i:02}' for i in range(1, 24)}
+
+
+def include_controls(record, controls):
+    # Only the repository's acceptance runner supplies results, never untrusted CLI input.
+    original = {g['group'] for g in record['groups']}
+    if set(controls['groups']) != RELEASE_GROUPS - original:
+        raise ValueError('missing or duplicate supplemental group')
+    for name, group in controls['groups'].items():
+        selected, passed = group['selected'], group['passed']
+        ok = (bool(selected) and len(selected) == len(set(selected)) and sorted(passed) == sorted(selected)
+              and not any(group[k] for k in ('skipped', 'errors', 'failures')) and group['result'] == 'passed')
+        record['groups'].append({'group': name, 'cases': len(selected), 'met': len(passed),
+                                 'result': 'passed' if ok else 'not_passed', 'control_cases': group})
+        if not ok:
+            record['result'] = 'not_passed'
+            if record['overall_status'] != 'blocked':
+                record['overall_status'] = 'not_passed'
+    record['groups'].sort(key=lambda g: g['group'])
+    record['controls_commit'] = controls['commit']
+    record['not_evaluated'] = [n for n in record['not_evaluated'] if n['scope'] != 'other_groups']
+    record['not_evaluated'].append({
+        'scope': 'other_groups', 'requirement': '〈定義：驗收群組〉',
+        'reason': '已執行所列案例。仍缺完整逐條驗收、E2 遠端專案擁有權實測、線上模型供應商驗證、'
+                  '基準線核准與移除流程及事前登錄的信賴區間評估。'})
+    if record['overall_status'] == 'passed':
+        record['overall_status'] = 'partial'
+
+
+def release_ready(record):
+    """A finite regression set alone cannot certify the release (〈定義：v0.1 驗收〉)."""
+    source = record['ground_truth']
+    return (record['result'] == record['overall_status'] == 'passed'
+            and not record['open_items'] and not record['not_evaluated']
+            and _texts(source['reviewed_by']) and _texts(source['reviewed_at'])
+            and _independent(source)
+            and len(record['groups']) == len(RELEASE_GROUPS)
+            and {g.get('group') for g in record['groups']} == RELEASE_GROUPS
+            and all(g.get('result') == 'passed' and g.get('cases', 0) > 0 and g['cases'] == g.get('met')
+                    for g in record['groups']))
+
+
+V01_DEFERRED_SCOPES = ('e2_ownership', 'baseline', 'confidence_interval')
+
+
+def release_blockers(record, *, evidence=None, scope='v0.1'):
+    """TK-VAL-004. A finite regression set cannot certify the full scope of v0.1.
+
+    scope='v0.1' enforces v0.1 mandatory requirements (141 items including ground-truth review,
+    independent acceptance and v0.1b live model acceptance) and records v0.1-deferred controls
+    (E2 ownership, baseline ledger, multi-project Wilson confidence intervals; see v0.1-scope.md)
+    under record['deferred_controls'] without blocking v0.1 on deferred scopes.
+    scope='full' additionally blocks on those post-v0.1 controls.
+    """
+    if scope not in ('v0.1', 'full'):
+        raise ValueError(f'unknown release gate scope: {scope!r}')
+    from toolkit.tools import rtm
+    reasons = list(record['open_items'])
+    if not release_ready(record):
+        reasons.append('incomplete_release_controls')
+    reasons.extend(n['scope'] for n in record['not_evaluated'])
+    if record['overall_status'] != 'passed':
+        reasons.append(record['overall_status'])
+    rows = rtm.collect()
+    reasons.extend(g['group'] for g in record['groups'] if g['result'] != 'passed' or not g['cases'])
+    supplemental = record.get('group_evidence', {}).get('groups', {})
+    if any(run['head'].endswith('+worktree') for run in record.get('group_evidence', {}).get('runs', {}).values()):
+        reasons.append('uncommitted_test_inputs')
+    for name in sorted({row['group'] for row in rows}):
+        if supplemental.get(name, {}).get('case_result') != 'passed' and name not in reasons:
+            reasons.append(name)
+    # Never trust an embedded claim from a prior run. The controller verifies the
+    # exact CI input again, including expiry and revocation, at decision time.
+    from toolkit import release_controls
+    from toolkit.tools import independent_review
+    revision = record.get('controls_commit', '')
+    today = datetime.now(timezone.utc).date()
+    status = {'result': 'missing'}
+    errors = (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, subprocess.SubprocessError)
+    if evidence is not None:
+        try:
+            runs = record['group_evidence']['runs']
+            if not runs or any(run['head'] != revision for run in runs.values()):
+                raise ValueError('unbound release groups')
+            status = independent_review.acceptance_status(evidence, revision, today)
+        except errors:
+            status = {'result': 'invalid'}
+    record['independent_review'] = status
+    if status['result'] != 'passed':
+        reasons.append('independent_acceptance')
+    try:
+        baseline = release_controls.baseline_status(revision, today)
+    except errors:
+        baseline = {'decision': 'blocked', 'reasons': ['invalid_baseline']}
+    record['baseline'] = baseline
+    from toolkit import confidence
+    record['confidence'] = confidence.status(revision)
+    # Record v0.1-deferred controls explicitly (TK-SCP-006, TK-EVD-014); enforce them only in scope='full'.
+    record['deferred_controls'] = {
+        'e2_ownership': 'not_evaluated',
+        'baseline': baseline['decision'],
+        'confidence_interval': record['confidence']['result'],
+    }
+    reasons.append('live_model_acceptance')  # v0.1b mandatory (60 requirements)
+    if scope == 'full':
+        if baseline['decision'] != 'no_regression':
+            reasons.append('baseline')
+        if record['confidence']['result'] != 'passed':
+            reasons.append('confidence_interval')
+        reasons.append('e2_ownership')
+    for scope_note in record['not_evaluated']:
+        if scope_note['scope'] == 'other_groups' and 'controls_commit' in record:
+            scope_note['reason'] = '尚缺 v0.1b 真實模型驗收與獨立逐條覆核；v0.1 可延後之 E2、基準線及信賴區間另列於 deferred_controls。'
+    reasons.extend(row['id'] for row in rows if row['status'] != 'traced_both')
+    if not rows or not rtm.current(rows):
+        reasons.append('rtm_out_of_date')
+    return reasons
+
+
+def _seal_keys(items):
+    """{run: the key of the seal of its report} from --manifest RUN=PATH items (〈定義：v0.1 驗收〉 命令列, #218):
+    the key the run's ScanManifest gives (scan_cli.seal_key). ValueError when an item is malformed, a run is named
+    twice, or a manifest gives no key."""
+    from toolkit import scan_cli
+    keys = {}
+    for item in items:
+        name, sep, path = item.partition('=')
+        if not sep or not name or not path or name in keys:
+            raise ValueError(f'--manifest takes RUN=PATH, each run once; got {item!r}')
+        keys[name] = scan_cli.seal_key(path)
+    return keys
+
+
+def main(argv, out, err, *, supplemental=None):
     """Evaluate sealed reports against a ground truth and write acceptance.json and acceptance.md. Nothing is
-    run here: the reports come from scan runs (toolkit/tools/scan_run.py). Returns 0 when every evaluated
-    group passed, 1 when one did not, 2 when an input was refused and nothing was written."""
+    run here: the reports come from scan runs (toolkit/tools/scan_run.py). Returns 0 when the selected mode
+    passed, 1 when it did not, 2 when an input was refused and nothing was written."""
     parser = argparse.ArgumentParser(prog='acceptance_run.py', description='Evaluate scan reports against a ground truth.')
+    parser.add_argument('--mode', choices=('regression', 'release'), default='regression',
+                        help='regression checks evaluated cases only; release requires full acceptance')
+    parser.add_argument('--env-log', type=Path, action='append', default=[],
+                        help='attach local/replay/E1 case evidence from run-env-tests.sh (release only, repeatable)')
+    parser.add_argument('--requirements', type=Path, help='complete E1 CI requirement index for this clean release checkout')
     parser.add_argument('--ground-truth', required=True, help='the ground truth, a JSON file')
     parser.add_argument('--report', action='append', default=[], metavar='RUN=DIRECTORY',
                         help='the sealed output directory of the scan run the ground truth calls RUN; once per run')
+    parser.add_argument('--manifest', action='append', default=[], metavar='RUN=PATH',
+                        help='the ScanManifest of run RUN, whose secret salt keys the seal of its report; '
+                             'release mode needs one for each run')
     parser.add_argument('--out', required=True, help='directory for acceptance.json and acceptance.md')
     args = parser.parse_args(argv)
     try:
@@ -492,16 +639,25 @@ def main(argv, out, err):
         problems = ground_truth_problems(ground_truth)
         if problems:
             raise ValueError('; '.join(problems))
-        reports = {}
+        from toolkit import scan_cli
+        keys = _seal_keys(args.manifest)
+        reports, seals = {}, {}
         for item in args.report:
             name, sep, directory = item.partition('=')
             if not sep or not name or name in reports:
                 raise ValueError(f'--report takes RUN=DIRECTORY, each run once; got {item!r}')
-            from toolkit import scan_cli
-            changed = scan_cli.seal_problems(directory)  # TK-DAT-009: a report that was changed is no evidence
+            if name not in keys and args.mode == 'release':
+                raise ValueError(f'release mode needs --manifest {name}=PATH: without the key of its control zone '
+                                 f'the seal of {directory} is only digests, which whoever wrote the report can remake')
+            # TK-DAT-009: a report that was changed is no evidence; with its key, a seal remade is not either (#218)
+            changed = scan_cli.seal_problems(directory, keys.get(name))
             if changed:
                 raise ValueError(f'the report of run {name} in {directory} does not match its seal: ' + '; '.join(changed))
             reports[name] = _read_json(Path(directory) / scan_cli.REPORT_JSON)
+            seals[name] = 'authenticated' if name in keys else 'unauthenticated'
+        lone = sorted(set(keys) - set(reports))
+        if lone:
+            raise ValueError(f'--manifest names run(s) {lone} that no --report gives')
         unknown = sorted(set(reports) - {r['run'] for r in ground_truth['runs']})
         if unknown:
             raise ValueError(f'the ground truth has no run named {unknown}')
@@ -513,15 +669,43 @@ def main(argv, out, err):
     except (OSError, ValueError, RecursionError) as e:
         print(f'not started: {e}', file=err)
         return EXIT_REFUSED
-    found, changes, kinds = repository_components()
-    record = evaluate(ground_truth, {r['run']: reports.get(r['run']) for r in ground_truth['runs']}, found, changes,
-                      kinds=kinds)
+    try:
+        found, changes, kinds = repository_components()
+        record = evaluate(ground_truth, reports, found, changes, kinds=kinds)
+        if supplemental is not None:
+            include_controls(record, supplemental)
+        if args.env_log and args.mode != 'release':
+            raise ValueError('--env-log requires release mode')
+        if args.mode == 'release':
+            from toolkit.tools import group_evidence
+            if args.env_log:
+                record['group_evidence'] = group_evidence.for_release(args.env_log)
+            else:
+                record['group_evidence'] = {'runs': {}, 'groups': group_evidence.definitions()}
+        evidence = None
+        if args.requirements:
+            from toolkit.tools import env_tests, independent_review
+            if args.mode != 'release' or env_tests._head() != record.get('controls_commit'):
+                raise ValueError('requirements need the matching clean release checkout')
+            evidence = transport.loads_bounded(args.requirements.read_bytes(), object_pairs_hook=independent_review.unique)
+        blockers = release_blockers(record, evidence=evidence) if args.mode == 'release' else []
+    except (OSError, ValueError) as e:
+        print(f'not started: {e}', file=err)
+        return EXIT_REFUSED
+    record['mode'] = args.mode
+    record['seals'] = seals
+    record['decision'] = 'passed' if record['result'] == 'passed' and not blockers else 'not_passed'
+    record['blockers'] = blockers
+    record['gate'] = {'mode': args.mode, 'result': record['decision']}
+    print(f'gate: {args.mode} {record["decision"]} (overall: {record["overall_status"]})', file=out)
     with open(directory / ACCEPTANCE_JSON, 'x', encoding='utf-8', newline='\n') as f:
         f.write(json.dumps(record, ensure_ascii=False, indent=2) + '\n')
     with open(directory / ACCEPTANCE_MARKDOWN, 'x', encoding='utf-8', newline='\n') as f:
         f.write(report.render_acceptance_markdown(record))
-    print(f'acceptance: {record["result"]}', file=out)
+    print(f'acceptance: {record["decision"]} ({args.mode})', file=out)
+    if blockers:
+        print('release blocked: ' + ', '.join(blockers), file=out)
     for group in record['groups']:
         print(f'{group["group"]}: {group["result"]} ({group["met"]} of {group["cases"]} cases)', file=out)
     print(f'record: {directory / ACCEPTANCE_JSON}', file=out)
-    return EXIT_PASSED if record['result'] == 'passed' else EXIT_NOT_PASSED
+    return EXIT_PASSED if record['decision'] == 'passed' else EXIT_NOT_PASSED

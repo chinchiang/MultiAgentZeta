@@ -34,8 +34,10 @@ _KEY = ('requirement_id', 'template_id', 'actor_ref', 'resource_ref', 'api_key')
 
 
 def _template_of(operation):
+    """The cross-user template of the operation: the map's actors try the owner's rows. The former-member
+    templates (#234) try a row the actor owns, which no map entry names, so they are never chosen here."""
     return next(name for name, t in scan_templates.DENIAL_TEMPLATES.items()
-                if scan_templates.OPERATION_OF_METHOD[t['method']] == operation)
+                if name.startswith('cross-user-') and scan_templates.OPERATION_OF_METHOD[t['method']] == operation)
 
 
 def _declarations(threat, resource, clause, anonymous):

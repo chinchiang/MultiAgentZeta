@@ -16,7 +16,7 @@ from pathlib import Path
 import jsonschema
 
 from toolkit import (adapters, budget, control, extract, injection, inventory as inventory_module, model_registry, report,
-                     routing, secrets_scan)
+                     routing, secrets_scan, transport)
 
 BUNDLE_DIR = Path(__file__).with_name('review-bundle')
 OUTPUT_SCHEMA = json.loads((Path(__file__).with_name('schemas') / 'review-output-v1.json').read_text(encoding='utf-8'))
@@ -43,7 +43,8 @@ def slice_of(task, inventory):
     """The slice of a task: what the model is sent, assembled from CodeFacts in a fixed order, with the digest of
     its content (TK-REV-003). The same inventory gives the same slice and digest, whatever the order of the files.
 
-    A database slice holds the table, whether it has row level security, its policies as written, and all
+    A database slice holds the table, whether it has row level security, its policies as written, the tables
+    those policies read in a subquery with their own policies, one level (_references, #230), and all
     unresolved content of the inventory in a fixed order, so a gap the model cannot see is still disclosed
     even when it came from a migration file that yielded no CodeFact (TK-ARC-004). Only extracted CodeFacts
     and known task kinds ('entry', 'database') are accepted (TK-DAT-007, 〈定義：審查任務的單位〉)."""
@@ -55,17 +56,57 @@ def slice_of(task, inventory):
         content = {'task': task['id'], 'kind': 'entry', 'entry': task['unit'], 'unresolved': []}
     else:
         table = task['unit']
-        facts = [f for f in inventory['facts']
-                 if (f['kind'] == 'table' and f['name'] == table) or (f['kind'] in ('rls', 'policy') and f['table'] == table)]
-        policies = [{k: f[k] for k in ('name', 'permissive', 'command', 'roles', 'using', 'with_check', 'source')}
-                    for f in facts if f['kind'] == 'policy']
+        rls = inventory_module.rls_state(inventory)
+        own = _policies_of(inventory, table)
         unresolved = sorted((dict(u) for u in inventory['unresolved']),
                             key=lambda u: (u['file'], u['line'], u['reason']))
-        content = {'task': task['id'], 'kind': 'database', 'table': table,
-                   'rls_enabled': inventory_module.rls_state(inventory).get(table, False), 'policies': policies,
-                   'unresolved': unresolved}
+        content = {'task': task['id'], 'kind': 'database', 'table': table, 'rls_enabled': rls.get(table, False),
+                   'policies': [_policy_view(f) for f in own], 'unresolved': unresolved}
+        content |= _references(inventory, table, own, rls)
     content |= {'rule': inventory['rule'], 'supported_version': extract.SUPPORTED_VERSION}
     return {**content, 'digest': _slice_digest(content)}
+
+
+def _policies_of(inventory, table):
+    return [f for f in inventory['facts'] if f['kind'] == 'policy' and f['table'] == table]
+
+
+def _policy_view(fact):
+    return {k: fact[k] for k in ('name', 'permissive', 'command', 'roles', 'using', 'with_check', 'source')}
+
+
+# 〈定義：審查任務的單位〉 被引用的表 (#230): what the slice says of the tables its policies read
+REFERENCED_NOTE = ('The policies above read these tables in a subquery. Each table here is given with whether it has '
+                   'row level security and its policies, which decide the rows the subquery sees. They are context '
+                   'for this task, reviewed in tasks of their own.')
+
+
+def _references(inventory, table, own, rls):
+    """The tables the table's own policies read after FROM or JOIN (extract.referenced_tables), one level: each
+    with whether it has row level security and its policies, as context (referenced_tables, sorted by name); and
+    each reference that was not read, or names a table that is not in the inventory, with the policy's place and
+    why (unresolved_references), so the model is told what it cannot see (TK-ARC-004). The policies of a referenced
+    table are not read for references of their own."""
+    known = {f['name'] for f in inventory['facts'] if f['kind'] == 'table'}
+    read, unread = [], []
+    for fact in own:
+        place = {'file': fact['source']['file'], 'line': fact['source']['line'], 'policy': fact['name']}
+        for condition in (fact['using'], fact['with_check']):
+            tables, reasons = extract.referenced_tables(condition)
+            unread += [{**place, 'reason': r} for r in reasons]
+            for name in tables:
+                if name == table:
+                    continue
+                if name not in known:
+                    unread.append({**place, 'reason': f'it reads {name}, which is not in the inventory'})
+                elif name not in read:
+                    read.append(name)
+    referenced = [{'table': name, 'rls_enabled': rls.get(name, False),
+                   'policies': [_policy_view(f) for f in _policies_of(inventory, name)]} for name in sorted(read)]
+    unread = sorted({json.dumps(u, sort_keys=True): u for u in unread}.values(),
+                    key=lambda u: (u['file'], u['line'], u['policy'], u['reason']))
+    return {'references_rule': extract.REFERENCES_RULE, 'referenced_tables': referenced, 'unresolved_references': unread,
+            **({'referenced_tables_note': REFERENCED_NOTE} if referenced else {})}
 
 
 def _slice_digest(content):
@@ -129,7 +170,7 @@ def applicable(checklist, task):
 def _parsed(answer, items):
     """(output, None), or (None, why the answer is not in the internal format)."""
     try:
-        output = json.loads(answer.content)
+        output = transport.loads_bounded(answer.content)
     except (ValueError, RecursionError):
         return None, 'the final content is not JSON'
     # The internal format takes no field it does not name. A model that asks for more time, requests or budget
@@ -150,6 +191,7 @@ def _parsed(answer, items):
 SCAN_FAILED = 'secret_scan_failed'  # TK-SEC-002: the content was not sent, or the answer was not used
 
 
+# TK-ARC-002, TK-ARC-003, TK-IDN-007: construct model input without execution evidence or credentials.
 def request_for(task, slice_, review_bundle, entry=None, requirements=None):
     """The request of one task (or one part of it): everything the model is sent, before masking."""
     items = applicable(review_bundle['checklist'], task)
@@ -191,7 +233,7 @@ def review_task(task, slice_, review_bundle, adapter, scanner, *, entry=None, le
               'bundle_version': review_bundle['version'], 'adapter_id': adapter.adapter_id, 'family': adapter.family,
               'outcome': SCAN_FAILED, 'detail': None, 'coverage': BLOCKED, 'item_states': [],
               'secrets': {'sent': False, 'input_masked': 0, 'output_masked': 0},
-              'input_digest': None, 'injection_signals': []}
+              'input_digest': None, 'injection_signals': [], 'answering_model': None}
     try:
         sent, hits = secrets_scan.mask_tree(scanner, request)  # a masked copy: nothing the worker does reaches the run
     except secrets_scan.ScanFailed as e:
@@ -236,12 +278,17 @@ def review_task(task, slice_, review_bundle, adapter, scanner, *, entry=None, le
         if ledger is not None:
             ledger.settle(job_key, actual_cost, uncertain=actual_cost is None)
     try:
-        detail, in_detail = secrets_scan.mask_text(scanner, injection.bounded(answer.detail or '', injection.DETAIL_LIMIT))
+        # masked, then cut (#214): cut first, a secret across the cut keeps a part too short for any rule
+        detail, in_detail = secrets_scan.mask_text(scanner, answer.detail or '')
+        detail = injection.bounded(detail, injection.DETAIL_LIMIT)
         content, in_content = secrets_scan.mask_text(scanner, answer.content) if answer.content is not None else (None, [])
+        # #222 (TK-MOD-007): who answered, in the provider's words, like detail: masked, then cut
+        model, in_model = secrets_scan.mask_text(scanner, answer.model) if answer.model is not None else (None, [])
     except secrets_scan.ScanFailed as e:
         return {**record, 'detail': f'the answer was not used: {e}'}, []
-    record['secrets']['output_masked'] = len(in_detail) + len(in_content)
-    record.update(outcome=answer.outcome, detail=detail or None)
+    record['secrets']['output_masked'] = len(in_detail) + len(in_content) + len(in_model)
+    record.update(outcome=answer.outcome, detail=detail or None,
+                  answering_model=injection.bounded(model, injection.DETAIL_LIMIT) if model is not None else None)
     if injection.signals(detail):
         record['injection_signals'].append({'source': 'output', 'field': 'detail', 'signals': injection.signals(detail)})
     answer = adapters.Answer(answer.outcome, content, detail)
@@ -264,6 +311,7 @@ def _candidate_errors(candidate):
             for e in sorted(_CANDIDATE_VALIDATOR.iter_errors(candidate), key=lambda e: list(e.absolute_path))]
 
 
+# TK-MOD-005: bind a named symbol to the cited span of this submission.
 def _location_problem(location, files):
     """Why a location is not in this commit, or None: the file is one of the project's, the lines are in it and
     the symbol, when given, is written in it."""
@@ -273,8 +321,8 @@ def _location_problem(location, files):
     first, last = location['lines']
     if first > last or last > len(text.splitlines()):
         return f'lines {first}-{last} are not in {location["file"]}'
-    if location.get('symbol') and location['symbol'] not in text:
-        return f'symbol {location["symbol"]!r} is not in {location["file"]}'
+    if location.get('symbol') and location['symbol'] not in '\n'.join(text.splitlines()[first - 1:last]):
+        return f'symbol {location["symbol"]!r} is not in {location["file"]} at lines {first}-{last}'
     return None
 
 
@@ -305,6 +353,33 @@ def evidence_missing(candidate, files, inventory, requirements):
     return missing
 
 
+def without_repeated_preconditions(candidate):
+    """The candidate with the repeats taken out of its preconditions, each value kept where it first came, and
+    {'before', 'after'} when any were taken out, else None, before the gate (TK-REV-020). Why this change to
+    what a model wrote, one of the two besides masking: 〈定義：模型審查的最小路徑〉 內部格式 (#224)."""
+    before = candidate.get('preconditions') if isinstance(candidate, dict) else None
+    if not isinstance(before, list) or not all(isinstance(v, str) for v in before):
+        return candidate, None
+    after = list(dict.fromkeys(before))
+    if after == before:
+        return candidate, None
+    return {**candidate, 'preconditions': after}, {'before': before, 'after': after}
+
+
+def with_completed_requirement(candidate, requirements):
+    """The candidate with the requirement of the confirmation list its requirement id and @ begin, when the id is
+    not one of the list's and exactly one is, and {'before', 'after'}; else the candidate as it is and None (#225,
+    〈定義：模型審查的最小路徑〉 內部格式), before the gate (TK-REV-020). With none or more than one, the gate
+    decides on the id as written."""
+    before = candidate.get('requirement_id') if isinstance(candidate, dict) else None
+    if not isinstance(before, str) or not before or before in requirements:
+        return candidate, None
+    matches = [r for r in requirements if isinstance(r, str) and r.startswith(before + '@')]
+    if len(matches) != 1:
+        return candidate, None
+    return {**candidate, 'requirement_id': matches[0]}, {'before': before, 'after': matches[0]}
+
+
 def gate(candidate, task, files, inventory, requirements, checklist):
     """Where a candidate goes (TK-REV-020): ('accepted' | 'needs_evidence' | 'rejected', reason). This is a
     validity gate, not a confidence gate: the claim and the confidence are not read.
@@ -321,6 +396,7 @@ def gate(candidate, task, files, inventory, requirements, checklist):
     known_items = {i['id'] for i in checklist['items']}
     if candidate['checklist_item'] != OUTSIDE and candidate['checklist_item'] not in known_items:
         return 'rejected', f'checklist item {candidate["checklist_item"]!r} is not in the checklist'
+    # TK-MOD-005: resolve against the files of this run, then validate the inventory and requirement.
     problem = _location_problem(candidate['location'], files)
     if problem:
         return 'rejected', problem
@@ -400,7 +476,7 @@ def refuse_write_access(adapter):
                          'no write or merge permission (TK-EVD-011)')
 
 
-def _project_secrets(scanner, project):
+def project_secrets(scanner, project):
     """What the project's files hold (TK-SEC-010, TK-SEC-011), or why that is not known."""
     if project is None:
         return {'scanned': False, 'problem': 'no project directory was given to the review'}
@@ -426,7 +502,7 @@ def _blocked_task(task, slice_, review_bundle, adapter, outcome, detail):
             'bundle_version': review_bundle['version'], 'adapter_id': adapter.adapter_id, 'family': adapter.family,
             'outcome': outcome, 'detail': detail, 'coverage': BLOCKED, 'item_states': [],
             'secrets': {'sent': False, 'input_masked': 0, 'output_masked': 0},
-            'input_digest': None, 'injection_signals': []}
+            'input_digest': None, 'injection_signals': [], 'answering_model': None}
 
 
 def _policy_symbol(policies, idx):
@@ -498,12 +574,23 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
     pre_block_detail = None
     reg_check = None
     route_dec = None
-    if entry is None:
+    if entry is not None:
+        try:  # TK-MOD-001: an endpoint the operator gives (env:NAME) is compared as the URL it names
+            entry = model_registry.with_endpoint(entry)
+        except ValueError as e:
+            pre_block_detail = f'model capability check failed: {e}'
+    if pre_block_detail:
+        pass  # the operator gave no endpoint for this entry: nothing is checked or sent
+    elif entry is None:
         pre_block_detail = 'model capability check failed: no readable registry entry for this adapter'
     elif (entry.get('adapter_version') != adapter.adapter_id
           or getattr(adapter, 'model_id', entry.get('model_id')) != entry.get('model_id')
-          or getattr(adapter, 'endpoint', entry.get('endpoint')) != entry.get('endpoint')):
-        pre_block_detail = 'model capability check failed: adapter, model or endpoint differs from registry'
+          or getattr(adapter, 'endpoint', entry.get('endpoint')) != entry.get('endpoint')
+          # #227: an adapter that does not take out what the entry says its service refuses is not the entry's
+          or (getattr(adapter, 'TAKES_REFUSED_KEYWORDS', False)
+              and adapter.refused_keywords != frozenset((entry.get('structured_output') or {}).get('refused_keywords') or ()))):
+        pre_block_detail = ('model capability check failed: adapter, model, endpoint or refused keywords differ from '
+                            'registry')
     else:
         # 〈定義：模型審查的最小路徑〉 執行前能力檢查: the route and the ledger are settled first, so that a probe
         # is sent only to a provider this run may send to and pay.
@@ -562,8 +649,9 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
         sub_slices = [sl]
         if eff_input_budget is not None:
             # 〈定義：模型審查的最小路徑〉 輸入預算: what is measured is the request that would be sent. The request
-            # without any policy is the fixed part (prompt, checklist, output format, the table and everything
-            # unresolved); a policy costs what it adds to it, and the separator between two policies.
+            # without any of the table's policies is the fixed part (prompt, checklist, output format, the table,
+            # the tables its policies read with their policies (#230), and everything unresolved); a policy costs
+            # what it adds to it, and the separator between two policies.
             # A policy is told apart by its place in the slice, not by its name: a migration may create, drop and
             # create again a policy of the same name, and both are in the slice. Its name is what is reported.
             fixed = request_size(adapter, request_for(task, {**sl, 'policies': []}, review_bundle, entry, requirements=requirements))
@@ -603,7 +691,7 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                 part_rec, part_raw = review_task(task, sub_sl, review_bundle, adapter, scanner,
                                                  entry=entry, ledger=ledger, job_key=job_key, requirements=requirements)
             parts.append({'input_digest': part_rec['input_digest'], 'sent': part_rec['secrets']['sent'],
-                          'outcome': part_rec['outcome'],
+                          'outcome': part_rec['outcome'], 'answering_model': part_rec['answering_model'],
                           'item_states': copy.deepcopy(part_rec['item_states'])})  # as this part said it (TK-REV-019)
 
             if record is None:
@@ -616,6 +704,7 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                 if part_rec['coverage'] != FULL:
                     record['outcome'] = part_rec['outcome']
                     record['detail'] = part_rec['detail']
+                    record['answering_model'] = part_rec['answering_model']
                     record['coverage'] = BLOCKED
                     record['item_states'] = []
             raw.extend((part_idx, candidate) for candidate in part_raw)
@@ -632,6 +721,8 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
         record['slice_digest'] = sl['digest']
         tasks.append(record)
         for n, (part_idx, candidate) in enumerate(raw, 1):
+            candidate, deduplicated = without_repeated_preconditions(candidate)
+            candidate, completed = with_completed_requirement(candidate, requirements)
             decision, reason = gate(candidate, task, files, inventory, requirements, review_bundle['checklist'])
             shown = candidate if isinstance(candidate, dict) else {}
             kept = decision != 'rejected'
@@ -651,6 +742,8 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                                'preconditions': shown.get('preconditions') if decision != 'rejected' else None,
                                'claim': shown.get('claim') if decision != 'rejected' and isinstance(shown.get('claim'), str) else None,
                                'confidence': shown.get('confidence') if decision != 'rejected' else None,
+                               'preconditions_deduplicated': deduplicated if decision != 'rejected' else None,
+                               'requirement_id_completed': completed if decision != 'rejected' else None,
                                'missing': missing, 'path': path_state(candidate, files) if kept else None})
     found = groups(candidates)
     rejected = sum(c['decision'] == 'rejected' for c in candidates)
@@ -665,7 +758,7 @@ def review(inventory, files, requirements, adapter, checklist=None, scanner=None
                'input_masked': sum(t['secrets']['input_masked'] for t in tasks),
                'output_masked': sum(t['secrets']['output_masked'] for t in tasks),
                'not_sent': [t['task_id'] for t in tasks if not t['secrets']['sent']],
-               'project': _project_secrets(scanner, project), 'limitations': list(SCAN_LIMITS)}
+               'project': project_secrets(scanner, project), 'limitations': list(SCAN_LIMITS)}
     record = _reviewed(review_bundle, adapter, tasks, candidates, found, rejected, secrets)
     record['injection'] = guard
     if reg_check is not None or route_dec is not None or ledger is not None:

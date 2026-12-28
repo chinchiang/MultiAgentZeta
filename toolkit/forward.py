@@ -5,15 +5,57 @@ through 127.0.0.1. A Relay listens on 127.0.0.1 only and passes each connection 
 `lookup`, asked again for every connection because the container behind it is replaced by a restart.
 A connection whose target cannot be found or reached is closed: the caller sees a failed request, never
 an answer from somewhere else.
+
+Every local user can connect to 127.0.0.1, and the pinned CLI gives the stack's database its fixed default
+password. So a connection is let in only when the kernel says the socket it comes from belongs to the user the
+toolkit runs as (〈定義：E1 隔離〉 宿主機入口): another user of the host, or a container that shares the host's
+network as another user, is closed before anything reaches the stack.
 """
+import os
 import socket
+import struct
 import threading
+
+PROC_NET = ('/proc/net/tcp', '/proc/net/tcp6')
+
+
+def _proc_address(ip, port, width):
+    """An IPv4 address and port as /proc/net/tcp (width 4) or tcp6 (width 16, as ::ffff:a.b.c.d) writes them:
+    32-bit words in the host's byte order, in hex."""
+    raw = socket.inet_aton(ip) if width == 4 else socket.inet_pton(socket.AF_INET6, '::ffff:' + ip)
+    return ''.join(f'{w:08X}' for w in struct.unpack(f'={width // 4}I', raw)) + f':{port:04X}'
+
+
+def _read_proc(path):
+    with open(path, encoding='ascii') as stream:
+        return stream.read()
+
+
+def peer_uid(peer, listening, read=None):
+    """The owner (uid) of the socket a connection to `listening` (ip, port) came from at `peer` (ip, port), as
+    the kernel lists it; None when no listed socket matches."""
+    read = read or _read_proc
+    for path in PROC_NET:
+        width = 16 if path.endswith('6') else 4
+        local, remote = _proc_address(*peer, width), _proc_address(*listening, width)
+        try:
+            lines = read(path).splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            fields = line.split()
+            if len(fields) > 7 and fields[1] == local and fields[2] == remote:
+                return int(fields[7])
+    return None
 
 
 class Relay:
-    def __init__(self, port, lookup, inner_port):
-        """Listen on 127.0.0.1:port. Raises OSError when the port cannot be bound."""
+    def __init__(self, port, lookup, inner_port, uid=None):
+        """Listen on 127.0.0.1:port. Raises OSError when the port cannot be bound. Only connections from sockets
+        of uid (by default the user the toolkit runs as) are passed on; `refused` counts the others."""
         self.port, self.lookup, self.inner_port = port, lookup, inner_port
+        self.uid = os.getuid() if uid is None else uid
+        self.refused = 0
         self._open = set()
         self._lock = threading.Lock()
         self._closed = False
@@ -31,9 +73,13 @@ class Relay:
     def _accept(self):
         while True:
             try:
-                client, _ = self._server.accept()
+                client, peer = self._server.accept()
             except OSError:
                 return
+            if peer_uid(peer[:2], ('127.0.0.1', self.port)) != self.uid:
+                self.refused += 1
+                client.close()
+                continue
             threading.Thread(target=self._relay, args=(client,), daemon=True).start()
 
     def _keep(self, sock):

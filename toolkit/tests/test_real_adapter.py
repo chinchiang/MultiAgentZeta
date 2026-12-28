@@ -133,7 +133,7 @@ class Replies:
 
 def provider_reply(text='{"ok": true}', usage=None, finish='STOP'):
     """A generateContent response body, as bytes behind a context manager, as an opener gives it."""
-    body = {'candidates': [{'content': {'parts': [{'text': text}]}, 'finishReason': finish}],
+    body = {'candidates': [{'content': {'parts': [{'text': text}]}, 'finishReason': finish}], 'modelVersion': 'gemini-3-flash-preview',
             'usageMetadata': usage if usage is not None else {'promptTokenCount': 20, 'candidatesTokenCount': 5,
                                                               'totalTokenCount': 25}}
     return io.BytesIO(json.dumps(body).encode())
@@ -141,6 +141,28 @@ def provider_reply(text='{"ok": true}', usage=None, finish='STOP'):
 
 def http_error(code, body=b''):
     return urllib.error.HTTPError('u', code, 'x', {}, io.BytesIO(body))
+
+
+class AnErrorBodyCutAtItsLimitKeepsNoPartOfASecret(unittest.TestCase):
+    """#214 (TK-SEC-001): the error body is read up to 4096 bytes, before anything is masked. A key across that limit
+    would keep a part too short for any rule; the last word, the one the limit may have cut, is left out."""
+    REQ = {'prompt': 'p', 'checklist': [], 'slice': {}, 'output_format': {}, 'max_output_tokens': 32}
+
+    def test_the_word_the_limit_cuts_is_left_out(self):
+        key = 'sk-' + 'proj-' + 'Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8'  # put together: gitleaks reads this file
+        body = ('e' * 4085 + ' ' + key + ' and the rest').encode()
+        ans = adapters.GeminiAdapter(api_key='fake-key', opener=Replies(http_error(400, body))).review(self.REQ)
+        self.assertEqual(ans.outcome, 'format_error')
+        self.assertNotIn('sk-', ans.detail)
+        self.assertTrue(ans.detail.endswith('[cut]'), ans.detail[-40:])
+
+    def test_a_body_within_the_limit_is_kept_whole(self):
+        ans = adapters.GeminiAdapter(api_key='fake-key', opener=Replies(http_error(400, b'bad schema field'))).review(self.REQ)
+        self.assertEqual(ans.detail, 'HTTP 400: bad schema field')
+
+    def test_a_body_of_one_word_over_the_limit_keeps_nothing_of_it(self):
+        ans = adapters.GeminiAdapter(api_key='fake-key', opener=Replies(http_error(400, b'x' * 5000))).review(self.REQ)
+        self.assertEqual(ans.detail, 'HTTP 400: unsupported parameter or invalid request')
 
 
 class AProviderThatTricklesIsCutOffAtTheTimeLimit(unittest.TestCase):

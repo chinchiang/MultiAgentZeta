@@ -1,0 +1,52 @@
+[
+  {
+    "local": "17.11.0.006",
+    "name": "supabase/postgres",
+    "remote": ""
+  },
+  {
+    "local": "v2.197.0",
+    "name": "supabase/gotrue",
+    "remote": ""
+  },
+  {
+    "local": "v16.5",
+    "name": "postgrest/postgrest",
+    "remote": ""
+  },
+  {
+    "local": "v2.147.1",
+    "name": "supabase/realtime",
+    "remote": ""
+  },
+  {
+    "local": "v1.84.19",
+    "name": "supabase/storage-api",
+    "remote": ""
+  },
+  {
+    "local": "v1.77.8",
+    "name": "supabase/edge-runtime",
+    "remote": ""
+  },
+  {
+    "local": "2026.10.19-sha-b375769",
+    "name": "supabase/studio",
+    "remote": ""
+  },
+  {
+    "local": "v0.100.0",
+    "name": "supabase/postgres-meta",
+    "remote": ""
+  },
+  {
+    "local": "1.50.15",
+    "name": "supabase/logflare",
+    "remote": ""
+  },
+  {
+    "local": "2.9.13",
+    "name": "supabase/supavisor",
+    "remote": ""
+  }
+]

@@ -8,7 +8,7 @@
 //! Protocol (stdin -> stdout, single JSON object):
 //!   Input:  {"op": "scan" | "mask", "salt_hex": "<hex>", "text": "<string>", "int_max_str_digits": <n>}
 //!           ("mask_batch" takes "texts": [...] instead of "text")
-//!   Output: {"rule_version": "maz-secrets-rules-v4", "masked": "<string>", "hits": [...]}
+//!   Output: {"rule_version": "maz-secrets-rules-v6", "masked": "<string>", "hits": [...]}
 //! int_max_str_digits is the caller's sys.get_int_max_str_digits(), 0 for none; without it, Python's default.
 
 use std::io::{self, Read, Write};
@@ -21,7 +21,8 @@ static INT_MAX_STR_DIGITS: AtomicUsize = AtomicUsize::new(DEFAULT_INT_MAX_STR_DI
 const DEFAULT_INT_MAX_STR_DIGITS: usize = 4300; // sys.int_info.default_max_str_digits
 
 // Its own name, not the Python scanner's: a report must say which one ran (#109). v2 follows the Python rules.
-const RULE_VERSION: &str = "maz-secrets-rules-v4"; // v3: the rules of the Python scanner, rule by rule
+const RULE_VERSION: &str = "maz-secrets-rules-v6"; // v5: quoted-key assigned_secret, general JWT, github_pat_;
+// v6 (#214): Stripe and Slack keys, bearer tokens, names in camel case (apiKey, authToken) or with a dash (x-api-key)
 const VALIDITY: &str = "assumed_valid";
 
 // --- SHA-256 & HMAC-SHA256 (FIPS 180-4 / RFC 2104, zero unsafe) ---
@@ -163,6 +164,12 @@ fn ascii_word(c: char) -> bool {
 fn ci_word(c: char) -> bool {
     let f = fold(c);
     f.is_ascii_alphanumeric() || f == '_'
+}
+
+/// A character of the name an assigned secret is given: `[A-Z0-9_-]` under IGNORECASE (v6 adds '-', so that
+/// x-api-key is one name).
+fn name_char(c: char) -> bool {
+    ci_word(c) || c == '-'
 }
 
 /// `\s` of a str pattern: str.isspace().
@@ -312,19 +319,29 @@ fn google_keys(t: &[char]) -> Vec<Found> {
     out
 }
 
-/// `_B gh[pousr]_[A-Za-z0-9]{20,}`.
+/// `_B (?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,})`.
 fn github_tokens(t: &[char]) -> Vec<Found> {
     let mut out = Vec::new();
     let mut at = 0;
-    while let Some(s) = find(t, at, "gh") {
-        let prefixed = boundary(t, s) && s + 3 < t.len() && matches!(t[s + 2], 'p' | 'o' | 'u' | 's' | 'r') && t[s + 3] == '_';
-        let r = if prefixed { run(t, s + 4, |c| c.is_ascii_alphanumeric()) } else { s };
-        if prefixed && r - (s + 4) >= 20 {
-            out.push((s, r, s, r));
-            at = r;
-        } else {
-            at = s + 1;
+    while let Some(s) = (at..t.len()).find(|&i| t[i] == 'g') {
+        if boundary(t, s) {
+            if s + 3 < t.len() && t[s + 1] == 'h' && matches!(t[s + 2], 'p' | 'o' | 'u' | 's' | 'r') && t[s + 3] == '_' {
+                let r = run(t, s + 4, |c| c.is_ascii_alphanumeric());
+                if r - (s + 4) >= 20 {
+                    out.push((s, r, s, r));
+                    at = r;
+                    continue;
+                }
+            } else if starts(t, s, "github_pat_") {
+                let r = run(t, s + 11, |c| c.is_ascii_alphanumeric() || c == '_');
+                if r - (s + 11) >= 22 {
+                    out.push((s, r, s, r));
+                    at = r;
+                    continue;
+                }
+            }
         }
+        at = s + 1;
     }
     out
 }
@@ -347,30 +364,130 @@ fn aws_keys(t: &[char]) -> Vec<Found> {
     out
 }
 
-/// `eyJ[C]{5,}\.eyJ[C]{5,}\.[C]{10,}`, C = [A-Za-z0-9_-], with no boundary. Its first part runs to the end of a
-/// stretch of token characters, the same end for every "eyJ" in that stretch: when one fails the later ones do.
-fn jwts(t: &[char]) -> Vec<Found> {
+/// `_B [sr]k_(?:live|test)_[A-Za-z0-9]{16,}` (v6).
+fn stripe_keys(t: &[char]) -> Vec<Found> {
     let mut out = Vec::new();
     let mut at = 0;
-    while let Some(start) = find(t, at, "eyJ") {
-        let p1 = run(t, start + 3, token);
+    while let Some(s) = (at..t.len()).find(|&i| matches!(t[i], 's' | 'r')) {
+        if boundary(t, s) && starts(t, s + 1, "k_") && (starts(t, s + 3, "live_") || starts(t, s + 3, "test_")) {
+            let r = run(t, s + 8, |c| c.is_ascii_alphanumeric());
+            if r - (s + 8) >= 16 {
+                out.push((s, r, s, r));
+                at = r;
+                continue;
+            }
+        }
+        at = s + 1;
+    }
+    out
+}
+
+/// `_B xox[abprs]-[A-Za-z0-9-]{10,}` (v6).
+fn slack_tokens(t: &[char]) -> Vec<Found> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(s) = find(t, at, "xox") {
+        if boundary(t, s) && s + 4 < t.len() && matches!(t[s + 3], 'a' | 'b' | 'p' | 'r' | 's') && t[s + 4] == '-' {
+            let r = run(t, s + 5, |c| c.is_ascii_alphanumeric() || c == '-');
+            if r - (s + 5) >= 10 {
+                out.push((s, r, s, r));
+                at = r;
+                continue;
+            }
+        }
+        at = s + 1;
+    }
+    out
+}
+
+/// Whether t holds lit at i, compared as IGNORECASE does (lit is lower-case ASCII).
+fn starts_folded(t: &[char], i: usize, lit: &str) -> bool {
+    lit.chars().enumerate().all(|(k, c)| i + k < t.len() && fold(t[i + k]) == c)
+}
+
+/// Whether a JWT stands at i and the token of `ends` stops right after it: `(?i)[C]{8,}\.[C]{8,}\.[C]{10,}(?![T])`,
+/// C = [A-Za-z0-9_-], T the token characters. A bearer token that is a JWT is left to the jwt rule (anon keys).
+fn jwt_at(t: &[char], i: usize, ends: impl Fn(char) -> bool) -> bool {
+    let part = |c: char| fold(c).is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    let e1 = run(t, i, part);
+    if e1 - i < 8 || e1 >= t.len() || t[e1] != '.' {
+        return false;
+    }
+    let e2 = run(t, e1 + 1, part);
+    if e2 - (e1 + 1) < 8 || e2 >= t.len() || t[e2] != '.' {
+        return false;
+    }
+    let e3 = run(t, e2 + 1, part);
+    e3 - (e2 + 1) >= 10 && (e3 == t.len() || !ends(t[e3]))
+}
+
+/// `(?i)_B authorization["']?[ \t]*[:=][ \t]*["']?bearer[ \t]+(?!JWT)([A-Za-z0-9._~+/-]{16,}=*)`, group 1 (v6), JWT
+/// as jwt_at reads it. Every part is followed by a character it excludes, so a start fails or matches in one reading.
+fn bearer_tokens(t: &[char]) -> Vec<Found> {
+    let blank = |c: char| matches!(c, ' ' | '\t');
+    let quote = |c: char| matches!(c, '"' | '\'');
+    let token_char = |c: char| fold(c).is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '+' | '/' | '-');
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(s) = (at..t.len()).find(|&i| fold(t[i]) == 'a' && (i == 0 || !ci_word(t[i - 1]))) {
         let mut matched = None;
-        if p1 - (start + 3) >= 5 && p1 < t.len() && t[p1] == '.' && starts(t, p1 + 1, "eyJ") {
-            let p2 = run(t, p1 + 4, token);
-            if p2 - (p1 + 4) >= 5 && p2 < t.len() && t[p2] == '.' {
-                let p3 = run(t, p2 + 1, token);
-                if p3 - (p2 + 1) >= 10 {
-                    matched = Some(p3);
+        if starts_folded(t, s, "authorization") {
+            let mut i = s + 13;
+            if i < t.len() && quote(t[i]) {
+                i += 1;
+            }
+            i = run(t, i, blank);
+            if i < t.len() && matches!(t[i], ':' | '=') {
+                i = run(t, i + 1, blank);
+                if i < t.len() && quote(t[i]) {
+                    i += 1;
+                }
+                if starts_folded(t, i, "bearer") {
+                    let v = run(t, i + 6, blank);
+                    if v > i + 6 && !jwt_at(t, v, token_char) {
+                        let e = run(t, v, token_char);
+                        if e - v >= 16 {
+                            let e = run(t, e, |c| c == '=');
+                            matched = Some((v, e, s, e));
+                        }
+                    }
                 }
             }
         }
         match matched {
-            Some(end) => {
-                out.push((start, end, start, end));
-                at = end;
+            Some(found) => {
+                out.push(found);
+                at = found.3;
             }
-            None => at = (start + 1).max(run(t, start, token)),
+            None => at = s + 1,
         }
+    }
+    out
+}
+
+/// `(?<![C])[C]{8,}\.[C]{8,}\.[C]{10,}`, C = [A-Za-z0-9_-].
+/// Each maximal token run is visited at most three times, so the scan is linear in the text length.
+fn jwts(t: &[char]) -> Vec<Found> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(s1) = (at..t.len()).find(|&i| token(t[i])) {
+        let e1 = run(t, s1, token);
+        if e1 - s1 >= 8 && e1 < t.len() && t[e1] == '.' {
+            let s2 = e1 + 1;
+            let e2 = run(t, s2, token);
+            if e2 - s2 >= 8 && e2 < t.len() && t[e2] == '.' {
+                let s3 = e2 + 1;
+                let e3 = run(t, s3, token);
+                if e3 - s3 >= 10 {
+                    out.push((s1, e3, s1, e3));
+                    at = e3;
+                    continue;
+                }
+            }
+            at = e1 + 1;
+            continue;
+        }
+        at = if e1 < t.len() && t[e1] == '.' { e1 + 1 } else { e1 };
     }
     out
 }
@@ -408,21 +525,31 @@ fn connection_passwords(t: &[char]) -> Vec<Found> {
     out
 }
 
-const KEYWORDS: [&str; 7] = ["secret", "password", "passwd", "private_key", "access_token", "api_key", "service_role_key"];
+// v6: an '_' of a word stands for '_' or '-' (private-key, x-api-key), and camel case runs words together (apiKey)
+const KEYWORDS: [&str; 15] = ["secret", "password", "passwd", "private_key", "privatekey", "access_token",
+                              "accesstoken", "api_key", "apikey", "auth_token", "authtoken", "service_role_key",
+                              "service_rolekey", "servicerole_key", "servicerolekey"];
 
-/// `(?i)_B[A-Z0-9_]*(?:SECRET|…)[A-Z0-9_]*\s*[:=]\s*["']([^"'\s<>]{12,})["']`, group 1: a whole name holding one
-/// of its words, and the assignment after it. _B is compiled with IGNORECASE too.
+/// Whether a word of KEYWORDS stands at i, before e: `(?i)SECRET|…|API[_-]KEY|…`.
+fn word_at(t: &[char], i: usize, e: usize, w: &[char]) -> bool {
+    i + w.len() <= e
+        && (0..w.len()).all(|k| if w[k] == '_' { matches!(t[i + k], '_' | '-') } else { fold(t[i + k]) == w[k] })
+}
+
+/// `(?i)_B[A-Z0-9_]*(?:SECRET|…)[A-Z0-9_]*["']?\s*[:=]\s*["']([^"'\s<>]{12,})["']`, group 1: a whole name holding
+/// one of its words, an optional closing quote (JSON/dict keys), and the assignment after it. _B is compiled with IGNORECASE too.
 fn assigned_secrets(t: &[char]) -> Vec<Found> {
     let words: Vec<Vec<char>> = KEYWORDS.iter().map(|w| w.chars().collect()).collect();
     let mut out = Vec::new();
     let mut at = 0;
     loop {
-        let Some(s) = (at..t.len()).find(|&i| ci_word(t[i]) && (i == 0 || !ci_word(t[i - 1]))) else { break };
-        let e = run(t, s, ci_word);
-        let named = (s..e).any(|i| words.iter().any(|w| i + w.len() <= e && (0..w.len()).all(|k| fold(t[i + k]) == w[k])));
+        let Some(s) = (at..t.len()).find(|&i| name_char(t[i]) && (i == 0 || !name_char(t[i - 1]))) else { break };
+        let e = run(t, s, name_char);
+        let named = (s..e).any(|i| words.iter().any(|w| word_at(t, i, e, w)));
         let mut matched = None;
         if named {
-            let j = run(t, e, py_space);
+            let k = if e < t.len() && matches!(t[e], '"' | '\'') { e + 1 } else { e };
+            let j = run(t, k, py_space);
             if j < t.len() && matches!(t[j], ':' | '=') {
                 let q = run(t, j + 1, py_space);
                 if q < t.len() && matches!(t[q], '"' | '\'') {
@@ -454,9 +581,9 @@ fn assigned_secrets_unquoted(t: &[char]) -> Vec<Found> {
     let mut at = 0;
     let mut last: Option<(usize, usize, bool)> = None; // where the last stretch was read from, its end, the line test
     loop {
-        let Some(s) = (at..t.len()).find(|&i| ci_word(t[i]) && (i == 0 || !ci_word(t[i - 1]))) else { break };
-        let e = run(t, s, ci_word);
-        let named = (s..e).any(|i| words.iter().any(|w| i + w.len() <= e && (0..w.len()).all(|k| fold(t[i + k]) == w[k])));
+        let Some(s) = (at..t.len()).find(|&i| name_char(t[i]) && (i == 0 || !name_char(t[i - 1]))) else { break };
+        let e = run(t, s, name_char);
+        let named = (s..e).any(|i| words.iter().any(|w| word_at(t, i, e, w)));
         let mut matched = None;
         if named {
             let j = run(t, e, |c| matches!(c, ' ' | '\t'));
@@ -894,10 +1021,11 @@ fn find_spans(text: &str) -> Result<Vec<(usize, usize, &'static str)>, TooDeep> 
     let t: Vec<char> = text.chars().collect();
     let mut offsets: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
     offsets.push(text.len());
-    let rules: [(&'static str, fn(&[char]) -> Vec<Found>); 11] = [
+    let rules: [(&'static str, fn(&[char]) -> Vec<Found>); 14] = [
         ("private_key", private_keys), ("supabase_secret", supabase_secrets),
         ("supabase_access_token", supabase_access_tokens), ("openai_key", openai_keys),
-        ("google_api_key", google_keys), ("github_token", github_tokens), ("aws_access_key", aws_keys), ("jwt", jwts),
+        ("google_api_key", google_keys), ("github_token", github_tokens), ("aws_access_key", aws_keys),
+        ("stripe_key", stripe_keys), ("slack_token", slack_tokens), ("jwt", jwts), ("bearer_token", bearer_tokens),
         ("connection_password", connection_passwords), ("assigned_secret", assigned_secrets),
         ("assigned_secret_unquoted", assigned_secrets_unquoted),
     ];
@@ -1301,7 +1429,7 @@ mod tests {
             "e=\"AKIAIOSFODNN7EXAMPLE\"\n",
             "t=\"sbp", "_0123456789abcdef", "0123456789abcdef01234567\"\n", // in parts: no token is written out
             "db=\"postgresql://postgres:hunter2-password@db.internal:5432/app\"\n",
-            "STRIPE_API_KEY=\"rk_live_0123456789abcdef\"\n",
+            "STRIPE_API_KEY=\"rk_0123456789abcdef\"\n", // no live_ or test_: not a Stripe key (v6)
             "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n"
         );
         let (masked, hits) = mask_text(salt, text).unwrap();

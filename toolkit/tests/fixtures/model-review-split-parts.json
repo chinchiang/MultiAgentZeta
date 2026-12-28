@@ -1,11 +1,13 @@
 [
   {
+    "answering_model": "gemini-3-flash-preview",
     "input_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "item_states": [],
     "outcome": "answered",
     "sent": true
   },
   {
+    "answering_model": null,
     "input_digest": null,
     "item_states": [],
     "outcome": "unavailable",

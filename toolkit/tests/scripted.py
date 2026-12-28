@@ -16,7 +16,8 @@ from toolkit import e1, environment, transport
 OBSERVER_ROLE = 'maz_observer'
 OBSERVER_PASSWORD = 'observer-secret'
 EMAILS = {'owner': 'owner@example.test', 'same_tenant_non_owner': 'bob@example.test',
-          'other_tenant_user': 'carol@example.test'}
+          'other_tenant_user': 'carol@example.test', 'former_member_owner': 'dave@example.test',
+          'multi_tenant_owner': 'erin@example.test'}
 
 
 @dataclass

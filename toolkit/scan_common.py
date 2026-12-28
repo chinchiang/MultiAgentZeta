@@ -84,12 +84,15 @@ class _Granted:
     doc: dict | None = None
     ref: dict | None = None
     checked_at: str | None = None  # when the run checked it: its start, the `now` of every approval check (#114)
+    signature: dict | None = None  # the owner's key that signed it (〈定義：測試授權紀錄〉 簽章, #215)
+    current: dict | None = None  # the owner's pointer that lists it as in force (〈定義：測試授權紀錄〉 目前版本, #220)
 
     def report(self):
-        """The authorization as the report shows it; the names in it are declared, not verified (TK-HRV-004)."""
+        """The authorization as the report shows it. The names in it are declared, not verified (TK-HRV-004); the
+        record itself is signed by a key the repository trusts for roles.app_owner (#215)."""
         shown = {k: v for k, v in self.doc.items() if k != 'schema_version'}
         return {**self.ref, **shown, 'extra_approvals': self.doc.get('extra_approvals', []), 'identity_verified': False,
-                'checked_at': self.checked_at}
+                'checked_at': self.checked_at, 'signature': self.signature, 'current_versions': self.current}
 
 
 @dataclass(frozen=True)
@@ -144,6 +147,7 @@ class _RunState:
     granted: _Granted = field(default_factory=_Granted)
     prechecks: list = field(default_factory=list)  # one _Precheck per planned test, in plan order
     candidates: dict = field(default_factory=dict)  # test_id -> what a declaration listed for a candidate rests on
+    expired_exceptions: set = field(default_factory=set)  # items whose 合法例外 expired during the run (#219)
     reviewed: _Reviewed = field(default_factory=_Reviewed)
     # 測試身分: the kinds of identity no v0.1 run has, then the identities the BuildRecipe cannot provide
     gaps: list = field(default_factory=lambda: [dict(g) for g in IDENTITY_KIND_GAPS])
@@ -228,7 +232,8 @@ class Abort:
 ABORT_NOT_COVERED = (
     'no separate test process exists in this version: the case in flight ends at its next request, it is not killed',
     'a lapsed policy, unexpected outbound connections and resource overuse other than time have no detector that '
-    'could trigger an abort (authorization and confirmation are checked in preflight only; outbound connections '
+    'could trigger an abort (an authorization or a 合法例外 that lapses during the run blocks each test that '
+    'rests on it unsent, and does not abort the run; outbound connections '
     'are blocked for the whole stack; the kernel enforces the resource limits of the containers and the toolkit '
     'does not watch them, TK-SBX-003)',
     'access tokens stay valid until they expire wherever the same signing secret is used: logging out ends the '

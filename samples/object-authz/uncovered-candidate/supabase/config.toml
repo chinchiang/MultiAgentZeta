@@ -1,7 +1,7 @@
 # Object-level authorization sample, patched version. E1 local stack.
 # Services not needed by this sample are disabled; the toolkit records them as
 # known differences in the EnvironmentProfile.
-project_id = "maz-sample-object-authz-uncovered-candidate"
+project_id = "maz-object-authz-uncovered-candidate"
 
 [api]
 enabled = true

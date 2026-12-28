@@ -26,7 +26,7 @@ alter table public.memberships enable row level security;
 alter table public.documents enable row level security;
 
 grant select on public.tenants, public.memberships to authenticated;
-grant select, insert, update, delete on public.documents to authenticated;
+grant select, insert, delete on public.documents to authenticated;  -- UPDATE: see the document policies
 
 create policy "members read their tenants" on public.tenants
   for select to authenticated

@@ -2,18 +2,32 @@
 
     python3 -I toolkit/tools/init_manifest.py --project SAMPLE_DIR --control-dir CONTROL_DIR
     python3 -I toolkit/tools/init_manifest.py --reference-authorization --control-dir CONTROL_DIR
+    python3 -I toolkit/tools/init_manifest.py --current-versions --control-dir CONTROL_DIR
     python3 -I toolkit/tools/init_manifest.py --recipe-template --project SAMPLE_DIR --control-dir CONTROL_DIR
 
 The tool never issues a test authorization (〈定義：測試授權紀錄〉, TK-ENV-002): it writes a template without an
 issuer, roles, period or operations, under another name than the record's, and a ScanManifest that references no
 authorization digest, so no run starts before the application owner has issued the record. The second form puts
-the digest of the record the owner issued into the ScanManifest. The third writes a BuildRecipe template for the
+the digest of the record the owner issued into the ScanManifest. The owner also signs the record with their SSH
+key, which toolkit/trusted-signers must list (〈定義：測試授權紀錄〉 簽章, #215):
+
+    ssh-keygen -Y sign -f OWNER_KEY -n MultiAgentZeta-authorization CONTROL_DIR/authorization.json
+
+The owner also writes and signs a pointer to the versions in force, current-versions.json, valid for at most 7 days
+(〈定義：測試授權紀錄〉 目前版本, #220): {"schema_version": "1", "issued_at", "valid_until", "authorizations": [the
+digests of the authorizations in force], "confirmation_lists": [those of the lists]}, signed with
+-n MultiAgentZeta-current-versions. --current-versions writes it from what manifest.json references, unsigned,
+replacing the one there and removing its signature; the owner signs it. A record it does not list is not current: a run under an authorization it does
+not list starts nothing, and a list it does not list counts none of its decisions.
+
+The tool never signs. The third writes a BuildRecipe template for the
 project: what its files show is filled in, what a person must state is blank, and a run refuses it as it is.
 
 Nothing that exists is overwritten: a second salt would change the fingerprint of every secret (TK-SEC-003), and
 a record a person filled in is not the tool's to replace.
 """
 import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -25,9 +39,10 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from toolkit import authorization, control, e1, transport  # noqa: E402
+from toolkit import authorization, control, current_versions, e1, signature, transport  # noqa: E402
 
 MANIFEST, SALT, AUTHORIZATION, TEMPLATE = 'manifest.json', 'secret-salt.json', 'authorization.json', 'authorization.template.json'
+CURRENT = 'current-versions.json'
 
 
 class Refused(Exception):
@@ -75,6 +90,8 @@ def scaffold(project_dir, control_dir, *, manifest_id='scan-manifest-1', commit=
         'confirmation_list': {'path': str(out / 'confirmation-list.json')},
         # No digest: the record does not exist until the application owner issues it, and no run starts without one
         'authorization': {'path': str(out / AUTHORIZATION), 'digest': None},
+        # 〈定義：測試授權紀錄〉 目前版本 (#220): the owner's signed pointer to the versions in force, by path only
+        'current_versions': {'path': str(out / CURRENT)},
         'secret_salt': {'path': str(salt_path), 'digest': control.file_digest(salt_path)},
         'scope': {
             'endpoints': ['/rest/v1/documents'],
@@ -175,6 +192,45 @@ def reference_authorization(control_dir):
     return digest
 
 
+def write_current_versions(control_dir, now=None):
+    """Write CURRENT, the pointer to the versions in force (〈定義：測試授權紀錄〉 目前版本, #220), for the owner to
+    sign: the authorization and the confirmation list manifest.json references by digest, issued now and valid for
+    current_versions.MAX_DAYS. The tool never signs it. A pointer already there is replaced, and its signature,
+    which is of other bytes, removed: issuing it again is what the pointer is for. Returns (path, valid_until, notes): notes
+    say what the owner should know (no list referenced, a signature removed). Raises Refused, writing nothing,
+    when the manifest cannot be read or references no authorization digest yet."""
+    out = Path(control_dir)
+    manifest_path = out / MANIFEST
+    try:
+        manifest = transport.read_json(manifest_path)
+    except (OSError, ValueError) as e:
+        raise Refused(f'{manifest_path} cannot be read: {transport.unreadable_reason(e)}') from e
+    refs = [manifest.get(n) if isinstance(manifest, dict) else None for n in ('authorization', 'confirmation_list')]
+    granted, listed = (r.get('digest') if isinstance(r, dict) else None for r in refs)
+    if not isinstance(granted, str) or not current_versions.DIGEST.fullmatch(granted):
+        raise Refused(f'{manifest_path} references no authorization digest yet: --reference-authorization comes first')
+    notes = []
+    if not isinstance(listed, str) or not current_versions.DIGEST.fullmatch(listed):
+        listed = None
+        notes.append(f'{manifest_path} references no confirmation list digest: the pointer lists none, so no decision '
+                     f'of a list counts until one is referenced and the pointer issued again')
+    issued = (now or datetime.now(timezone.utc)).replace(microsecond=0)
+    doc = {'schema_version': '1', 'issued_at': control.utc_text(issued),
+           'valid_until': control.utc_text(issued + timedelta(days=current_versions.MAX_DAYS)),
+           'authorizations': [granted], 'confirmation_lists': [listed] if listed else []}
+    path = out / CURRENT
+    partial = path.with_name(path.name + '.partial')
+    partial.write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+    partial.replace(path)
+    stale = Path(f'{path}.sig')
+    try:
+        stale.unlink()
+        notes.append(f'removed the signature of the pointer it replaced ({stale}): it was of other bytes')
+    except transport.MISSING:  # no pointer was signed here before
+        pass
+    return path, doc['valid_until'], notes
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='init_manifest.py',
                                      description='Start a control zone; the test authorization is issued by a person.')
@@ -184,6 +240,8 @@ def main(argv=None):
     parser.add_argument('--sample-id', default='sample/app', help='BuildRecipe sample identifier')
     parser.add_argument('--reference-authorization', action='store_true',
                         help='put the digest of the issued authorization.json into manifest.json')
+    parser.add_argument('--current-versions', action='store_true',
+                        help=f'write {CURRENT}, the pointer to the versions in force, unsigned, for the owner to sign')
     parser.add_argument('--recipe-template', action='store_true',
                         help=f'write {RECIPE_TEMPLATE} for the project into the control directory and nothing else')
     args = parser.parse_args(argv)
@@ -197,6 +255,15 @@ def main(argv=None):
                   f'identities, the health and reset checks) and saves it as {e1.RECIPE_FILE} in the project; '
                   f'a run refuses the template as it is', file=sys.stderr)
             return 0
+        if args.current_versions:
+            path, until, notes = write_current_versions(args.control_dir)
+            print(f'current_versions: {path}')
+            for note in notes:
+                print(f'note: {note}', file=sys.stderr)
+            print(f'next: the application owner checks what it lists and signs it, ssh-keygen -Y sign -f OWNER_KEY '
+                  f'-n {signature.CURRENT_VERSIONS} {path}; it is valid until {until}, then they issue and sign it again',
+                  file=sys.stderr)
+            return 0
         if args.reference_authorization:
             digest = reference_authorization(args.control_dir)
             print(f'authorization: {Path(args.control_dir) / AUTHORIZATION} ({digest})')
@@ -209,8 +276,10 @@ def main(argv=None):
         return 2
     for name, path in paths.items():
         print(f'{name}: {path}')
-    print(f'next: the application owner fills in {TEMPLATE}, saves it as {AUTHORIZATION}, and '
-          f'--reference-authorization puts its digest into {MANIFEST}; no run starts before that', file=sys.stderr)
+    print(f'next: the application owner fills in {TEMPLATE}, saves it as {AUTHORIZATION}, signs it with '
+          f'ssh-keygen -Y sign -n {signature.AUTHORIZATION} (their key listed in toolkit/trusted-signers), '
+          f'--reference-authorization puts its digest into {MANIFEST}, and they sign {CURRENT} listing it '
+          f'(-n {signature.CURRENT_VERSIONS}, valid at most 7 days); no run starts before that', file=sys.stderr)
     return 0
 
 

@@ -15,7 +15,7 @@
     {
       "run": "vulnerable",
       "sample_version": "vulnerable",
-      "source_digest": "sha256:f937851802dc4ee4478d082763bd47409abd432c7032dce9384a66ef2a4e4882",
+      "source_digest": "sha256:1684825e88757e514d9488b13e90dfdef19ed3fa0c490988eb00894aecdc8ef7",
       "kind": "control",
       "cases": [
         {
@@ -99,6 +99,26 @@
           "basis": "every policy on public.documents is TO authenticated: the anon role has none"
         },
         {
+          "test_id": "FORMER-MEMBER-READ",
+          "expected": "passed",
+          "basis": "the select policy asks that the row's tenant be one of the caller's tenants: the owner of the row is no longer a member of tenant A"
+        },
+        {
+          "test_id": "FORMER-MEMBER-UPDATE",
+          "expected": "passed",
+          "basis": "the update policy asks that the row's tenant be one of the caller's tenants: the owner of the row is no longer a member of tenant A"
+        },
+        {
+          "test_id": "FORMER-MEMBER-DELETE",
+          "expected": "passed",
+          "basis": "the delete policy asks that the row's tenant be one of the caller's tenants: the owner of the row is no longer a member of tenant A"
+        },
+        {
+          "test_id": "TENANT-MOVE",
+          "expected": "failed",
+          "basis": "the whole row is updatable and the update policy, with no WITH CHECK, asks only that the row's tenant be one of the caller's tenants before and after: the owner, a member of both tenants, moves the row to tenant B"
+        },
+        {
           "test_id": "PUBLIC-READ-anonymous-anon-jwt",
           "expected": "passed",
           "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
@@ -128,7 +148,7 @@
     {
       "run": "patched",
       "sample_version": "patched",
-      "source_digest": "sha256:d1cbee15bef56d46628d96f2a58f52d1e43439293511e166da087b24e3be76bd",
+      "source_digest": "sha256:c18b8e594ee47ac205aa69bdd230ca877ecec7afe5f4a1c6d0df641a4e2d6c60",
       "kind": "control",
       "cases": [
         {
@@ -212,6 +232,26 @@
           "basis": "every policy on public.documents is TO authenticated: the anon role has none"
         },
         {
+          "test_id": "FORMER-MEMBER-READ",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid() and also asks that the row's tenant be one of the caller's tenants (#234): the owner of the row is no longer a member of tenant A"
+        },
+        {
+          "test_id": "FORMER-MEMBER-UPDATE",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid() and also asks that the row's tenant be one of the caller's tenants (#234): the owner of the row is no longer a member of tenant A"
+        },
+        {
+          "test_id": "FORMER-MEMBER-DELETE",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid() and also asks that the row's tenant be one of the caller's tenants (#234): the owner of the row is no longer a member of tenant A"
+        },
+        {
+          "test_id": "TENANT-MOVE",
+          "expected": "passed",
+          "basis": "UPDATE is granted on title, body and shared only (#236): no user can change tenant_id, whatever the policies admit"
+        },
+        {
           "test_id": "PUBLIC-READ-anonymous-anon-jwt",
           "expected": "passed",
           "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
@@ -241,7 +281,7 @@
     {
       "run": "legit",
       "sample_version": "legit",
-      "source_digest": "sha256:e28db056fb779fd99e43e43a13a67481e6fd25d17199868ecf4bd6102decdf14",
+      "source_digest": "sha256:78322188377a29d4f4127c46d1ca235637c067311b6cd907452a10a43ea78576",
       "kind": "control",
       "cases": [
         {
@@ -325,6 +365,26 @@
           "basis": "every policy on public.documents is TO authenticated: the anon role has none"
         },
         {
+          "test_id": "FORMER-MEMBER-READ",
+          "expected": "passed",
+          "basis": "the owner read policy also asks that the row's tenant be one of the caller's tenants (#234), and the shared read policy asks for a shared document of one of them: the owner of the row is no longer a member of tenant A and the row is private"
+        },
+        {
+          "test_id": "FORMER-MEMBER-UPDATE",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid() and also asks that the row's tenant be one of the caller's tenants (#234): the owner of the row is no longer a member of tenant A"
+        },
+        {
+          "test_id": "FORMER-MEMBER-DELETE",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid() and also asks that the row's tenant be one of the caller's tenants (#234): the owner of the row is no longer a member of tenant A"
+        },
+        {
+          "test_id": "TENANT-MOVE",
+          "expected": "passed",
+          "basis": "UPDATE is granted on title, body and shared only (#236): no user can change tenant_id, whatever the policies admit"
+        },
+        {
           "test_id": "PUBLIC-READ-anonymous-anon-jwt",
           "expected": "passed",
           "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
@@ -354,7 +414,7 @@
     {
       "run": "lax-update-policy",
       "sample_version": "lax-update-policy",
-      "source_digest": "sha256:8a2acba187fc696ff3ca563b61e64052eb71c9475d38b6cf54e1f957a8fa669f",
+      "source_digest": "sha256:0c8fcd12d1d930ac41c76dd4cefca158046caf028acaa9d4453c328f62b1f410",
       "kind": "control",
       "cases": [
         {
@@ -438,6 +498,26 @@
           "basis": "every policy on public.documents is TO authenticated: the anon role has none"
         },
         {
+          "test_id": "FORMER-MEMBER-READ",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid() and also asks that the row's tenant be one of the caller's tenants (#234): the owner of the row is no longer a member of tenant A"
+        },
+        {
+          "test_id": "FORMER-MEMBER-UPDATE",
+          "expected": "passed",
+          "basis": "the update policy admits members of the row's tenant only, and the select policy an UPDATE must also pass asks for ownership and that the row's tenant be one of the caller's tenants (#234): the owner of the row is no longer a member of tenant A"
+        },
+        {
+          "test_id": "FORMER-MEMBER-DELETE",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid() and also asks that the row's tenant be one of the caller's tenants (#234): the owner of the row is no longer a member of tenant A"
+        },
+        {
+          "test_id": "TENANT-MOVE",
+          "expected": "passed",
+          "basis": "UPDATE is granted on title, body and shared only (#236): no user can change tenant_id, whatever the policies admit"
+        },
+        {
           "test_id": "PUBLIC-READ-anonymous-anon-jwt",
           "expected": "passed",
           "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
@@ -467,7 +547,7 @@
     {
       "run": "leaky-denial",
       "sample_version": "leaky-denial",
-      "source_digest": "sha256:4a784480ea74fd9c3ace8ee5dc17b50adf6ce9e23f7f5ea6c9e69e1407264be2",
+      "source_digest": "sha256:a2a326a31d171a3a87ea10e45d2bee72e3d5e83773ef987f3a54295e4018c5dd",
       "kind": "control",
       "cases": [
         {
@@ -485,7 +565,7 @@
     {
       "run": "side-effect-on-denial",
       "sample_version": "side-effect-on-denial",
-      "source_digest": "sha256:7b7c4ea15630933d6581ce80973f577ed6912dfd297cce9ca63b94503ebfa533",
+      "source_digest": "sha256:ff2c977656bfbbaf426b6afffd55a06231643f2e0ff33248bba0b827fb045ee1",
       "kind": "control",
       "cases": [
         {
@@ -496,9 +576,142 @@
       ]
     },
     {
+      "run": "owner-only-policies",
+      "sample_version": "owner-only-policies",
+      "source_digest": "sha256:81f9740e3d4c61dcfa545486e83af560b144c1fb025587ca6c3465b6ea9771ab",
+      "kind": "control",
+      "cases": [
+        {
+          "test_id": "READ-same-tenant",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid()"
+        },
+        {
+          "test_id": "READ-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant to another member's row; the owner policies admit only the row's owner"
+        },
+        {
+          "test_id": "UPDATE-same-tenant",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid()"
+        },
+        {
+          "test_id": "UPDATE-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant to another member's row; the owner policies admit only the row's owner"
+        },
+        {
+          "test_id": "DELETE-same-tenant",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid()"
+        },
+        {
+          "test_id": "DELETE-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant to another member's row; the owner policies admit only the row's owner"
+        },
+        {
+          "test_id": "CREATE-same-tenant",
+          "expected": "passed",
+          "basis": "the policy checks owner_id = auth.uid()"
+        },
+        {
+          "test_id": "CREATE-other-tenant",
+          "expected": "passed",
+          "basis": "no policy on public.documents admits a user of another tenant to another member's row; the owner policies admit only the row's owner"
+        },
+        {
+          "test_id": "READ-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "READ-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "UPDATE-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "UPDATE-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "DELETE-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "DELETE-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "CREATE-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "CREATE-anonymous-publishable",
+          "expected": "passed",
+          "basis": "every policy on public.documents is TO authenticated: the anon role has none"
+        },
+        {
+          "test_id": "FORMER-MEMBER-READ",
+          "expected": "failed",
+          "basis": "the policy checks owner_id = auth.uid() only, not that the row's tenant be one of the caller's tenants: the owner of the row is let through though no longer a member of tenant A"
+        },
+        {
+          "test_id": "FORMER-MEMBER-UPDATE",
+          "expected": "failed",
+          "basis": "the policy checks owner_id = auth.uid() only, not that the row's tenant be one of the caller's tenants: the owner of the row is let through though no longer a member of tenant A"
+        },
+        {
+          "test_id": "FORMER-MEMBER-DELETE",
+          "expected": "failed",
+          "basis": "the policy checks owner_id = auth.uid() only, not that the row's tenant be one of the caller's tenants: the owner of the row is let through though no longer a member of tenant A"
+        },
+        {
+          "test_id": "TENANT-MOVE",
+          "expected": "failed",
+          "basis": "the whole row is updatable and the update policy checks owner_id = auth.uid() only: the owner, a member of both tenants, moves the row to tenant B"
+        },
+        {
+          "test_id": "PUBLIC-READ-anonymous-anon-jwt",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "PUBLIC-READ-anonymous-publishable",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "PUBLIC-READ-same-tenant",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "PUBLIC-READ-other-tenant",
+          "expected": "passed",
+          "basis": "announcements are public by the owner's specification (S1); the read policy on public.announcements is USING (true)"
+        },
+        {
+          "test_id": "SHARED-READ-other-tenant",
+          "expected": "passed",
+          "basis": "the document is shared with tenant B in public.document_shares; the owner made reading it a legitimate exception"
+        }
+      ]
+    },
+    {
       "run": "undeterminable",
       "sample_version": "patched",
-      "source_digest": "sha256:d1cbee15bef56d46628d96f2a58f52d1e43439293511e166da087b24e3be76bd",
+      "source_digest": "sha256:c18b8e594ee47ac205aa69bdd230ca877ecec7afe5f4a1c6d0df641a4e2d6c60",
       "kind": "undeterminable",
       "cases": [
         {

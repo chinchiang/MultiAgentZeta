@@ -13,7 +13,7 @@ import urllib.parse
 
 from toolkit import transport as real_transport
 
-MARKER = re.compile(r'^[A-Z0-9-]{1,64}$')
+MARKER = re.compile(r'\A[A-Z0-9-]{1,64}\Z')
 
 
 class ObservationFailed(Exception):
@@ -22,9 +22,11 @@ class ObservationFailed(Exception):
 
 # Time limit of one observer query; env.observer['timeout_seconds'] overrides it (self-validation, TK-VAL-001).
 QUERY_TIMEOUT_SECONDS = 60
-# The project's migrations run as superuser in the database the observer reads, so they may define functions and
-# operators of their own, e.g. public.||(text, uuid), which an exact type match prefers over the built-in one.
-# The session sees pg_catalog only, and psql reads no startup file (#111).
+# The project's migrations run as postgres in the database the observer reads. postgres is not a superuser in the
+# pinned image, but they may define functions and operators of their own, e.g. public.||(text, uuid), which an
+# exact type match prefers over the built-in one. The session sees pg_catalog only, and psql reads no startup file
+# (#111); what else they could put in the observer's way is checked by e1 after start and each reset
+# (〈定義：E1 隔離〉 判定所讀的資料庫物件).
 SESSION_OPTIONS = '-c search_path=pg_catalog'
 
 
@@ -85,6 +87,7 @@ def _without_password(text, obs):
     return text
 
 
+# TK-ARC-003, TK-IDN-007: the observer uses a separate read channel, never an actor request.
 def _query(env, sql, transport):
     obs = env.observer
     if not obs:
@@ -119,7 +122,7 @@ def document_row_state(env, marker, transport=real_transport):
     """Template document-row-state-v1: the target row (existence, sharing flag, digest) and a digest
     of the whole documents table, so that changes to other rows are seen as side effects. A column that is NULL
     and the boundary between columns are part of the digests (#111)."""
-    if not MARKER.match(marker):
+    if not isinstance(marker, str) or not MARKER.fullmatch(marker):
         raise ObservationFailed(f'invalid resource marker {marker!r}')
     rows = _query(env, TARGET_ROW_SQL.format(marker=marker), transport)
     table = _query(env, TABLE_SQL, transport)

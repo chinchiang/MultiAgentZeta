@@ -212,6 +212,7 @@ class Meddling(adapters.Replay):
 class TheReviewWorkerCannotWrite(unittest.TestCase):
     """TK-EVD-011: by default the review model has no write or merge permission on the repository."""
 
+    # TK-EVD-011
     def test_the_default_permissions_are_none(self):
         result = documents(CANDIDATE)
         self.assertEqual(result['permissions'], {'repository_write': False, 'merge': False, 'fix_pull_request': 'not_available'})

@@ -123,7 +123,7 @@
       "deprecation": {
         "announced": false,
         "sunset_date": null,
-        "note": "Responses API; context_limit kept below the 272K long-prompt rate"
+        "note": "gpt-6.1-sol (openai-sol-6.2 is gpt-6.2-sol); Responses API; context_limit kept below the 272K long-prompt rate"
       },
       "provider_origin": "us-openai",
       "supports_per_call_cap": true,
@@ -180,7 +180,7 @@
       "processing_region": "local",
       "retention_policy": "zero_retention",
       "context_limit": 32768,
-      "max_output_tokens": 4096,
+      "max_output_tokens": 8192,
       "pricing": {
         "input_per_1m_usd": 0.0,
         "output_per_1m_usd": 0.0,
@@ -208,6 +208,236 @@
         "note": ""
       },
       "provider_origin": "local-self-hosted",
+      "supports_per_call_cap": true,
+      "capability_verified_at": null
+    },
+    {
+      "id": "gemini-3.8-flash",
+      "provider": "google-gemini",
+      "model_id": "gemini-3.8-flash",
+      "endpoint": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
+      "allowed_data_classes": [
+        "public_approved_sample",
+        "internal_allow_external"
+      ],
+      "processing_region": "us-central1",
+      "retention_policy": "abuse_monitoring_limited",
+      "context_limit": 1048576,
+      "max_output_tokens": 65536,
+      "pricing": {
+        "input_per_1m_usd": 1.5,
+        "cached_input_per_1m_usd": 0.15,
+        "output_per_1m_usd": 7.5,
+        "source": "https://aistudio.google.com/docs/pricing",
+        "effective_date": "2027-01-01",
+        "note": "paid tier, standard; the rates from 2027-01-01 (through 2026-12-31 they are half), so a budget reserved now is not short after the change"
+      },
+      "structured_output": {
+        "supported": true,
+        "method": "response_json_schema"
+      },
+      "tool_calling": {
+        "supported": true,
+        "forced_tool_choice_supported": true
+      },
+      "prompt_cache": {
+        "enabled_by_default": true,
+        "can_disable": false,
+        "retention_policy": "provider_managed_implicit_cache",
+        "disclosed": true
+      },
+      "adapter_version": "gemini-rest-v1",
+      "status": "active",
+      "deprecation": {
+        "announced": false,
+        "sunset_date": null,
+        "note": "Gemini API (not Vertex AI); limits from https://aistudio.google.com/docs/models/gemini-3.8-flash"
+      },
+      "provider_origin": "us-google",
+      "supports_per_call_cap": true,
+      "capability_verified_at": null
+    },
+    {
+      "id": "intranet-glm",
+      "provider": "openai-compat",
+      "model_id": "glm",
+      "endpoint": "env:OPENAI_COMPAT_BASE_URL",
+      "allowed_data_classes": [
+        "public_approved_sample",
+        "internal_allow_external",
+        "restricted"
+      ],
+      "processing_region": "intranet",
+      "retention_policy": "operator_managed",
+      "context_limit": 327680,
+      "max_output_tokens": 32768,
+      "pricing": {
+        "input_per_1m_usd": 0.0,
+        "output_per_1m_usd": 0.0,
+        "effective_date": "2026-12-26",
+        "note": "an intranet service the operator runs: not billed per token"
+      },
+      "structured_output": {
+        "supported": true,
+        "method": "json_schema"
+      },
+      "tool_calling": {
+        "supported": false,
+        "forced_tool_choice_supported": false
+      },
+      "prompt_cache": {
+        "enabled_by_default": false,
+        "can_disable": true,
+        "retention_policy": "local_memory_only",
+        "disclosed": true
+      },
+      "adapter_version": "openai-compat-v1",
+      "status": "active",
+      "deprecation": {
+        "announced": false,
+        "sunset_date": null,
+        "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit and max_output_tokens as the service's /model/info gave them on 2026-12-27; with OPENAI_COMPAT_REASONING_EFFORT=low and max_output_tokens 32768 (tested 2026-12-27) the review did not fall into the repetition loop it had at 8192 (low, 2026-12-26) and the task was fully reviewed, but both candidates were rejected because their preconditions repeated the value 'authenticated'; when run again after #224 (low, 2026-12-27), both candidates had the repeats taken out of their preconditions and passed the gate into the evidence queue, their requirement id being S2-OWNER-ONLY, lacking @documents; that answer's token usage (1234 in, 804 out, 131 of them reasoning) was the same as the one deepseek's fallback gave earlier that day, maybe the cache of the service's proxy in front of both; run once more after #225 (low, 2026-12-27), both candidates had their requirement id completed to S2-OWNER-ONLY@documents, the one requirement in the list that begins with it and @, and were accepted; the answer's content was word for word that of the two runs before (the one after #224, from which only created and id differed, and deepseek's fallback, which also named another model): maybe the proxy's cache, maybe a fixed output at temperature 0"
+      },
+      "provider_origin": "intranet-self-hosted",
+      "supports_per_call_cap": true,
+      "capability_verified_at": null
+    },
+    {
+      "id": "intranet-qwen35",
+      "provider": "openai-compat",
+      "model_id": "qwen35",
+      "endpoint": "env:OPENAI_COMPAT_BASE_URL",
+      "allowed_data_classes": [
+        "public_approved_sample",
+        "internal_allow_external",
+        "restricted"
+      ],
+      "processing_region": "intranet",
+      "retention_policy": "operator_managed",
+      "context_limit": 262144,
+      "max_output_tokens": 32768,
+      "pricing": {
+        "input_per_1m_usd": 0.0,
+        "output_per_1m_usd": 0.0,
+        "effective_date": "2026-12-26",
+        "note": "an intranet service the operator runs: not billed per token"
+      },
+      "structured_output": {
+        "supported": true,
+        "method": "json_schema",
+        "refused_keywords": [
+          "if",
+          "then",
+          "uniqueItems"
+        ]
+      },
+      "tool_calling": {
+        "supported": false,
+        "forced_tool_choice_supported": false
+      },
+      "prompt_cache": {
+        "enabled_by_default": false,
+        "can_disable": true,
+        "retention_policy": "local_memory_only",
+        "disclosed": true
+      },
+      "adapter_version": "openai-compat-v1",
+      "status": "active",
+      "deprecation": {
+        "announced": false,
+        "sunset_date": null,
+        "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit as the service's /model/info gave it on 2026-12-27; it gave 262144 for the output too, the whole window the input shares, so max_output_tokens is set as for glm and deepseek, leaving room for the input; the service's structured output refuses some keywords of review-output-v1, each named in turn by an HTTP 400 Grammar error: if and then (2026-12-26), then uniqueItems once those were taken out (2026-12-27), so refused_keywords lists the three; with them taken out (2026-12-27) the review was done (57 s, 7690 output tokens; its reasoning text some 16 times as long as the answer) and both candidates had their requirement id S2-OWNER-ONLY completed to S2-OWNER-ONLY@documents and were accepted"
+      },
+      "provider_origin": "intranet-self-hosted",
+      "supports_per_call_cap": true,
+      "capability_verified_at": null
+    },
+    {
+      "id": "intranet-deepseek",
+      "provider": "openai-compat",
+      "model_id": "deepseek",
+      "endpoint": "env:OPENAI_COMPAT_BASE_URL",
+      "allowed_data_classes": [
+        "public_approved_sample",
+        "internal_allow_external"
+      ],
+      "processing_region": "intranet",
+      "retention_policy": "operator_managed",
+      "context_limit": 327680,
+      "max_output_tokens": 32768,
+      "pricing": {
+        "input_per_1m_usd": 0.0,
+        "output_per_1m_usd": 0.0,
+        "effective_date": "2026-12-26",
+        "note": "an intranet service the operator runs: not billed per token"
+      },
+      "structured_output": {
+        "supported": true,
+        "method": "json_schema"
+      },
+      "tool_calling": {
+        "supported": false,
+        "forced_tool_choice_supported": false
+      },
+      "prompt_cache": {
+        "enabled_by_default": false,
+        "can_disable": true,
+        "retention_policy": "local_memory_only",
+        "disclosed": true
+      },
+      "adapter_version": "openai-compat-v1",
+      "status": "active",
+      "deprecation": {
+        "announced": false,
+        "sunset_date": null,
+        "note": "the intranet URL is the operator's, given in OPENAI_COMPAT_BASE_URL, never written here; context_limit and max_output_tokens as the service's /model/info gave them on 2026-12-27; the service's proxy silently had its review answered by zai-org/GLM-5.3-Flash, truncated at max_tokens (tested 2026-12-26), so restricted is not allowed until the fallback is known to stay on the intranet; with OPENAI_COMPAT_REASONING_EFFORT=low (tested 2026-12-27) the review was again answered by zai-org/GLM-5.3-Flash, this time in full, and the toolkit blocked it as model_mismatch; run once more with low later that day, the proxy again had zai-org/GLM-5.3-Flash answer the review (the probe was answered as deepseek) and the toolkit blocked it as model_mismatch; the answer was word for word that of three earlier runs that day: this entry's first low run and intranet-glm's two after #224 and #225"
+      },
+      "provider_origin": "intranet-self-hosted",
+      "supports_per_call_cap": true,
+      "capability_verified_at": null
+    },
+    {
+      "id": "openai-sol-6.2",
+      "provider": "openai",
+      "model_id": "gpt-6.2-sol",
+      "endpoint": "https://api.openai.com/v1/responses",
+      "allowed_data_classes": [
+        "public_approved_sample",
+        "internal_allow_external"
+      ],
+      "processing_region": "global_provider_default",
+      "retention_policy": "store_false_abuse_monitoring_up_to_30d",
+      "context_limit": 272000,
+      "max_output_tokens": 8192,
+      "pricing": {
+        "input_per_1m_usd": 2.0,
+        "cached_input_per_1m_usd": 0.1,
+        "output_per_1m_usd": 10.0,
+        "source": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+        "effective_date": "2026-12-27"
+      },
+      "structured_output": {
+        "supported": true,
+        "method": "text_format_json_schema"
+      },
+      "tool_calling": {
+        "supported": true,
+        "forced_tool_choice_supported": true
+      },
+      "prompt_cache": {
+        "enabled_by_default": true,
+        "can_disable": false,
+        "retention_policy": "provider_managed_up_to_24h_org_isolated",
+        "disclosed": true
+      },
+      "adapter_version": "openai-responses-v1",
+      "status": "active",
+      "deprecation": {
+        "announced": false,
+        "sunset_date": null,
+        "note": "Responses API; the model page (read 2026-12-27) gives a 1,050,000 context, 128,000 output and the same rates as gpt-6.1-sol, input and cached input doubled and output 1.5x above 272K input tokens, so context_limit is kept below that; max_output_tokens is the 8192 openai-sol carries, not measured for this model; reviewed 2026-12-27 with strict: false, every candidate refused by the internal format (no suggested_template, lines not two numbers), so the adapter sends strict: true (#228); rerun with strict: true the same day, no candidate was refused for its format (23 of 26 passed the gate, 3 to the evidence queue for an object_ref, public.documents.tenant_id, that is no inventoried object), lines given as [n, n], suggested_template and path null"
+      },
+      "provider_origin": "us-openai",
       "supports_per_call_cap": true,
       "capability_verified_at": null
     }

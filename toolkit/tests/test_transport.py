@@ -424,14 +424,30 @@ class ChildProcessesGetNoCredential(unittest.TestCase):
         def fake_run(argv, **options):
             seen.update(argv=argv, **options)
             return subprocess.CompletedProcess(
-                argv, 0, '{"rule_version": "maz-secrets-rules-v4", "hits": [], "masked": ""}', '')
+                argv, 0, '{"rule_version": "maz-secrets-rules-v6", "hits": [], "masked": ""}', '')
         with mock.patch('subprocess.run', side_effect=fake_run):
             call()
         return seen
 
     def test_the_stack_cli_gets_no_credential(self):
         from toolkit import e1
-        self.assert_clean(self.captured(lambda: e1._run(['supabase', 'start']))['env'])
+        with self.assertRaisesRegex(e1._CommandFailed, 'default local Docker socket'):
+            self.captured(lambda: e1._run(['supabase', 'start']))
+        local = {'DOCKER_HOST': 'unix:///var/run/docker.sock'}
+        expected_local = {k: v for k, v in {**NEEDED, **local}.items() if k != 'SSH_AUTH_SOCK'}
+        with mock.patch.dict('os.environ', local):
+            self.assertEqual(self.captured(lambda: e1._run(['supabase', 'start']))['env'], expected_local)
+        self.assertNotIn('SSH_AUTH_SOCK', expected_local)
+        self.assertIn('SSH_AUTH_SOCK', transport.docker_env())  # NEEDED uses ssh://
+
+    def test_non_http_schemes_are_rejected_by_exchange_and_http(self):
+        import urllib.error
+        import urllib.request
+        with self.assertRaises(urllib.error.URLError):
+            with transport.exchange(urllib.request.Request('file:///etc/hosts'), timeout=5):
+                pass
+        with self.assertRaises(transport.RequestFailed):
+            transport.http('GET', 'file:///etc/hosts', timeout=5)
 
     def test_docker_exec_passes_only_the_value_it_names(self):
         seen = self.captured(lambda: transport.docker_exec('db', ['psql'], env={'PGPASSWORD': 'observer'}))

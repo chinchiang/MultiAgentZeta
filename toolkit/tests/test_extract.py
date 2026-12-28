@@ -11,7 +11,8 @@ from pathlib import Path
 from toolkit import extract
 
 SAMPLES = Path(__file__).resolve().parents[2] / 'samples' / 'object-authz'
-SAMPLE_VERSIONS = ('vulnerable', 'patched', 'legit', 'lax-update-policy', 'leaky-denial', 'side-effect-on-denial')
+SAMPLE_VERSIONS = ('vulnerable', 'patched', 'legit', 'lax-update-policy', 'leaky-denial', 'side-effect-on-denial',
+                   'owner-only-policies')
 SCHEMA = 'supabase/migrations/20261031000001_schema.sql'
 DOCUMENT_POLICIES = 'supabase/migrations/20261031000002_document_policies.sql'
 TABLES = ['public.announcements', 'public.document_shares', 'public.documents', 'public.memberships',
@@ -71,6 +72,9 @@ DOCUMENT_POLICY_NAMES = {
                      'owners delete documents'],
     'side-effect-on-denial': ['owners read documents', 'members create own documents', 'owners update documents',
                               'owners delete documents'],
+    # The patched version before #234: the same names, but the owner policies do not ask for membership.
+    'owner-only-policies': ['owners read documents', 'members create own documents', 'owners update documents',
+                            'owners delete documents'],
 }
 
 
@@ -89,7 +93,7 @@ class PoliciesOfTheSamples(unittest.TestCase):
                                  DOCUMENT_POLICY_NAMES[version])
                 self.assertEqual({f['table'] for f in found if f['source']['file'] == DOCUMENT_POLICIES},
                                  {'public.documents'})
-        self.assertEqual([len(policies(v)) for v in SAMPLE_VERSIONS], [9, 9, 10, 9, 9, 9])
+        self.assertEqual([len(policies(v)) for v in SAMPLE_VERSIONS], [9, 9, 10, 9, 9, 9, 9])
 
     def test_source_lines(self):
         found = policies('vulnerable')
@@ -114,6 +118,25 @@ class PoliciesOfTheSamples(unittest.TestCase):
         self.assertEqual((announcements['roles'], announcements['using']), (['anon', 'authenticated'], 'true'))
         lax = {f['name']: f for f in policies('lax-update-policy')}['tenant members update documents']
         self.assertIsNotNone(lax['with_check'])  # the lax sample does check on update
+
+    def test_owner_policies_ask_for_membership_except_in_the_owner_only_version(self):
+        # #234: an owner who has left the tenant keeps no access to their documents there. Every owner policy
+        # but those of owner-only-policies also asks that the row's tenant be one of the caller's tenants.
+        member = 'tenant_id in (select tenant_id from public.memberships where user_id = auth.uid())'
+        for version in SAMPLE_VERSIONS + ('uncovered-candidate',):
+            for policy in policies(version):
+                if not policy['name'].startswith('owners '):
+                    continue
+                with self.subTest(sample=version, policy=policy['name']):
+                    conditions = [c for c in (policy['using'], policy['with_check']) if c is not None]
+                    self.assertTrue(conditions)
+                    for condition in conditions:
+                        flat = re.sub(r'\s+', ' ', condition)
+                        self.assertIn('owner_id = auth.uid()', flat)
+                        if version == 'owner-only-policies':
+                            self.assertNotIn(member, flat)
+                        else:
+                            self.assertIn(member, flat)
 
 
 M = 'supabase/migrations/001.sql'

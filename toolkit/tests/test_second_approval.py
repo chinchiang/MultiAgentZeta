@@ -9,7 +9,7 @@ from pathlib import Path
 from toolkit import confirmation, control, report, review, scan
 from toolkit.tests import scripted
 from toolkit.tests.test_review import FakePlatform, comment, labeled, relaxed_report
-from toolkit.tests.test_scan import CONTROL, TENANT_ITEM, manifest_for_recipe_change
+from toolkit.tests.test_scan import CONTROL, TENANT_ITEM, manifest_for_recipe_change, owner_wrote
 from toolkit.tests.test_scripted_run import cases, run
 
 OWNER = {'id': 301, 'login': 'app-owner'}
@@ -83,6 +83,7 @@ class ProposingAndApproving(unittest.TestCase):
         rec = synced((SECOND, 'approve'), (OWNER, 'propose'))
         self.assertEqual(outcome(rec), ([('propose', 'app-owner')], [('approve', 'second-reader', 'no_proposal')]))
 
+    # TK-HRV-004
     def test_each_step_needs_its_role(self):
         rec = synced((SECOND, 'propose'), (OUTSIDER, 'propose'), (OWNER, 'propose'), (OWNER, 'approve'), (OUTSIDER, 'approve'))
         self.assertEqual(outcome(rec), ([('propose', 'app-owner')], [
@@ -294,7 +295,7 @@ class RelaxationsInARun(unittest.TestCase):
         doc = json.loads(Path(ref['path']).read_text(encoding='utf-8'))
         item = next(i for i in doc['items'] if i['item_id'] == TENANT_ITEM)
         item['review']['expiry'] = '2100-01-01T00:00:00Z'  # extended, with the approval of nobody else
-        self.m['confirmation_list'] = {'path': ref['path'], 'digest': confirmation.write(ref['path'], doc, self.source)}
+        self.m['confirmation_list'] = {'path': ref['path'], 'digest': owner_wrote(ref['path'], doc, self.source)}
         self.m['review_record'] = record_ref(decided(self.relaxation(first), 'approve'), self.source)
         rep, _, _ = self.scan()
         r = self.relaxation(rep)

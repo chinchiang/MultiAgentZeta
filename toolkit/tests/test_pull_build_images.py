@@ -147,7 +147,7 @@ class TheRepositoryAsItIs(unittest.TestCase):
     def test_the_workflow_pulls_the_build_images_before_it_runs_the_tests(self):
         text = (REPO / '.github' / 'workflows' / 'env-tests.yml').read_text(encoding='utf-8')
         pull = text.index('toolkit/tools/pull_build_images.py')
-        tests = text.index('unittest discover')
+        tests = text.index('toolkit/tools/env_tests.py --ci')
         self.assertLess(pull, tests)
         step = text[text.rindex('- name:', 0, pull):pull]
         self.assertIsNone(re.search(r'continue-on-error|\|\|\s*true|if:', step))
