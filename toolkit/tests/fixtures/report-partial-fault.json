@@ -259,6 +259,7 @@
       "actor_ref": "other_tenant_user",
       "resource_ref": "MARK-A-ALICE-PRIVATE",
       "started_at": "2026-11-01T10:00:03Z",
+      "authorization_checked_at": "2026-11-01T10:00:03Z",
       "ended_at": "2026-11-01T10:00:04Z",
       "result": "blocked",
       "error": null,

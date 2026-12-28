@@ -1077,7 +1077,15 @@ def _disposition_problems(doc):
     return problems
 
 
-RAN = ('passed', 'failed', 'error')  # the results of a test that was sent (〈定義：測試授權紀錄〉 報告)
+RAN = ('passed', 'failed', 'error')  # results counted as sent; 'error' includes a job refused as already dispatched
+
+
+def was_sent(record):
+    """Whether a record is of a test that sent a request to the application under test (〈定義：測試授權紀錄〉 報告,
+    #238): it has a result that comes from a send, or an actor request in its evidence. A case blocked after its
+    control operation went out was sent, under the approval it names, whatever its result."""
+    return record.get('result') in RAN or any(isinstance(ev, dict) and ev.get('channel') == 'actor'
+                                              for ev in record.get('evidence') or [])
 
 
 def _approval_problems(doc):
@@ -1092,7 +1100,7 @@ def _approval_problems(doc):
     records = [(i, e) for i, e in enumerate(_list(doc, 'execution_records')) if isinstance(e, dict)]
     problems = []
     if granted is None:
-        if any(e.get('result') in RAN for _, e in records):
+        if any(was_sent(e) for _, e in records):
             problems.append('authorization: a run that sent tests lists the authorization it ran under (TK-ENV-001)')
         return problems + [f'execution_records/{i}: approval_id {e["approval_id"]!r} is not an extra approval of the '
                            f'authorization (TK-ENV-001)' for i, e in records if 'approval_id' in e]
@@ -1117,11 +1125,14 @@ def _approval_problems(doc):
     if pointer_signed.get('principal') != owner or pointer_signed.get('digest') != current.get('digest'):
         problems.append(f'authorization: its current versions are signed by {pointer_signed.get("principal")}, not by '
                         f'the application owner {owner!r} over the pointer it names (#220)')
-    if checked and start and end and not start <= checked < end and any(e.get('result') in RAN for _, e in records):
+    if checked and start and end and not start <= checked < end and any(was_sent(e) for _, e in records):
         problems.append(f'authorization: checked at {granted["checked_at"]}, outside its period (TK-ENV-001)')
     for i, e in records:
-        if e.get('result') in RAN and 'carried_from' not in e:
+        if was_sent(e) and 'carried_from' not in e:
             problems += _send_problems(i, e, start, end, approvals)
+        if 'authorization_checked_at' in e and not was_sent(e):
+            problems.append(f'execution_records/{i}: a test that was not sent records no send time '
+                            f'(authorization_checked_at, TK-ENV-001)')
         if 'approval_id' not in e:
             continue
         a = approvals.get(e['approval_id'])
@@ -1129,7 +1140,7 @@ def _approval_problems(doc):
             problems.append(f'execution_records/{i}: approval_id {e["approval_id"]!r} is not an extra approval of the '
                             f'authorization (TK-ENV-001)')
             continue
-        if e.get('result') not in RAN:
+        if not was_sent(e):
             problems.append(f'execution_records/{i}: a test that was not sent names no approval (TK-ENV-001)')
         if isinstance(a.get('by'), str) and isinstance(operator, str) and authorization.same_person(a['by'], operator):
             problems.append(f'execution_records/{i}: approval {e["approval_id"]!r} was given by the operator (TK-ENV-001)')

@@ -684,6 +684,37 @@ class AnIdentityThatIsNotLoggedIn(unittest.TestCase):
         self.assertTrue(by_id['DOTHER']['approval_id'])
         self.assertTrue(rep['authorization']['checked_at'])
 
+    def test_a_case_blocked_after_it_sent_a_request_names_the_approval_it_was_sent_under(self):
+        # #238: the delete case's control operation is a DELETE of the owner's control row, sent under APR-DELETE;
+        # the observer then finds no row under test, so the case is blocked. What went out under the approval is said,
+        # the report is valid and the next case of the run has its result.
+        m = cases(('DELETE-same-tenant', 'DEL', {}), ('READ-other-tenant', 'READ', {}))
+        world = scripted.World(attempt=(403, None))
+        world.rows.clear()  # the row under test is not there
+        rep = scan.run(m, prepare=scripted.prepare_with(world)[0]).report
+        self.assertEqual(report.validate(rep), [])
+        by_id = {e['test_id']: e for e in rep['execution_records']}
+        self.assertEqual(by_id['DEL']['result'], 'blocked')
+        self.assertEqual(by_id['DEL']['approval_id'], 'APR-DELETE')
+        self.assertTrue(by_id['DEL']['authorization_checked_at'])
+        self.assertEqual([(ev['identity_ref'], ev['request']['method']) for ev in by_id['DEL']['evidence']
+                          if ev['channel'] == 'actor'], [('owner', 'DELETE')])
+        self.assertIn('READ', by_id)
+        self.assertNotIn('approval_id', by_id['READ'])
+
+    def test_a_case_blocked_after_dispatch_before_any_request_names_no_approval_and_no_send_time(self):
+        # #238: the API key the case needs is not there, so nothing is sent; it ran under no approval
+        m = cases(('DELETE-same-tenant', 'DEL', {'fault': 'api-key-missing'}), ('READ-other-tenant', 'READ', {}))
+        rep = scan.run(m, prepare=scripted.prepare_with(scripted.World(attempt=(403, None)))[0],
+                       self_validation=True).report
+        self.assertEqual(report.validate(rep), [])
+        by_id = {e['test_id']: e for e in rep['execution_records']}
+        self.assertEqual(by_id['DEL']['result'], 'blocked')
+        self.assertEqual([ev for ev in by_id['DEL']['evidence'] if ev['channel'] == 'actor'], [])
+        self.assertNotIn('approval_id', by_id['DEL'])
+        self.assertNotIn('authorization_checked_at', by_id['DEL'])
+        self.assertIn('READ', by_id)
+
     def test_the_identity_shows_without_a_transport_in_the_matrix(self):
         rep, _, _ = self.run_with_blocked('same_tenant_non_owner')
         row = next(m for m in rep['authorization_matrix'] if m['identity'] == 'same_tenant_non_owner')

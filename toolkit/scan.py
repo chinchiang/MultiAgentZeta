@@ -548,8 +548,11 @@ def run(manifest, prepare=environment.prepare, clock=time.monotonic, abort=None,
                     # in place, and what was judged is not what the test set out to try.
                     result, error = 'blocked', (f'the injected fault {test["fault"]} had no effect: the case was '
                                                 f'judged {result} as if without it')
-                ex = _execution(state, test, started, result, error,  # it ran under this approval, checked then
-                                approval_id=precheck.approval_id, checked_at=checked)
+                # it ran under this approval, checked then, if any of its requests went out; a case blocked before
+                # its first request (an API key that is not there) sent nothing under it (#238)
+                sent = report.was_sent({'result': result, 'evidence': evidence})
+                ex = _execution(state, test, started, result, error, approval_id=precheck.approval_id if sent else None,
+                                checked_at=checked if sent else None)
                 if test.get('fault'):
                     ex['fault'] = test['fault']
                 ex['case_kind'] = _case_kind(test)

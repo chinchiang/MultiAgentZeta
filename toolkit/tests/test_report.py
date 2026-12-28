@@ -2223,6 +2223,7 @@ class EnvironmentInReport(unittest.TestCase):
             e['evidence'] = []
             e.pop('checks', None)
             e.pop('approval_id', None)
+            e.pop('authorization_checked_at', None)  # nothing was sent (#238)
         cov = doc['coverage']
         cov['unsupported_items'].append({'scope': f'environment:{item}',
                                          'reason': 'version outside support matrix (TK-SCP-001)'})
@@ -2440,9 +2441,53 @@ class TheAuthorizationARunNamesIsChecked(unittest.TestCase):
         self.refused(doc, 'lists the authorization it ran under')
 
     def test_a_test_that_was_not_sent_names_no_approval(self):
+        # not sent: blocked with no actor request in its evidence (#238)
         doc, ran = self.with_approval()
         ran['result'] = 'blocked'
         ran.pop('checks', None)
+        ran['evidence'] = [ev for ev in ran['evidence'] if ev['channel'] != 'actor']
+        self.refused(doc, 'a test that was not sent names no approval')
+
+    def blocked_after_a_send(self):
+        """The report of a scripted run with one case: a DELETE whose control operation (the owner's DELETE of the
+        control row) went out under APR-DELETE, after which the observer found no row under test, so the case was
+        blocked (#238). Returns (report, its record)."""
+        from toolkit import scan
+        from toolkit.tests import scripted
+        from toolkit.tests.test_scripted_run import cases
+        world = scripted.World(attempt=(403, None))
+        world.rows.clear()
+        doc = scan.run(cases(('DELETE-same-tenant', 'DEL', {})), prepare=scripted.prepare_with(world)[0]).report
+        ran = doc['execution_records'][0]
+        self.assertEqual((ran['result'], ran.get('approval_id')), ('blocked', 'APR-DELETE'))
+        return doc, ran
+
+    def test_a_case_blocked_after_it_sent_a_request_names_the_approval_it_was_sent_under(self):
+        doc, _ = self.blocked_after_a_send()
+        self.assertEqual(report.validate(doc), [])
+
+    def test_a_case_blocked_after_it_sent_a_request_was_sent_inside_the_period_and_the_approval(self):
+        doc, ran = self.blocked_after_a_send()
+        ran['authorization_checked_at'] = doc['authorization']['valid_until']  # the period's end is outside it
+        self.refused(doc, 'the test was sent outside the authorized period')
+        doc, ran = self.blocked_after_a_send()
+        del ran['authorization_checked_at']
+        self.refused(doc, 'a test that was sent records when its authorization was checked')
+
+    def test_a_run_whose_only_send_was_a_case_blocked_after_it_must_name_its_authorization(self):
+        doc, _ = self.blocked_after_a_send()
+        del doc['authorization']
+        self.refused(doc, 'lists the authorization it ran under')
+
+    def test_a_blocked_case_that_names_a_send_time_but_sent_nothing_is_refused(self):
+        doc, ran = self.blocked_after_a_send()
+        ran['evidence'] = [ev for ev in ran['evidence'] if ev['channel'] != 'actor']
+        del ran['approval_id']
+        self.refused(doc, 'a test that was not sent records no send time')
+
+    def test_a_blocked_case_that_names_an_approval_but_sent_nothing_is_refused(self):
+        doc, ran = self.blocked_after_a_send()
+        ran['evidence'] = [ev for ev in ran['evidence'] if ev['channel'] != 'actor']
         self.refused(doc, 'a test that was not sent names no approval')
 
     def test_an_approval_by_the_operator_is_refused_however_the_name_is_written(self):
